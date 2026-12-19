@@ -1,0 +1,119 @@
+name: "MJR Files"
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: mjr-files-main
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+      - run: flutter pub get
+      - run: flutter analyze --no-fatal-infos
+      - run: flutter test
+      - run: flutter build apk --release
+      - name: Verify APK contents
+        run: |
+          python3 - <<'PY'
+          import zipfile
+          z = zipfile.ZipFile("build/app/outputs/flutter-apk/app-release.apk")
+          names = z.namelist()
+          assert any(n.endswith("libflutter.so") for n in names), "libflutter missing"
+          assert any(n.startswith("classes") and n.endswith(".dex") for n in names), "dex missing"
+          print("APK ok,", len(names), "entries")
+          PY
+          cp build/app/outputs/flutter-apk/app-release.apk ../MJR-Files.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mjr-files-apk
+          path: MJR-Files.apk
+
+  build-ipa:
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+      - run: flutter pub get
+      - run: flutter analyze --no-fatal-infos
+      - run: flutter build ipa --release --no-codesign
+      - name: Package and verify IPA
+        run: |
+          mkdir -p Payload
+          cp -r build/ios/archive/Runner.xcarchive/Products/Applications/Runner.app Payload/
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Payload/Runner.app/Info.plist
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" Payload/Runner.app/Info.plist
+          test -x Payload/Runner.app/Runner
+          zip -r ../MJR-Files.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mjr-files-ipa
+          path: MJR-Files.ipa
+
+  release:
+    needs: [build-apk, build-ipa]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Read version
+        id: ver
+        run: |
+          VER=$(grep '^version:' app/pubspec.yaml | sed 's/version: *//' | cut -d+ -f1)
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          ls -lh dist
+      - name: Publish versioned release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.version }}
+          name: MJR Files v${{ steps.ver.outputs.version }}
+          generate_release_notes: true
+          body: |
+            MJR Files v${{ steps.ver.outputs.version }} oleh Bodhi.
+
+            - Android: `MJR-Files.apk`
+            - iOS: `MJR-Files.ipa` (unsigned, sideload)
+            - Dua jalur masuk: Backend API (HTTPS + pairing) dan SFTP (SSH)
+            - Backend server ada di folder `backend/` repo ini
+          files: |
+            dist/MJR-Files.apk
+            dist/MJR-Files.ipa
+      - name: Publish rolling latest release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: MJR Files latest
+          body: |
+            Build terbaru MJR Files (v${{ steps.ver.outputs.version }}).
+            Lihat rilis berversi untuk catatan perubahan.
+          files: |
+            dist/MJR-Files.apk
+            dist/MJR-Files.ipa
