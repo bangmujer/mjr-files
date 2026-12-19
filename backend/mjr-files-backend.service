@@ -1,0 +1,17 @@
+[Unit]
+Description=MJR Files backend API
+After=network.target
+
+[Service]
+Type=simple
+Environment=MJR_FILES_ROOT=/
+Environment=MJR_FILES_HOST=127.0.0.1
+Environment=MJR_FILES_PORT=8791
+# Isi email pemilik agar /pair hanya menerima email tersebut.
+# Environment=MJR_FILES_OWNER_EMAIL=
+ExecStart=/usr/bin/python3 %h/workspace/mjr-files/backend/server.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target

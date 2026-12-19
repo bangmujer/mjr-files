@@ -1,0 +1,450 @@
+#!/usr/bin/env python3
+"""MJR Files backend API.
+
+Stdlib-only file API for the MJR Files mobile app.
+
+Security model:
+- The pairing page (GET /pair) is meant to sit behind Cloudflare Access
+  (One-time PIN, owner email only). It shows a short-lived pairing code.
+- The app exchanges the code once for a random device token. Only the
+  SHA-256 hash of the token is stored on disk.
+- Every /api/* endpoint except /api/health and /api/pair requires
+  `Authorization: Bearer <device token>`.
+- MJR_FILES_ROOT defaults to "/" — the whole filesystem, like an SSH
+  login. The owner can set it to a narrower folder to restrict the API;
+  paths are then jailed under that root and escapes are rejected.
+- Deletes move files into the state dir's trash folder, not unlink.
+
+Environment:
+  MJR_FILES_ROOT          root folder to expose (default / = whole filesystem)
+  MJR_FILES_HOST          bind host (default 127.0.0.1)
+  MJR_FILES_PORT          bind port (default 8791)
+  MJR_FILES_STATE         state dir for device tokens
+                          (default ~/.mjr-files)
+  MJR_FILES_REQUIRE_ACCESS  "1" to require the Cloudflare Access email
+                          header on /pair (default 1). Set to "0" only
+                          for local development.
+  MJR_FILES_OWNER_EMAIL   if set, /pair only accepts this Access email.
+
+Author: Bodhi
+"""
+import hashlib
+import hmac
+import json
+import mimetypes
+import os
+import secrets
+import shutil
+import sys
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, quote, unquote, urlparse
+
+ROOT = Path(os.environ.get("MJR_FILES_ROOT", "/")).resolve()
+HOST = os.environ.get("MJR_FILES_HOST", "127.0.0.1")
+PORT = int(os.environ.get("MJR_FILES_PORT", "8791"))
+STATE_DIR = Path(os.environ.get(
+    "MJR_FILES_STATE", str(Path.home() / ".mjr-files")))
+REQUIRE_ACCESS = os.environ.get("MJR_FILES_REQUIRE_ACCESS", "1") == "1"
+OWNER_EMAIL = os.environ.get("MJR_FILES_OWNER_EMAIL", "").strip().lower()
+
+MAX_TEXT_BYTES = 4 * 1024 * 1024        # editor read/write limit
+MAX_UPLOAD_BYTES = 512 * 1024 * 1024    # single raw upload limit
+PAIR_CODE_TTL = 300                     # seconds
+TRASH_NAME = ".mjr-trash"
+
+# pairing code -> {"expires": float, "used": bool}
+_pair_codes = {}
+_pair_attempts = []  # timestamps, for rate limiting
+
+
+# ---------------------------------------------------------------- state
+
+def _devices_path():
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    return STATE_DIR / "devices.json"
+
+
+def load_devices():
+    p = _devices_path()
+    if not p.exists():
+        return {}
+    try:
+        return json.loads(p.read_text())
+    except (ValueError, OSError):
+        return {}
+
+
+def save_devices(devices):
+    p = _devices_path()
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(devices, indent=2))
+    os.chmod(tmp, 0o600)
+    tmp.replace(p)
+
+
+def token_hash(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def device_for_token(token):
+    if not token:
+        return None
+    h = token_hash(token)
+    for device_id, rec in load_devices().items():
+        if hmac.compare_digest(rec.get("token_hash", ""), h):
+            return device_id, rec
+    return None
+
+
+# ---------------------------------------------------------------- paths
+
+class ApiError(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+def jail(rel):
+    """Resolve a client-supplied relative path inside ROOT or raise."""
+    rel = (rel or "").replace("\\", "/").strip()
+    if rel.startswith("/"):
+        rel = rel.lstrip("/")
+    target = (ROOT / rel).resolve() if rel else ROOT
+    if target != ROOT and ROOT not in target.parents:
+        raise ApiError(403, "path di luar root")
+    return target
+
+
+def rel_of(path):
+    return "" if path == ROOT else str(path.relative_to(ROOT))
+
+
+def entry_info(path):
+    st = path.lstat()
+    is_dir = path.is_dir() and not path.is_symlink()
+    return {
+        "name": path.name,
+        "path": rel_of(path),
+        "is_dir": is_dir,
+        "is_symlink": path.is_symlink(),
+        "size": 0 if is_dir else st.st_size,
+        "mtime": int(st.st_mtime),
+    }
+
+
+# ---------------------------------------------------------------- handler
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "MJRFiles/1.0"
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):  # keep logs terse, no query secrets
+        sys.stderr.write("%s %s\n" % (self.command, urlparse(self.path).path))
+
+    # -- helpers ------------------------------------------------------
+    def send_json(self, status, obj):
+        body = json.dumps(obj).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_bytes(self, status, data, content_type, filename=None):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        if filename:
+            self.send_header(
+                "Content-Disposition",
+                "attachment; filename*=UTF-8''" + quote(filename))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def read_body(self, limit):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > limit:
+            raise ApiError(413, "body terlalu besar")
+        return self.rfile.read(length) if length else b""
+
+    def read_json(self):
+        raw = self.read_body(8 * 1024 * 1024)
+        try:
+            return json.loads(raw or b"{}")
+        except ValueError:
+            raise ApiError(400, "JSON tidak valid")
+
+    def require_device(self):
+        auth = self.headers.get("Authorization", "")
+        token = auth[7:] if auth.startswith("Bearer ") else ""
+        found = device_for_token(token)
+        if not found:
+            raise ApiError(401, "token perangkat tidak valid")
+        return found
+
+    # -- routing ------------------------------------------------------
+    def do_GET(self):
+        self._dispatch("GET")
+
+    def do_POST(self):
+        self._dispatch("POST")
+
+    def do_PUT(self):
+        self._dispatch("PUT")
+
+    def do_DELETE(self):
+        self._dispatch("DELETE")
+
+    def _dispatch(self, method):
+        parsed = urlparse(self.path)
+        path = parsed.path.rstrip("/") or "/"
+        query = {k: v[0] for k, v in parse_qs(parsed.query).items()}
+        try:
+            if method == "GET" and path == "/pair":
+                return self.handle_pair_page()
+            if method == "GET" and path == "/api/health":
+                return self.send_json(200, {"ok": True, "app": "mjr-files",
+                                            "root_name": ROOT.name})
+            if method == "POST" and path == "/api/pair":
+                return self.handle_pair_exchange()
+            # everything below needs a device token
+            self.require_device()
+            routes = {
+                ("GET", "/api/list"): lambda: self.handle_list(query),
+                ("GET", "/api/read"): lambda: self.handle_read(query),
+                ("GET", "/api/download"): lambda: self.handle_download(query),
+                ("GET", "/api/search"): lambda: self.handle_search(query),
+                ("PUT", "/api/write"): self.handle_write,
+                ("PUT", "/api/upload"): lambda: self.handle_upload(query),
+                ("POST", "/api/mkdir"): self.handle_mkdir,
+                ("POST", "/api/create"): self.handle_create,
+                ("POST", "/api/rename"): self.handle_rename,
+                ("DELETE", "/api/delete"): lambda: self.handle_delete(query),
+            }
+            handler = routes.get((method, path))
+            if not handler:
+                raise ApiError(404, "endpoint tidak ditemukan")
+            return handler()
+        except ApiError as e:
+            self.send_json(e.status, {"error": e.message})
+        except BrokenPipeError:
+            pass
+        except Exception as e:  # noqa: BLE001 - report, never crash thread
+            self.send_json(500, {"error": "internal: %s" % e})
+
+    # -- pairing ------------------------------------------------------
+    def handle_pair_page(self):
+        email = (self.headers.get(
+            "Cf-Access-Authenticated-User-Email", "") or "").strip().lower()
+        if REQUIRE_ACCESS:
+            if not email:
+                raise ApiError(403, "halaman ini harus lewat Cloudflare Access")
+            if OWNER_EMAIL and email != OWNER_EMAIL:
+                raise ApiError(403, "email tidak diizinkan")
+        now = time.time()
+        for code in [c for c, r in _pair_codes.items()
+                     if r["expires"] < now]:
+            del _pair_codes[code]
+        code = "%06d" % secrets.randbelow(1000000)
+        _pair_codes[code] = {"expires": now + PAIR_CODE_TTL, "used": False}
+        html = (
+            "<!doctype html><html lang=\"id\"><head><meta charset=\"utf-8\">"
+            "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+            "<title>MJR Files - Pairing</title><style>"
+            "body{font-family:-apple-system,system-ui,sans-serif;margin:0;"
+            "min-height:100vh;display:grid;place-items:center;"
+            "background:#f5f5f7;color:#1d1d1f}"
+            "@media(prefers-color-scheme:dark){body{background:#000;color:#f5f5f7}}"
+            ".card{text-align:center;padding:32px}"
+            ".code{font-size:56px;font-weight:700;letter-spacing:10px;"
+            "font-variant-numeric:tabular-nums;margin:16px 0}"
+            "p{opacity:.7;max-width:320px;margin:8px auto;line-height:1.5}"
+            "</style></head><body><div class=\"card\">"
+            "<h1>MJR Files</h1><p>Kode pairing perangkat baru. "
+            "Masukkan kode ini di aplikasi, berlaku 5 menit dan hanya "
+            "sekali pakai.</p>"
+            "<div class=\"code\">%s</div>"
+            "<p>Muat ulang halaman ini untuk kode baru.</p>"
+            "</div></body></html>" % code)
+        self.send_bytes(200, html.encode(), "text/html; charset=utf-8")
+
+    def handle_pair_exchange(self):
+        now = time.time()
+        _pair_attempts[:] = [t for t in _pair_attempts if now - t < 600]
+        if len(_pair_attempts) >= 20:
+            raise ApiError(429, "terlalu banyak percobaan, coba lagi nanti")
+        _pair_attempts.append(now)
+        data = self.read_json()
+        code = str(data.get("code", "")).strip()
+        rec = _pair_codes.get(code)
+        if not rec or rec["used"] or rec["expires"] < now:
+            raise ApiError(401, "kode pairing salah atau kedaluwarsa")
+        rec["used"] = True
+        token = secrets.token_urlsafe(32)
+        device_id = secrets.token_hex(8)
+        devices = load_devices()
+        devices[device_id] = {
+            "name": str(data.get("device_name", "Perangkat"))[:80],
+            "token_hash": token_hash(token),
+            "created_at": int(now),
+        }
+        save_devices(devices)
+        self.send_json(200, {"token": token, "device_id": device_id,
+                             "root_name": ROOT.name})
+
+    # -- file operations ----------------------------------------------
+    def handle_list(self, query):
+        target = jail(query.get("path", ""))
+        if not target.exists():
+            raise ApiError(404, "folder tidak ditemukan")
+        if not target.is_dir():
+            raise ApiError(400, "bukan folder")
+        entries = []
+        for child in target.iterdir():
+            if child.name == TRASH_NAME and target == ROOT:
+                continue
+            try:
+                entries.append(entry_info(child))
+            except OSError:
+                continue
+        entries.sort(key=lambda e: (not e["is_dir"], e["name"].lower()))
+        self.send_json(200, {"path": rel_of(target), "entries": entries})
+
+    def handle_read(self, query):
+        target = jail(query.get("path", ""))
+        if not target.is_file():
+            raise ApiError(404, "file tidak ditemukan")
+        if target.stat().st_size > MAX_TEXT_BYTES:
+            raise ApiError(413, "file terlalu besar untuk editor")
+        raw = target.read_bytes()
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            raise ApiError(415, "file biner, tidak bisa diedit sebagai teks")
+        self.send_json(200, {"path": rel_of(target), "content": text,
+                             "mtime": int(target.stat().st_mtime),
+                             "size": len(raw)})
+
+    def handle_write(self):
+        data = self.read_json()
+        target = jail(data.get("path", ""))
+        content = data.get("content")
+        if not isinstance(content, str):
+            raise ApiError(400, "content harus teks")
+        raw = content.encode("utf-8")
+        if len(raw) > MAX_TEXT_BYTES:
+            raise ApiError(413, "isi terlalu besar")
+        base_mtime = data.get("base_mtime")
+        if (base_mtime is not None and target.exists()
+                and int(target.stat().st_mtime) != int(base_mtime)):
+            raise ApiError(409, "file berubah di server sejak dibuka")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(target.name + ".mjr-tmp")
+        tmp.write_bytes(raw)
+        tmp.replace(target)  # atomic on same filesystem
+        self.send_json(200, {"path": rel_of(target),
+                             "mtime": int(target.stat().st_mtime),
+                             "size": len(raw)})
+
+    def handle_download(self, query):
+        target = jail(query.get("path", ""))
+        if not target.is_file():
+            raise ApiError(404, "file tidak ditemukan")
+        ctype = mimetypes.guess_type(target.name)[0] or \
+            "application/octet-stream"
+        self.send_bytes(200, target.read_bytes(), ctype, target.name)
+
+    def handle_upload(self, query):
+        target = jail(query.get("path", ""))
+        if not target.name:
+            raise ApiError(400, "path tujuan kosong")
+        raw = self.read_body(MAX_UPLOAD_BYTES)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(target.name + ".mjr-tmp")
+        tmp.write_bytes(raw)
+        tmp.replace(target)
+        self.send_json(200, {"path": rel_of(target), "size": len(raw)})
+
+    def handle_mkdir(self):
+        data = self.read_json()
+        target = jail(data.get("path", ""))
+        if target.exists():
+            raise ApiError(409, "sudah ada")
+        target.mkdir(parents=True)
+        self.send_json(200, {"path": rel_of(target)})
+
+    def handle_create(self):
+        data = self.read_json()
+        target = jail(data.get("path", ""))
+        if target.exists():
+            raise ApiError(409, "sudah ada")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"")
+        self.send_json(200, {"path": rel_of(target)})
+
+    def handle_rename(self):
+        data = self.read_json()
+        src = jail(data.get("from", ""))
+        dst = jail(data.get("to", ""))
+        if not src.exists():
+            raise ApiError(404, "sumber tidak ditemukan")
+        if dst.exists():
+            raise ApiError(409, "tujuan sudah ada")
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        src.rename(dst)
+        self.send_json(200, {"path": rel_of(dst)})
+
+    def handle_delete(self, query):
+        target = jail(unquote(query.get("path", "")))
+        if target == ROOT:
+            raise ApiError(400, "root tidak bisa dihapus")
+        if not target.exists():
+            raise ApiError(404, "tidak ditemukan")
+        trash = STATE_DIR / "trash" / time.strftime("%Y%m%d-%H%M%S")
+        trash.mkdir(parents=True, exist_ok=True)
+        dest = trash / target.name
+        n = 1
+        while dest.exists():
+            dest = trash / ("%s.%d" % (target.name, n))
+            n += 1
+        shutil.move(str(target), str(dest))
+        self.send_json(200, {"trashed": str(dest)})
+
+    def handle_search(self, query):
+        needle = (query.get("q", "") or "").strip().lower()
+        if not needle:
+            raise ApiError(400, "q kosong")
+        base = jail(query.get("path", ""))
+        results = []
+        for dirpath, dirnames, filenames in os.walk(base):
+            dirnames[:] = [d for d in dirnames
+                           if d != TRASH_NAME
+                           and not (Path(dirpath) == Path("/")
+                                    and d in ("proc", "sys", "dev", "run"))]
+            for name in dirnames + filenames:
+                if needle in name.lower():
+                    p = Path(dirpath) / name
+                    try:
+                        results.append(entry_info(p))
+                    except OSError:
+                        continue
+                    if len(results) >= 200:
+                        break
+            if len(results) >= 200:
+                break
+        self.send_json(200, {"results": results})
+
+
+def main():
+    if not ROOT.is_dir():
+        sys.exit("MJR_FILES_ROOT tidak ada: %s" % ROOT)
+    server = ThreadingHTTPServer((HOST, PORT), Handler)
+    print("MJR Files backend: http://%s:%d root=%s" % (HOST, PORT, ROOT))
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
