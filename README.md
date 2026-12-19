@@ -18,6 +18,7 @@ Oleh **Bodhi**.
 ## Fitur
 
 - Browse folder, cari nama file, urut nama/tanggal/ukuran
+- Saklar file tersembunyi (dotfile) on/off, pilihan tersimpan di HP
 - Edit file teks/kode langsung, deteksi konflik bila file berubah di server
 - Preview gambar
 - Buat file/folder, ganti nama, hapus (API: masuk trash di server;

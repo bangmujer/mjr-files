@@ -14,6 +14,8 @@
 - Navigasi folder, tombol kembali mengikuti hierarki folder
 - Cari nama file (API: pencarian di server; SFTP: rekursif terbatas)
 - Urut berdasarkan nama, tanggal, atau ukuran
+- Saklar file tersembunyi (dotfile) on/off lewat tombol mata di app bar
+  atau menu, pilihan tersimpan di HP, berlaku di kedua jalur
 - Editor teks/kode monospace, simpan dengan deteksi konflik mtime
 - Preview gambar dengan zoom
 - Buat file, buat folder, ganti nama

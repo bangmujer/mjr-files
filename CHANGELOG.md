@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.1.1 — 2026-12-20
+
+- Saklar file tersembunyi (dotfile) on/off di file manager: tombol
+  mata di app bar dan menu "File tersembunyi", pilihan tersimpan di
+  HP dan berlaku di kedua jalur (Backend API dan SFTP).
+
 ## v0.1.0 — 2026-12-20
 
 Rilis pertama MJR Files oleh Bodhi.
