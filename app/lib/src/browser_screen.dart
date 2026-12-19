@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
@@ -24,7 +25,13 @@ class BrowserScreen extends StatefulWidget {
 
 class _BrowserScreenState extends State<BrowserScreen> {
   late String _path;
-  List<FileEntry> _entries = [];
+  List<FileEntry> _allEntries = [];
+  bool _showHidden = true;
+  static const _storage = FlutterSecureStorage();
+
+  List<FileEntry> get _entries => _showHidden
+      ? _allEntries
+      : _allEntries.where((e) => !e.name.startsWith('.')).toList();
   bool _loading = true;
   String? _error;
   SortMode _sort = SortMode.name;
@@ -37,6 +44,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
   void initState() {
     super.initState();
     _path = source.rootPath;
+    _loadHiddenPref();
     _reload();
   }
 
@@ -45,6 +53,17 @@ class _BrowserScreenState extends State<BrowserScreen> {
     _searchController.dispose();
     source.dispose();
     super.dispose();
+  }
+
+  Future<void> _loadHiddenPref() async {
+    final v = await _storage.read(key: 'show_hidden');
+    if (!mounted || v == null) return;
+    setState(() => _showHidden = v == '1');
+  }
+
+  Future<void> _toggleHidden() async {
+    setState(() => _showHidden = !_showHidden);
+    await _storage.write(key: 'show_hidden', value: _showHidden ? '1' : '0');
   }
 
   Future<void> _reload() async {
@@ -59,7 +78,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
       _applySort(entries);
       if (!mounted) return;
       setState(() {
-        _entries = entries;
+        _allEntries = entries;
         _loading = false;
       });
     } catch (e) {
@@ -257,6 +276,19 @@ class _BrowserScreenState extends State<BrowserScreen> {
           ),
           actions: [
             IconButton(
+              tooltip: _showHidden
+                  ? 'Sembunyikan file tersembunyi'
+                  : 'Tampilkan file tersembunyi',
+              icon: Icon(isApple
+                  ? (_showHidden
+                      ? CupertinoIcons.eye
+                      : CupertinoIcons.eye_slash)
+                  : (_showHidden
+                      ? Icons.visibility
+                      : Icons.visibility_off)),
+              onPressed: _toggleHidden,
+            ),
+            IconButton(
               icon: Icon(_searching
                   ? Icons.close
                   : (isApple ? CupertinoIcons.search : Icons.search)),
@@ -289,9 +321,11 @@ class _BrowserScreenState extends State<BrowserScreen> {
                   case 'sort-size':
                     setState(() => _sort = SortMode.size);
                     _reload();
+                  case 'hidden':
+                    _toggleHidden();
                 }
               },
-              itemBuilder: (_) => const [
+              itemBuilder: (_) => [
                 PopupMenuItem(value: 'folder', child: Text('Folder baru')),
                 PopupMenuItem(value: 'file', child: Text('File baru')),
                 PopupMenuItem(value: 'upload', child: Text('Unggah file')),
@@ -299,8 +333,21 @@ class _BrowserScreenState extends State<BrowserScreen> {
                 PopupMenuItem(value: 'sort-name', child: Text('Urut: nama')),
                 PopupMenuItem(
                     value: 'sort-date', child: Text('Urut: terbaru')),
-                PopupMenuItem(
+                const PopupMenuItem(
                     value: 'sort-size', child: Text('Urut: terbesar')),
+                const PopupMenuDivider(),
+                PopupMenuItem(
+                  value: 'hidden',
+                  child: Row(
+                    children: [
+                      Icon(_showHidden
+                          ? Icons.check_box
+                          : Icons.check_box_outline_blank),
+                      const SizedBox(width: 8),
+                      const Text('File tersembunyi'),
+                    ],
+                  ),
+                ),
               ],
             ),
           ],
