@@ -1,0 +1,15 @@
+# Changelog
+
+## v0.1.0 — 2026-12-20
+
+Rilis pertama MJR Files oleh Bodhi.
+
+- Aplikasi Flutter untuk Android (APK) dan iOS (IPA unsigned).
+- Layar pilih jalur masuk: Backend API atau SFTP.
+- Backend API: pairing kode 6 digit di belakang Cloudflare Access,
+  token perangkat, root default `/` (seluruh filesystem, bisa
+  dipersempit lewat konfigurasi), trash untuk hapus, tulis atomik.
+- SFTP: password/private key, fingerprint host key TOFU.
+- File manager: browse, cari, urut, edit teks dengan deteksi konflik,
+  preview gambar, buat/rename/hapus, unggah, unduh/bagikan.
+- CI GitHub Actions: build APK + IPA, rilis berversi + `latest`.

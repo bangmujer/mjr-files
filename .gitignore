@@ -1,0 +1,15 @@
+# Flutter / Dart
+app/.dart_tool/
+app/.flutter-plugins-dependencies
+app/build/
+app/android/.gradle/
+app/android/local.properties
+app/ios/Pods/
+app/ios/.symlinks/
+*.iml
+# Backend state (token perangkat) tidak pernah masuk repo
+.mjr-files/
+devices.json
+# OS / editor
+.DS_Store
+.idea/

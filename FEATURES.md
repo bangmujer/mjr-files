@@ -1,0 +1,39 @@
+# Fitur MJR Files
+
+## Jalur koneksi (dipilih saat masuk)
+
+- **Backend API**: pairing kode 6 digit dari halaman `/pair` yang
+  dilindungi Cloudflare Access One-time PIN; token perangkat acak
+  256-bit, di server hanya hash-nya yang disimpan.
+- **SFTP**: host/port/user, password atau private key PEM, folder awal;
+  fingerprint host key TOFU (disimpan pertama kali, ditolak bila berubah).
+
+## File manager (sama di kedua jalur)
+
+- Daftar file/folder dengan ikon vektor lingkaran pastel per jenis file
+- Navigasi folder, tombol kembali mengikuti hierarki folder
+- Cari nama file (API: pencarian di server; SFTP: rekursif terbatas)
+- Urut berdasarkan nama, tanggal, atau ukuran
+- Editor teks/kode monospace, simpan dengan deteksi konflik mtime
+- Preview gambar dengan zoom
+- Buat file, buat folder, ganti nama
+- Hapus: API memindah ke folder trash di state dir server; SFTP permanen
+  (dengan peringatan di aplikasi)
+- Unggah file dari HP, unduh dan bagikan file
+- Light/dark mengikuti sistem
+
+## Backend API
+
+- Python stdlib-only, satu file `backend/server.py`
+- Root default `/` (seluruh filesystem); bisa dipersempit lewat `MJR_FILES_ROOT`, path di luar root ditolak
+- Tulis atomik (file sementara + rename)
+- Rate limit percobaan pairing, kode sekali pakai berlaku 5 menit
+- Endpoint: `/api/health`, `/api/pair`, `/api/list`, `/api/read`,
+  `/api/write`, `/api/download`, `/api/upload`, `/api/mkdir`,
+  `/api/create`, `/api/rename`, `/api/delete`, `/api/search`
+
+## Belum ada (rencana)
+
+- Upload chunked untuk file sangat besar lewat API
+- Multi-profil server tersimpan
+- Editor dengan syntax highlighting
