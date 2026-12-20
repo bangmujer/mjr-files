@@ -985,6 +985,61 @@ Future<void> showSafetyLegend(BuildContext context) {
 
 // --------------------------------------------------------------- editor
 
+// Pewarna sintaks sederhana: komentar, string, angka, kata kunci.
+class HighlightController extends TextEditingController {
+  static final _pattern = RegExp(
+    r'(//.*$|#.*$)|'
+    r'("(?:[^"\\]|\\.)*"|'
+    r"'(?:[^'\\]|\\.)*')|"
+    r'\b(\d+(?:\.\d+)?)\b|'
+    r'\b(import|export|class|extends|implements|void|int|double|bool|'
+    r'String|final|const|var|let|function|return|if|else|for|while|'
+    r'switch|case|break|continue|new|this|super|async|await|try|catch|'
+    r'throw|public|private|static|def|from|None|True|False|true|false|'
+    r'null|package|func|type|struct|interface|echo|then|fi|do|done)\b',
+    multiLine: true,
+  );
+
+  @override
+  TextSpan buildTextSpan({
+    required BuildContext context,
+    TextStyle? style,
+    required bool withComposing,
+  }) {
+    final base = style ?? const TextStyle();
+    if (text.length > 200000) return TextSpan(text: text, style: base);
+    final spans = <TextSpan>[];
+    var last = 0;
+    for (final m in _pattern.allMatches(text)) {
+      if (m.start > last) {
+        spans.add(TextSpan(text: text.substring(last, m.start), style: base));
+      }
+      final color = m.group(1) != null
+          ? const Color(0xFF8E8E93)
+          : m.group(2) != null
+          ? const Color(0xFFC41E3A)
+          : m.group(3) != null
+          ? const Color(0xFF1C00CE)
+          : const Color(0xFF9B2393);
+      spans.add(
+        TextSpan(
+          text: m.group(0),
+          style: base.copyWith(
+            color: color,
+            fontStyle: m.group(1) != null ? FontStyle.italic : null,
+            fontWeight: m.group(4) != null ? FontWeight.w600 : null,
+          ),
+        ),
+      );
+      last = m.end;
+    }
+    if (last < text.length) {
+      spans.add(TextSpan(text: text.substring(last), style: base));
+    }
+    return TextSpan(children: spans, style: base);
+  }
+}
+
 class EditorScreen extends StatefulWidget {
   const EditorScreen({super.key, required this.source, required this.entry});
 
@@ -996,7 +1051,10 @@ class EditorScreen extends StatefulWidget {
 }
 
 class _EditorScreenState extends State<EditorScreen> {
-  final _controller = TextEditingController();
+  final _controller = HighlightController();
+  final _undo = UndoHistoryController();
+  final _vScroll = ScrollController();
+  final _gutterScroll = ScrollController();
   final _findController = TextEditingController();
   final _replaceController = TextEditingController();
   final _editorFocus = FocusNode();
@@ -1007,18 +1065,29 @@ class _EditorScreenState extends State<EditorScreen> {
   bool _loading = true;
   bool _saving = false;
   bool _dirty = false;
+  double _fontSize = 14;
+  bool _wrap = false;
   String? _error;
   int _baseMtime = 0;
+  String _loadedText = '';
 
   @override
   void initState() {
     super.initState();
     _load();
     _controller.addListener(() {
-      if (!_dirty && !_loading) setState(() => _dirty = true);
+      if (!mounted) return;
+      setState(() {
+        if (!_loading) _dirty = _controller.text != _loadedText;
+      });
       if (_showFind) _recomputeMatches(keepCurrent: true);
     });
     _findController.addListener(() => _recomputeMatches());
+    _vScroll.addListener(() {
+      if (_gutterScroll.hasClients && _gutterScroll.offset != _vScroll.offset) {
+        _gutterScroll.jumpTo(_vScroll.offset);
+      }
+    });
   }
 
   @override
@@ -1027,6 +1096,9 @@ class _EditorScreenState extends State<EditorScreen> {
     _findController.dispose();
     _replaceController.dispose();
     _editorFocus.dispose();
+    _undo.dispose();
+    _vScroll.dispose();
+    _gutterScroll.dispose();
     super.dispose();
   }
 
@@ -1189,11 +1261,132 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
+  int get _lineCount => '\n'.allMatches(_controller.text).length + 1;
+
+  (int, int) get _cursorLineCol {
+    final offset = _controller.selection.baseOffset;
+    if (offset < 0) return (1, 1);
+    final before = _controller.text.substring(
+      0,
+      offset.clamp(0, _controller.text.length),
+    );
+    final line = '\n'.allMatches(before).length + 1;
+    final col = offset - before.lastIndexOf('\n');
+    return (line, col);
+  }
+
+  String get _language {
+    final ext = extensionOf(widget.entry.name);
+    return const {
+          'dart': 'Dart',
+          'py': 'Python',
+          'js': 'JavaScript',
+          'ts': 'TypeScript',
+          'json': 'JSON',
+          'yaml': 'YAML',
+          'yml': 'YAML',
+          'sh': 'Shell',
+          'md': 'Markdown',
+          'html': 'HTML',
+          'css': 'CSS',
+          'swift': 'Swift',
+          'kt': 'Kotlin',
+          'java': 'Java',
+          'cs': 'C#',
+          'go': 'Go',
+          'rs': 'Rust',
+          'toml': 'TOML',
+          'xml': 'XML',
+          'sql': 'SQL',
+        }[ext] ??
+        'Teks';
+  }
+
+  void _insertSymbol(String sym) {
+    final sel = _controller.selection;
+    final text = _controller.text;
+    final start = sel.start < 0 ? text.length : sel.start;
+    final end = sel.end < 0 ? text.length : sel.end;
+    _controller.value = TextEditingValue(
+      text: text.replaceRange(start, end, sym),
+      selection: TextSelection.collapsed(offset: start + sym.length),
+    );
+    _editorFocus.requestFocus();
+  }
+
+  Future<void> _goToLine() async {
+    final input = TextEditingController();
+    final line = await showDialog<int>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Loncat ke baris'),
+        content: TextField(
+          controller: input,
+          autofocus: true,
+          keyboardType: TextInputType.number,
+          decoration: InputDecoration(hintText: '1 - $_lineCount'),
+          onSubmitted: (v) => Navigator.pop(ctx, int.tryParse(v)),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Batal'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, int.tryParse(input.text)),
+            child: const Text('Loncat'),
+          ),
+        ],
+      ),
+    );
+    if (line == null) return;
+    final target = line.clamp(1, _lineCount);
+    var offset = 0;
+    for (var i = 1; i < target; i++) {
+      offset = _controller.text.indexOf('\n', offset) + 1;
+    }
+    _editorFocus.requestFocus();
+    _controller.selection = TextSelection.collapsed(offset: offset);
+    if (_vScroll.hasClients) {
+      _vScroll.jumpTo(
+        ((target - 1) * _fontSize * 1.45).clamp(
+          0,
+          _vScroll.position.maxScrollExtent,
+        ),
+      );
+    }
+  }
+
+  Future<bool> _confirmLeave() async {
+    if (!_dirty) return true;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Belum disimpan'),
+        content: const Text(
+          'Ada perubahan yang belum disimpan. Keluar dan buang perubahan?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Tetap di sini'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Buang & keluar'),
+          ),
+        ],
+      ),
+    );
+    return ok ?? false;
+  }
+
   Future<void> _load() async {
     try {
       final result = await widget.source.readText(widget.entry);
       if (!mounted) return;
       setState(() {
+        _loadedText = result.text;
         _controller.text = result.text;
         _baseMtime = result.mtime;
         _loading = false;
@@ -1219,6 +1412,7 @@ class _EditorScreenState extends State<EditorScreen> {
       if (!mounted) return;
       setState(() {
         _baseMtime = mtime;
+        _loadedText = _controller.text;
         _dirty = false;
         _saving = false;
       });
@@ -1232,78 +1426,288 @@ class _EditorScreenState extends State<EditorScreen> {
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(widget.entry.name),
-        actions: [
-          IconButton(
-            icon: Icon(
-              _showFind
-                  ? Icons.close
-                  : (isApple ? CupertinoIcons.search : Icons.search),
-            ),
-            tooltip: 'Cari & ganti',
-            onPressed: _loading
-                ? null
-                : () {
-                    setState(() => _showFind = !_showFind);
-                    if (_showFind) _recomputeMatches();
-                  },
-          ),
-          IconButton(
-            icon: _saving
-                ? const SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : Icon(isApple ? CupertinoIcons.cloud_upload : Icons.save),
-            tooltip: 'Simpan',
-            onPressed: _loading || _saving ? null : _save,
-          ),
-        ],
+  Widget _editorArea(BuildContext context) {
+    final lineHeight = _fontSize * 1.45;
+    final (cursorLine, _) = _cursorLineCol;
+    final editor = TextField(
+      controller: _controller,
+      undoController: _undo,
+      focusNode: _editorFocus,
+      maxLines: null,
+      expands: true,
+      textAlignVertical: TextAlignVertical.top,
+      style: TextStyle(
+        fontFamily: 'monospace',
+        fontSize: _fontSize,
+        height: 1.45,
+        color: const Color(0xFF1C1C1E),
       ),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : _error != null
-          ? Center(
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: Text(_error!, textAlign: TextAlign.center),
-              ),
-            )
-          : Column(
-              children: [
-                if (_showFind) _findBar(context),
-                Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: TextField(
-                      controller: _controller,
-                      focusNode: _editorFocus,
-                      maxLines: null,
-                      expands: true,
-                      textAlignVertical: TextAlignVertical.top,
-                      style: const TextStyle(
-                        fontFamily: 'monospace',
-                        fontSize: 14,
-                        height: 1.45,
-                      ),
-                      decoration: InputDecoration(
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        hintText: _dirty
-                            ? 'Ada perubahan belum disimpan'
-                            : null,
-                      ),
+      decoration: const InputDecoration(
+        border: InputBorder.none,
+        contentPadding: EdgeInsets.fromLTRB(8, 12, 12, 12),
+      ),
+    );
+    final contentHeight = _lineCount * lineHeight + 24;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: TermiusColors.borderLight),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(
+            width: 48,
+            child: Container(
+              color: const Color(0xFFF2F2F7),
+              child: ListView.builder(
+                controller: _gutterScroll,
+                physics: const NeverScrollableScrollPhysics(),
+                padding: const EdgeInsets.only(top: 12, bottom: 12),
+                itemCount: _lineCount,
+                itemBuilder: (_, i) => Container(
+                  height: lineHeight,
+                  alignment: Alignment.centerRight,
+                  padding: const EdgeInsets.only(right: 8),
+                  color: i + 1 == cursorLine ? const Color(0xFFDCEBFF) : null,
+                  child: Text(
+                    '${i + 1}',
+                    style: TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: _fontSize - 2,
+                      color: i + 1 == cursorLine
+                          ? TermiusColors.accent
+                          : const Color(0xFF8E8E93),
+                      fontWeight: i + 1 == cursorLine ? FontWeight.w700 : null,
                     ),
                   ),
                 ),
+              ),
+            ),
+          ),
+          Expanded(
+            child: SingleChildScrollView(
+              controller: _vScroll,
+              child: _wrap
+                  ? SizedBox(height: contentHeight, child: editor)
+                  : SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: SizedBox(
+                        width: 1400,
+                        height: contentHeight,
+                        child: editor,
+                      ),
+                    ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _symbolRow(BuildContext context) {
+    return SizedBox(
+      height: 44,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        children: [
+          for (final sym in const [
+            '{',
+            '}',
+            '[',
+            ']',
+            '(',
+            ')',
+            '=',
+            ';',
+            ':',
+            '"',
+            "'",
+            '/',
+            '|',
+            r'$',
+            '<',
+            '>',
+            '_',
+            '-',
+            '.',
+            ',',
+            '#',
+            '@',
+            '!',
+            '?',
+            '&',
+            '*',
+            '+',
+            '~',
+            r'\',
+            '`',
+          ])
+            Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: OutlinedButton(
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(40, 36),
+                  padding: EdgeInsets.zero,
+                  backgroundColor: Colors.white,
+                ),
+                onPressed: () => _insertSymbol(sym),
+                child: Text(
+                  sym,
+                  style: const TextStyle(fontFamily: 'monospace'),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _statusBar(BuildContext context) {
+    final (line, col) = _cursorLineCol;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
+      child: Row(
+        children: [
+          Text(
+            'Ln $line, Col $col',
+            style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+          ),
+          const SizedBox(width: 14),
+          Text(_language, style: const TextStyle(fontSize: 12)),
+          const SizedBox(width: 14),
+          const Text('UTF-8', style: TextStyle(fontSize: 12)),
+          const Spacer(),
+          Icon(
+            Icons.circle,
+            size: 8,
+            color: _dirty ? const Color(0xFFE0A800) : const Color(0xFF2E9E4F),
+          ),
+          const SizedBox(width: 6),
+          Text(
+            _dirty ? 'Belum disimpan' : 'Tersimpan',
+            style: const TextStyle(fontSize: 12),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope(
+      canPop: !_dirty,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop) return;
+        if (await _confirmLeave() && mounted) {
+          setState(() => _dirty = false);
+          Navigator.of(context).pop();
+        }
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(widget.entry.name),
+          actions: [
+            ValueListenableBuilder<UndoHistoryValue>(
+              valueListenable: _undo,
+              builder: (_, value, _) => Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    tooltip: 'Urungkan',
+                    icon: const Icon(Icons.undo),
+                    onPressed: value.canUndo ? _undo.undo : null,
+                  ),
+                  IconButton(
+                    tooltip: 'Ulangi',
+                    icon: const Icon(Icons.redo),
+                    onPressed: value.canRedo ? _undo.redo : null,
+                  ),
+                ],
+              ),
+            ),
+            PopupMenuButton<String>(
+              tooltip: 'Opsi editor',
+              onSelected: (v) {
+                switch (v) {
+                  case 'font+':
+                    setState(() => _fontSize = (_fontSize + 1).clamp(10, 22));
+                  case 'font-':
+                    setState(() => _fontSize = (_fontSize - 1).clamp(10, 22));
+                  case 'wrap':
+                    setState(() => _wrap = !_wrap);
+                  case 'goto':
+                    _goToLine();
+                }
+              },
+              itemBuilder: (_) => [
+                const PopupMenuItem(
+                  value: 'goto',
+                  child: Text('Loncat ke baris'),
+                ),
+                PopupMenuItem(
+                  value: 'wrap',
+                  child: Text(_wrap ? 'Wrap: nyala' : 'Wrap: mati'),
+                ),
+                const PopupMenuItem(
+                  value: 'font+',
+                  child: Text('Font lebih besar'),
+                ),
+                const PopupMenuItem(
+                  value: 'font-',
+                  child: Text('Font lebih kecil'),
+                ),
               ],
             ),
+            IconButton(
+              icon: Icon(
+                _showFind
+                    ? Icons.close
+                    : (isApple ? CupertinoIcons.search : Icons.search),
+              ),
+              tooltip: 'Cari & ganti',
+              onPressed: _loading
+                  ? null
+                  : () {
+                      setState(() => _showFind = !_showFind);
+                      if (_showFind) _recomputeMatches();
+                    },
+            ),
+            IconButton(
+              icon: _saving
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : Icon(isApple ? CupertinoIcons.cloud_upload : Icons.save),
+              tooltip: 'Simpan',
+              onPressed: _loading || _saving ? null : _save,
+            ),
+          ],
+        ),
+        body: _loading
+            ? const Center(child: CircularProgressIndicator())
+            : _error != null
+            ? Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Text(_error!, textAlign: TextAlign.center),
+                ),
+              )
+            : Column(
+                children: [
+                  if (_showFind) _findBar(context),
+                  Expanded(child: _editorArea(context)),
+                  _symbolRow(context),
+                  _statusBar(context),
+                ],
+              ),
+      ),
     );
   }
 }
