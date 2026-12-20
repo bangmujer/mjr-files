@@ -19,7 +19,9 @@
 - Urut berdasarkan nama, tanggal, atau ukuran
 - Saklar file tersembunyi (dotfile) on/off lewat tombol mata di app bar
   atau menu, pilihan tersimpan di HP, berlaku di kedua jalur
-- Editor teks/kode monospace, simpan dengan deteksi konflik mtime
+- Editor teks/kode monospace, termasuk file config tanpa ekstensi
+  (sshd_config, passwd, hosts, dan sejenisnya) lewat pengenalan nama
+  dan deteksi isi teks, simpan dengan deteksi konflik mtime
 - Legenda keamanan edit: titik HIJAU/KUNING/MERAH di tiap file/folder
   (aman diedit / sebaiknya lewat Muse / jangan edit manual), tombol
   perisai membuka penjelasan, banner peringatan di editor

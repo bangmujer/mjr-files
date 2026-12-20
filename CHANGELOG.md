@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.1.5 — 2026-12-20
+
+- File teks tanpa ekstensi sekarang bisa dibuka di editor: nama config
+  umum dikenali (sshd_config, passwd, hosts, fstab, crontab,
+  authorized_keys, Makefile, Dockerfile, .bashrc, file *_config dan
+  *.conf), dan file lain di bawah 4 MB dicek isinya, teks UTF-8 tanpa
+  NUL dibuka di editor, biner tetap diunduh. Sebelumnya file seperti
+  /etc/ssh/sshd_config jatuh ke unduh/share karena tidak punya
+  ekstensi. Legenda warna tetap jalan, file merah tetap ada banner
+  peringatan di editor.
+
 ## v0.1.4 — 2026-12-20
 
 - Legenda keamanan edit: tiap file/folder diberi titik kode warna
