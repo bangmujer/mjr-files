@@ -116,13 +116,17 @@ class _BrowserScreenState extends State<BrowserScreen> {
     }
     final ext = extensionOf(entry.name);
     if (textExtensions.contains(ext) || entry.size == 0) {
-      Navigator.of(context).push(MaterialPageRoute(
-        builder: (_) => EditorScreen(source: source, entry: entry),
-      ));
+      Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => EditorScreen(source: source, entry: entry),
+        ),
+      );
     } else if (imageExtensions.contains(ext)) {
-      Navigator.of(context).push(MaterialPageRoute(
-        builder: (_) => ImageScreen(source: source, entry: entry),
-      ));
+      Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => ImageScreen(source: source, entry: entry),
+        ),
+      );
     } else {
       _downloadAndShare(entry);
     }
@@ -160,11 +164,13 @@ class _BrowserScreenState extends State<BrowserScreen> {
         ),
         actions: [
           TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Batal')),
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Batal'),
+          ),
           FilledButton(
-              onPressed: () => Navigator.pop(ctx, controller.text.trim()),
-              child: const Text('OK')),
+            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
+            child: const Text('OK'),
+          ),
         ],
       ),
     );
@@ -208,7 +214,9 @@ class _BrowserScreenState extends State<BrowserScreen> {
     if (name == null || name == entry.name) return;
     try {
       await source.rename(
-          entry.path, joinPath(parentPath(entry.path, source.rootPath), name));
+        entry.path,
+        joinPath(parentPath(entry.path, source.rootPath), name),
+      );
       await _reload();
     } catch (e) {
       _snack('Gagal: $e');
@@ -220,16 +228,20 @@ class _BrowserScreenState extends State<BrowserScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('Hapus ${entry.name}?'),
-        content: Text(source is ApiSource
-            ? 'File dipindah ke trash di server, bukan dihapus permanen.'
-            : 'Lewat SFTP penghapusan bersifat permanen.'),
+        content: Text(
+          source is ApiSource
+              ? 'File dipindah ke trash di server, bukan dihapus permanen.'
+              : 'Lewat SFTP penghapusan bersifat permanen.',
+        ),
         actions: [
           TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Batal')),
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Batal'),
+          ),
           FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Hapus')),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Hapus'),
+          ),
         ],
       ),
     );
@@ -267,11 +279,14 @@ class _BrowserScreenState extends State<BrowserScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(widget.title, style: const TextStyle(fontSize: 17)),
-              Text(_displayPath,
-                  style: TextStyle(
-                      fontSize: 12,
-                      color: Theme.of(context).colorScheme.onSurfaceVariant),
-                  overflow: TextOverflow.ellipsis),
+              Text(
+                _displayPath,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+                overflow: TextOverflow.ellipsis,
+              ),
             ],
           ),
           actions: [
@@ -279,19 +294,21 @@ class _BrowserScreenState extends State<BrowserScreen> {
               tooltip: _showHidden
                   ? 'Sembunyikan file tersembunyi'
                   : 'Tampilkan file tersembunyi',
-              icon: Icon(isApple
-                  ? (_showHidden
-                      ? CupertinoIcons.eye
-                      : CupertinoIcons.eye_slash)
-                  : (_showHidden
-                      ? Icons.visibility
-                      : Icons.visibility_off)),
+              icon: Icon(
+                isApple
+                    ? (_showHidden
+                          ? CupertinoIcons.eye
+                          : CupertinoIcons.eye_slash)
+                    : (_showHidden ? Icons.visibility : Icons.visibility_off),
+              ),
               onPressed: _toggleHidden,
             ),
             IconButton(
-              icon: Icon(_searching
-                  ? Icons.close
-                  : (isApple ? CupertinoIcons.search : Icons.search)),
+              icon: Icon(
+                _searching
+                    ? Icons.close
+                    : (isApple ? CupertinoIcons.search : Icons.search),
+              ),
               onPressed: () {
                 setState(() {
                   _searching = !_searching;
@@ -301,9 +318,9 @@ class _BrowserScreenState extends State<BrowserScreen> {
               },
             ),
             PopupMenuButton<String>(
-              icon: Icon(isApple
-                  ? CupertinoIcons.ellipsis_circle
-                  : Icons.more_vert),
+              icon: Icon(
+                isApple ? CupertinoIcons.ellipsis_circle : Icons.more_vert,
+              ),
               onSelected: (value) {
                 switch (value) {
                   case 'folder':
@@ -331,18 +348,21 @@ class _BrowserScreenState extends State<BrowserScreen> {
                 PopupMenuItem(value: 'upload', child: Text('Unggah file')),
                 PopupMenuDivider(),
                 PopupMenuItem(value: 'sort-name', child: Text('Urut: nama')),
-                PopupMenuItem(
-                    value: 'sort-date', child: Text('Urut: terbaru')),
+                PopupMenuItem(value: 'sort-date', child: Text('Urut: terbaru')),
                 const PopupMenuItem(
-                    value: 'sort-size', child: Text('Urut: terbesar')),
+                  value: 'sort-size',
+                  child: Text('Urut: terbesar'),
+                ),
                 const PopupMenuDivider(),
                 PopupMenuItem(
                   value: 'hidden',
                   child: Row(
                     children: [
-                      Icon(_showHidden
-                          ? Icons.check_box
-                          : Icons.check_box_outline_blank),
+                      Icon(
+                        _showHidden
+                            ? Icons.check_box
+                            : Icons.check_box_outline_blank,
+                      ),
                       const SizedBox(width: 8),
                       const Text('File tersembunyi'),
                     ],
@@ -364,7 +384,8 @@ class _BrowserScreenState extends State<BrowserScreen> {
                     hintText: 'Cari nama file...',
                     prefixIcon: const Icon(Icons.search),
                     border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12)),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
                     isDense: true,
                   ),
                   onSubmitted: (_) => _reload(),
@@ -406,10 +427,16 @@ class _BrowserScreenState extends State<BrowserScreen> {
           final kind = kindFor(entry.name, entry.isDir);
           return ListTile(
             leading: PastelIcon(icon: kind.icon, color: kind.color),
-            title: Text(entry.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-            subtitle: Text(entry.isDir
-                ? formatDate(entry.mtime)
-                : '${formatSize(entry.size)}  ${formatDate(entry.mtime)}'),
+            title: Text(
+              entry.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            subtitle: Text(
+              entry.isDir
+                  ? formatDate(entry.mtime)
+                  : '${formatSize(entry.size)}  ${formatDate(entry.mtime)}',
+            ),
             trailing: PopupMenuButton<String>(
               onSelected: (value) {
                 switch (value) {
@@ -425,7 +452,9 @@ class _BrowserScreenState extends State<BrowserScreen> {
                 const PopupMenuItem(value: 'rename', child: Text('Ganti nama')),
                 if (!entry.isDir)
                   const PopupMenuItem(
-                      value: 'share', child: Text('Unduh / bagikan')),
+                    value: 'share',
+                    child: Text('Unduh / bagikan'),
+                  ),
                 const PopupMenuItem(value: 'delete', child: Text('Hapus')),
               ],
             ),
@@ -451,6 +480,13 @@ class EditorScreen extends StatefulWidget {
 
 class _EditorScreenState extends State<EditorScreen> {
   final _controller = TextEditingController();
+  final _findController = TextEditingController();
+  final _replaceController = TextEditingController();
+  final _editorFocus = FocusNode();
+  bool _showFind = false;
+  bool _caseSensitive = false;
+  List<int> _matches = [];
+  int _currentMatch = -1;
   bool _loading = true;
   bool _saving = false;
   bool _dirty = false;
@@ -463,13 +499,177 @@ class _EditorScreenState extends State<EditorScreen> {
     _load();
     _controller.addListener(() {
       if (!_dirty && !_loading) setState(() => _dirty = true);
+      if (_showFind) _recomputeMatches(keepCurrent: true);
     });
+    _findController.addListener(() => _recomputeMatches());
   }
 
   @override
   void dispose() {
     _controller.dispose();
+    _findController.dispose();
+    _replaceController.dispose();
+    _editorFocus.dispose();
     super.dispose();
+  }
+
+  // -- cari & ganti ---------------------------------------------------
+  void _recomputeMatches({bool keepCurrent = false}) {
+    final needle = _findController.text;
+    final matches = <int>[];
+    if (needle.isNotEmpty) {
+      final haystack = _caseSensitive
+          ? _controller.text
+          : _controller.text.toLowerCase();
+      final n = _caseSensitive ? needle : needle.toLowerCase();
+      var i = haystack.indexOf(n);
+      while (i >= 0) {
+        matches.add(i);
+        i = haystack.indexOf(n, i + n.length);
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      _matches = matches;
+      if (matches.isEmpty) {
+        _currentMatch = -1;
+      } else if (!keepCurrent || _currentMatch < 0) {
+        _currentMatch = 0;
+      } else if (_currentMatch >= matches.length) {
+        _currentMatch = matches.length - 1;
+      }
+    });
+  }
+
+  void _selectMatch(int index) {
+    if (_matches.isEmpty) return;
+    final i = (index % _matches.length + _matches.length) % _matches.length;
+    setState(() => _currentMatch = i);
+    final start = _matches[i];
+    _editorFocus.requestFocus();
+    _controller.selection = TextSelection(
+      baseOffset: start,
+      extentOffset: start + _findController.text.length,
+    );
+  }
+
+  void _replaceOne() {
+    if (_matches.isEmpty || _currentMatch < 0) return;
+    final start = _matches[_currentMatch];
+    final end = start + _findController.text.length;
+    final text = _controller.text;
+    _controller.text = text.replaceRange(start, end, _replaceController.text);
+    _recomputeMatches(keepCurrent: true);
+    if (_matches.isNotEmpty) _selectMatch(_currentMatch);
+  }
+
+  void _replaceAll() {
+    final needle = _findController.text;
+    if (needle.isEmpty || _matches.isEmpty) return;
+    final count = _matches.length;
+    if (_caseSensitive) {
+      _controller.text = _controller.text.replaceAll(
+        needle,
+        _replaceController.text,
+      );
+    } else {
+      _controller.text = _controller.text.replaceAll(
+        RegExp(RegExp.escape(needle), caseSensitive: false),
+        _replaceController.text,
+      );
+    }
+    _recomputeMatches();
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text('$count teks diganti')));
+  }
+
+  Widget _findBar(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Material(
+      color: scheme.surfaceContainerHighest,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+        child: Column(
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _findController,
+                    autofocus: true,
+                    decoration: InputDecoration(
+                      hintText: 'Cari teks...',
+                      isDense: true,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      suffixText: _findController.text.isEmpty
+                          ? null
+                          : (_matches.isEmpty
+                                ? '0 hasil'
+                                : '${_currentMatch + 1}/${_matches.length}'),
+                    ),
+                    onSubmitted: (_) => _selectMatch(_currentMatch + 1),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Sebelumnya',
+                  icon: const Icon(Icons.keyboard_arrow_up),
+                  onPressed: _matches.isEmpty
+                      ? null
+                      : () => _selectMatch(_currentMatch - 1),
+                ),
+                IconButton(
+                  tooltip: 'Berikutnya',
+                  icon: const Icon(Icons.keyboard_arrow_down),
+                  onPressed: _matches.isEmpty
+                      ? null
+                      : () => _selectMatch(_currentMatch + 1),
+                ),
+                IconButton(
+                  tooltip: 'Bedakan huruf besar/kecil',
+                  icon: Icon(
+                    Icons.text_fields,
+                    color: _caseSensitive ? scheme.primary : null,
+                  ),
+                  onPressed: () {
+                    setState(() => _caseSensitive = !_caseSensitive);
+                    _recomputeMatches();
+                  },
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _replaceController,
+                    decoration: InputDecoration(
+                      hintText: 'Ganti dengan...',
+                      isDense: true,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                OutlinedButton(
+                  onPressed: _matches.isEmpty ? null : _replaceOne,
+                  child: const Text('Ganti'),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  onPressed: _matches.isEmpty ? null : _replaceAll,
+                  child: const Text('Ganti semua'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _load() async {
@@ -522,14 +722,27 @@ class _EditorScreenState extends State<EditorScreen> {
         title: Text(widget.entry.name),
         actions: [
           IconButton(
+            icon: Icon(
+              _showFind
+                  ? Icons.close
+                  : (isApple ? CupertinoIcons.search : Icons.search),
+            ),
+            tooltip: 'Cari & ganti',
+            onPressed: _loading
+                ? null
+                : () {
+                    setState(() => _showFind = !_showFind);
+                    if (_showFind) _recomputeMatches();
+                  },
+          ),
+          IconButton(
             icon: _saving
                 ? const SizedBox(
                     width: 20,
                     height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2))
-                : Icon(isApple
-                    ? CupertinoIcons.cloud_upload
-                    : Icons.save),
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : Icon(isApple ? CupertinoIcons.cloud_upload : Icons.save),
             tooltip: 'Simpan',
             onPressed: _loading || _saving ? null : _save,
           ),
@@ -538,29 +751,42 @@ class _EditorScreenState extends State<EditorScreen> {
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _error != null
-              ? Center(
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Text(_error!, textAlign: TextAlign.center),
+              ),
+            )
+          : Column(
+              children: [
+                if (_showFind) _findBar(context),
+                Expanded(
                   child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Text(_error!, textAlign: TextAlign.center)))
-              : Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: TextField(
-                    controller: _controller,
-                    maxLines: null,
-                    expands: true,
-                    textAlignVertical: TextAlignVertical.top,
-                    style: const TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 14,
-                      height: 1.45,
-                    ),
-                    decoration: InputDecoration(
-                      border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12)),
-                      hintText: _dirty ? 'Ada perubahan belum disimpan' : null,
+                    padding: const EdgeInsets.all(12),
+                    child: TextField(
+                      controller: _controller,
+                      focusNode: _editorFocus,
+                      maxLines: null,
+                      expands: true,
+                      textAlignVertical: TextAlignVertical.top,
+                      style: const TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 14,
+                        height: 1.45,
+                      ),
+                      decoration: InputDecoration(
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        hintText: _dirty
+                            ? 'Ada perubahan belum disimpan'
+                            : null,
+                      ),
                     ),
                   ),
                 ),
+              ],
+            ),
     );
   }
 }
