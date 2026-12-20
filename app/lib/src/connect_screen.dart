@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io' show Platform;
 
 import 'package:flutter/cupertino.dart';
@@ -10,6 +11,138 @@ import 'file_source.dart';
 import 'ui.dart';
 
 const _storage = FlutterSecureStorage();
+const _profilesKey = 'profiles_v1';
+
+/// Satu akun/host tersimpan: Backend API atau SFTP.
+class HostProfile {
+  HostProfile({
+    required this.id,
+    required this.name,
+    required this.type,
+    this.apiBase = '',
+    this.apiToken = '',
+    this.host = '',
+    this.port = 2222,
+    this.user = 'root',
+    this.password = '',
+    this.privateKey = '',
+    this.path = '/',
+    this.fingerprint = '',
+  });
+
+  final String id;
+  String name;
+  final String type; // 'api' | 'sftp'
+  String apiBase;
+  String apiToken;
+  String host;
+  int port;
+  String user;
+  String password;
+  String privateKey;
+  String path;
+  String fingerprint;
+
+  bool get isApi => type == 'api';
+  bool get connected => isApi ? apiToken.isNotEmpty : host.isNotEmpty;
+  String get detail => isApi
+      ? apiBase.replaceFirst(RegExp(r'^https?://'), '')
+      : '$user@$host:$port';
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'name': name,
+    'type': type,
+    'apiBase': apiBase,
+    'apiToken': apiToken,
+    'host': host,
+    'port': port,
+    'user': user,
+    'password': password,
+    'privateKey': privateKey,
+    'path': path,
+    'fingerprint': fingerprint,
+  };
+
+  factory HostProfile.fromJson(Map<String, dynamic> j) => HostProfile(
+    id: j['id'].toString(),
+    name: (j['name'] ?? '').toString(),
+    type: (j['type'] ?? 'api').toString(),
+    apiBase: (j['apiBase'] ?? '').toString(),
+    apiToken: (j['apiToken'] ?? '').toString(),
+    host: (j['host'] ?? '').toString(),
+    port: (j['port'] as num?)?.toInt() ?? 2222,
+    user: (j['user'] ?? 'root').toString(),
+    password: (j['password'] ?? '').toString(),
+    privateKey: (j['privateKey'] ?? '').toString(),
+    path: (j['path'] ?? '/').toString(),
+    fingerprint: (j['fingerprint'] ?? '').toString(),
+  );
+}
+
+Future<List<HostProfile>> loadProfiles() async {
+  final raw = await _storage.read(key: _profilesKey);
+  if (raw != null && raw.isNotEmpty) {
+    final list = jsonDecode(raw) as List;
+    return list
+        .map((e) => HostProfile.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+  // Migrasi dari profil tunggal versi lama.
+  final profiles = <HostProfile>[];
+  final apiToken = await _storage.read(key: 'api_token');
+  if (apiToken != null && apiToken.isNotEmpty) {
+    profiles.add(
+      HostProfile(
+        id: 'api-legacy',
+        name: 'Backend API',
+        type: 'api',
+        apiBase: await _storage.read(key: 'api_base') ?? '',
+        apiToken: apiToken,
+      ),
+    );
+  }
+  final sftpHost = await _storage.read(key: 'sftp_host');
+  if (sftpHost != null && sftpHost.isNotEmpty) {
+    profiles.add(
+      HostProfile(
+        id: 'sftp-legacy',
+        name: 'SFTP',
+        type: 'sftp',
+        host: sftpHost,
+        port: int.tryParse(await _storage.read(key: 'sftp_port') ?? '') ?? 2222,
+        user: await _storage.read(key: 'sftp_user') ?? 'root',
+        password: await _storage.read(key: 'sftp_password') ?? '',
+        privateKey: await _storage.read(key: 'sftp_key') ?? '',
+        path: await _storage.read(key: 'sftp_path') ?? '/',
+        fingerprint: await _storage.read(key: 'sftp_fingerprint') ?? '',
+      ),
+    );
+  }
+  if (profiles.isNotEmpty) await saveProfiles(profiles);
+  return profiles;
+}
+
+Future<void> saveProfiles(List<HostProfile> profiles) async {
+  await _storage.write(
+    key: _profilesKey,
+    value: jsonEncode(profiles.map((p) => p.toJson()).toList()),
+  );
+}
+
+Future<void> upsertProfile(HostProfile profile) async {
+  final profiles = await loadProfiles();
+  final i = profiles.indexWhere((p) => p.id == profile.id);
+  if (i >= 0) {
+    profiles[i] = profile;
+  } else {
+    profiles.add(profile);
+  }
+  await saveProfiles(profiles);
+}
+
+String newProfileId() =>
+    DateTime.now().microsecondsSinceEpoch.toRadixString(36);
 
 class ConnectScreen extends StatefulWidget {
   const ConnectScreen({super.key});
@@ -19,10 +152,7 @@ class ConnectScreen extends StatefulWidget {
 }
 
 class _ConnectScreenState extends State<ConnectScreen> {
-  bool _hasApi = false;
-  bool _hasSftp = false;
-  String _apiDetail = '';
-  String _sftpDetail = '';
+  List<HostProfile> _profiles = [];
   bool _busy = false;
 
   @override
@@ -32,18 +162,9 @@ class _ConnectScreenState extends State<ConnectScreen> {
   }
 
   Future<void> _refresh() async {
-    final apiToken = await _storage.read(key: 'api_token');
-    final apiBase = await _storage.read(key: 'api_base') ?? '';
-    final sftpHost = await _storage.read(key: 'sftp_host');
-    final sftpPort = await _storage.read(key: 'sftp_port') ?? '';
-    final sftpUser = await _storage.read(key: 'sftp_user') ?? '';
+    final profiles = await loadProfiles();
     if (!mounted) return;
-    setState(() {
-      _hasApi = apiToken != null && apiToken.isNotEmpty;
-      _hasSftp = sftpHost != null && sftpHost.isNotEmpty;
-      _apiDetail = apiBase.replaceFirst(RegExp(r'^https?://'), '');
-      _sftpDetail = _hasSftp ? '$sftpUser@$sftpHost:$sftpPort' : '';
-    });
+    setState(() => _profiles = profiles);
   }
 
   void _snack(String message) {
@@ -52,53 +173,45 @@ class _ConnectScreenState extends State<ConnectScreen> {
         .showSnackBar(SnackBar(content: Text(message)));
   }
 
-  Future<void> _openApi() async {
-    final base = await _storage.read(key: 'api_base');
-    final token = await _storage.read(key: 'api_token');
-    if (base == null || token == null || !mounted) return;
-    await Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => BrowserScreen(
-          source: ApiSource(baseUrl: base, token: token),
-          title: 'MJR Files - API',
+  Future<void> _open(HostProfile profile) async {
+    if (profile.isApi) {
+      if (!profile.connected) return _edit(profile);
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => BrowserScreen(
+            source: ApiSource(
+              baseUrl: profile.apiBase,
+              token: profile.apiToken,
+            ),
+            title: profile.name,
+          ),
         ),
-      ),
-    );
-    _refresh();
-  }
-
-  Future<void> _openSftp() async {
+      );
+      _refresh();
+      return;
+    }
     setState(() => _busy = true);
     try {
-      final host = await _storage.read(key: 'sftp_host') ?? '';
-      final port =
-          int.tryParse(await _storage.read(key: 'sftp_port') ?? '') ?? 22;
-      final user = await _storage.read(key: 'sftp_user') ?? '';
-      final password = await _storage.read(key: 'sftp_password');
-      final key = await _storage.read(key: 'sftp_key');
-      final path = await _storage.read(key: 'sftp_path') ?? '/';
-      final fingerprint = await _storage.read(key: 'sftp_fingerprint');
       final source = await SftpSource.connect(
-        host: host,
-        port: port,
-        username: user,
-        password: password,
-        privateKeyPem: key,
-        initialPath: path,
-        expectedFingerprint: fingerprint,
+        host: profile.host,
+        port: profile.port,
+        username: profile.user,
+        password: profile.password,
+        privateKeyPem: profile.privateKey,
+        initialPath: profile.path,
+        expectedFingerprint: profile.fingerprint.isEmpty
+            ? null
+            : profile.fingerprint,
       );
-      if (fingerprint == null || fingerprint.isEmpty) {
-        await _storage.write(
-          key: 'sftp_fingerprint',
-          value: source.hostKeyFingerprint,
-        );
+      if (profile.fingerprint.isEmpty) {
+        profile.fingerprint = source.hostKeyFingerprint;
+        await upsertProfile(profile);
       }
       if (!mounted) return;
       setState(() => _busy = false);
       await Navigator.of(context).push(
         MaterialPageRoute(
-          builder: (_) =>
-              BrowserScreen(source: source, title: 'MJR Files - SFTP'),
+          builder: (_) => BrowserScreen(source: source, title: profile.name),
         ),
       );
     } catch (e) {
@@ -108,12 +221,127 @@ class _ConnectScreenState extends State<ConnectScreen> {
     _refresh();
   }
 
+  Future<void> _edit(HostProfile profile) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => profile.isApi
+            ? ApiSetupScreen(profile: profile)
+            : SftpSetupScreen(profile: profile),
+      ),
+    );
+    _refresh();
+  }
+
+  Future<void> _add() async {
+    final type = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: PastelIcon(
+                icon: isApple ? CupertinoIcons.cloud_fill : Icons.cloud,
+                color: const Color(0xFF5B8DEF),
+              ),
+              title: const Text('Backend API'),
+              subtitle: const Text('HTTPS, pairing One-time PIN'),
+              onTap: () => Navigator.pop(ctx, 'api'),
+            ),
+            ListTile(
+              leading: PastelIcon(
+                icon: isApple ? CupertinoIcons.lock_shield_fill : Icons.shield,
+                color: TermiusColors.accent,
+              ),
+              title: const Text('SFTP'),
+              subtitle: const Text('SSH, password / private key'),
+              onTap: () => Navigator.pop(ctx, 'sftp'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (type == null || !mounted) return;
+    final profile = HostProfile(
+      id: newProfileId(),
+      name: type == 'api' ? 'Backend API' : 'SFTP',
+      type: type,
+      apiBase: 'https://files.mjr-dev.my.id',
+    );
+    await _edit(profile);
+  }
+
+  Future<void> _menu(HostProfile profile) async {
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.edit_outlined),
+              title: Text('Atur ulang ${profile.name}'),
+              onTap: () => Navigator.pop(ctx, 'edit'),
+            ),
+            ListTile(
+              leading: Icon(
+                Icons.delete_outline,
+                color: Theme.of(ctx).colorScheme.error,
+              ),
+              title: Text(
+                'Hapus akun',
+                style: TextStyle(color: Theme.of(ctx).colorScheme.error),
+              ),
+              onTap: () => Navigator.pop(ctx, 'delete'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (action == 'edit' && mounted) {
+      await _edit(profile);
+    } else if (action == 'delete' && mounted) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text('Hapus ${profile.name}?'),
+          content: const Text(
+            'Akun ini dihapus dari HP. Token/kredensialnya ikut hilang.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Batal'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Hapus'),
+            ),
+          ],
+        ),
+      );
+      if (ok == true) {
+        final profiles = await loadProfiles();
+        profiles.removeWhere((p) => p.id == profile.id);
+        await saveProfiles(profiles);
+        _refresh();
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: _busy ? null : _add,
+        backgroundColor: TermiusColors.accent,
+        foregroundColor: const Color(0xFF04241E),
+        icon: const Icon(Icons.add),
+        label: const Text('Akun baru'),
+      ),
       body: SafeArea(
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(20, 28, 20, 20),
+          padding: const EdgeInsets.fromLTRB(20, 28, 20, 96),
           children: [
             Row(
               children: [
@@ -160,65 +388,46 @@ class _ConnectScreenState extends State<ConnectScreen> {
               ),
             ),
             const SizedBox(height: 12),
-            _ConnectionCard(
-              icon: isApple ? CupertinoIcons.cloud_fill : Icons.cloud,
-              color: const Color(0xFF5B8DEF),
-              title: 'Backend API',
-              detail: _hasApi ? _apiDetail : 'https · pairing One-time PIN',
-              connected: _hasApi,
-              subtitle: _hasApi
-                  ? 'Ketuk untuk masuk, tahan untuk atur ulang'
-                  : 'Pairing sekali pakai kode dari halaman login',
-              onTap: _busy
-                  ? null
-                  : (_hasApi
-                        ? _openApi
-                        : () async {
-                            await Navigator.of(context).push(
-                              MaterialPageRoute(
-                                builder: (_) => const ApiSetupScreen(),
-                              ),
-                            );
-                            _refresh();
-                          }),
-              onLongPress: () async {
-                await Navigator.of(context).push(
-                  MaterialPageRoute(builder: (_) => const ApiSetupScreen()),
-                );
-                _refresh();
-              },
-            ),
-            const SizedBox(height: 16),
-            _ConnectionCard(
-              icon: isApple ? CupertinoIcons.lock_shield_fill : Icons.shield,
-              color: const Color(0xFF34C759),
-              title: 'SFTP',
-              detail: _hasSftp ? _sftpDetail : 'ssh · password / private key',
-              connected: _hasSftp,
-              subtitle: _hasSftp
-                  ? 'Ketuk untuk masuk, tahan untuk atur ulang'
-                  : 'Host, user, password atau private key SSH',
-              onTap: _busy
-                  ? null
-                  : (_hasSftp
-                        ? _openSftp
-                        : () async {
-                            await Navigator.of(context).push(
-                              MaterialPageRoute(
-                                builder: (_) => const SftpSetupScreen(),
-                              ),
-                            );
-                            _refresh();
-                          }),
-              onLongPress: () async {
-                await Navigator.of(context).push(
-                  MaterialPageRoute(builder: (_) => const SftpSetupScreen()),
-                );
-                _refresh();
-              },
-            ),
+            if (_profiles.isEmpty)
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(20),
+                  child: Text(
+                    'Belum ada akun. Tambah akun Backend API atau SFTP '
+                    'lewat tombol Akun baru. Boleh lebih dari satu.',
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ),
+            for (final profile in _profiles) ...[
+              _ConnectionCard(
+                icon: profile.isApi
+                    ? (isApple ? CupertinoIcons.cloud_fill : Icons.cloud)
+                    : (isApple
+                          ? CupertinoIcons.lock_shield_fill
+                          : Icons.shield),
+                color: profile.isApi
+                    ? const Color(0xFF5B8DEF)
+                    : TermiusColors.accent,
+                title: profile.name,
+                detail: profile.connected
+                    ? profile.detail
+                    : (profile.isApi
+                          ? 'https · pairing One-time PIN'
+                          : 'ssh · password / private key'),
+                connected: profile.connected,
+                subtitle: profile.connected
+                    ? 'Ketuk untuk masuk, tahan untuk atur/hapus'
+                    : 'Ketuk untuk mengatur',
+                onTap: _busy ? null : () => _open(profile),
+                onLongPress: () => _menu(profile),
+              ),
+              const SizedBox(height: 12),
+            ],
             if (_busy) ...[
-              const SizedBox(height: 24),
+              const SizedBox(height: 12),
               const Center(child: CircularProgressIndicator()),
             ],
           ],
@@ -335,27 +544,27 @@ class _ConnectionCard extends StatelessWidget {
 // ------------------------------------------------------------- API setup
 
 class ApiSetupScreen extends StatefulWidget {
-  const ApiSetupScreen({super.key});
+  const ApiSetupScreen({super.key, required this.profile});
+
+  final HostProfile profile;
 
   @override
   State<ApiSetupScreen> createState() => _ApiSetupScreenState();
 }
 
 class _ApiSetupScreenState extends State<ApiSetupScreen> {
-  final _base = TextEditingController(text: 'https://files.mjr-dev.my.id');
+  late final _name = TextEditingController(text: widget.profile.name);
+  late final _base = TextEditingController(
+    text: widget.profile.apiBase.isEmpty
+        ? 'https://files.mjr-dev.my.id'
+        : widget.profile.apiBase,
+  );
   final _code = TextEditingController();
   bool _busy = false;
 
   @override
-  void initState() {
-    super.initState();
-    _storage.read(key: 'api_base').then((value) {
-      if (value != null && value.isNotEmpty && mounted) _base.text = value;
-    });
-  }
-
-  @override
   void dispose() {
+    _name.dispose();
     _base.dispose();
     _code.dispose();
     super.dispose();
@@ -369,8 +578,11 @@ class _ApiSetupScreenState extends State<ApiSetupScreen> {
         code: _code.text.trim(),
         deviceName: Platform.isIOS ? 'iPhone' : 'Android',
       );
-      await _storage.write(key: 'api_base', value: _base.text.trim());
-      await _storage.write(key: 'api_token', value: token);
+      widget.profile
+        ..name = _name.text.trim().isEmpty ? 'Backend API' : _name.text.trim()
+        ..apiBase = _base.text.trim()
+        ..apiToken = token;
+      await upsertProfile(widget.profile);
       if (!mounted) return;
       Navigator.of(context).pop();
       ScaffoldMessenger.of(context).showSnackBar(
@@ -393,11 +605,13 @@ class _ApiSetupScreenState extends State<ApiSetupScreen> {
         padding: const EdgeInsets.all(20),
         children: [
           TextField(
+            controller: _name,
+            decoration: const InputDecoration(labelText: 'Nama akun'),
+          ),
+          const SizedBox(height: 16),
+          TextField(
             controller: _base,
-            decoration: const InputDecoration(
-              labelText: 'Alamat server',
-              border: OutlineInputBorder(),
-            ),
+            decoration: const InputDecoration(labelText: 'Alamat server'),
             keyboardType: TextInputType.url,
             autocorrect: false,
             onChanged: (_) => setState(() {}),
@@ -428,10 +642,7 @@ class _ApiSetupScreenState extends State<ApiSetupScreen> {
           const SizedBox(height: 16),
           TextField(
             controller: _code,
-            decoration: const InputDecoration(
-              labelText: 'Kode pairing',
-              border: OutlineInputBorder(),
-            ),
+            decoration: const InputDecoration(labelText: 'Kode pairing'),
             keyboardType: TextInputType.number,
             maxLength: 6,
           ),
@@ -449,46 +660,29 @@ class _ApiSetupScreenState extends State<ApiSetupScreen> {
 // ------------------------------------------------------------ SFTP setup
 
 class SftpSetupScreen extends StatefulWidget {
-  const SftpSetupScreen({super.key});
+  const SftpSetupScreen({super.key, required this.profile});
+
+  final HostProfile profile;
 
   @override
   State<SftpSetupScreen> createState() => _SftpSetupScreenState();
 }
 
 class _SftpSetupScreenState extends State<SftpSetupScreen> {
-  final _host = TextEditingController();
-  final _port = TextEditingController(text: '2222');
-  final _user = TextEditingController(text: 'root');
-  final _password = TextEditingController();
-  final _key = TextEditingController();
-  final _path = TextEditingController(text: '/');
+  late final _name = TextEditingController(text: widget.profile.name);
+  late final _host = TextEditingController(text: widget.profile.host);
+  late final _port = TextEditingController(
+    text: widget.profile.port.toString(),
+  );
+  late final _user = TextEditingController(text: widget.profile.user);
+  late final _password = TextEditingController(text: widget.profile.password);
+  late final _key = TextEditingController(text: widget.profile.privateKey);
+  late final _path = TextEditingController(text: widget.profile.path);
   bool _busy = false;
 
   @override
-  void initState() {
-    super.initState();
-    _load();
-  }
-
-  Future<void> _load() async {
-    final values = {
-      'sftp_host': _host,
-      'sftp_port': _port,
-      'sftp_user': _user,
-      'sftp_password': _password,
-      'sftp_key': _key,
-      'sftp_path': _path,
-    };
-    for (final entry in values.entries) {
-      final value = await _storage.read(key: entry.key);
-      if (value != null && value.isNotEmpty) entry.value.text = value;
-    }
-    if (mounted) setState(() {});
-  }
-
-  @override
   void dispose() {
-    for (final c in [_host, _port, _user, _password, _key, _path]) {
+    for (final c in [_name, _host, _port, _user, _password, _key, _path]) {
       c.dispose();
     }
     super.dispose();
@@ -504,24 +698,26 @@ class _SftpSetupScreenState extends State<SftpSetupScreen> {
         password: _password.text,
         privateKeyPem: _key.text,
         initialPath: _path.text.trim().isEmpty ? '/' : _path.text.trim(),
-        expectedFingerprint: await _storage.read(key: 'sftp_fingerprint'),
+        expectedFingerprint: widget.profile.fingerprint.isEmpty
+            ? null
+            : widget.profile.fingerprint,
       );
-      await _storage.write(key: 'sftp_host', value: _host.text.trim());
-      await _storage.write(key: 'sftp_port', value: _port.text.trim());
-      await _storage.write(key: 'sftp_user', value: _user.text.trim());
-      await _storage.write(key: 'sftp_password', value: _password.text);
-      await _storage.write(key: 'sftp_key', value: _key.text);
-      await _storage.write(key: 'sftp_path', value: _path.text.trim());
-      await _storage.write(
-        key: 'sftp_fingerprint',
-        value: source.hostKeyFingerprint,
-      );
+      widget.profile
+        ..name = _name.text.trim().isEmpty ? 'SFTP' : _name.text.trim()
+        ..host = _host.text.trim()
+        ..port = int.tryParse(_port.text.trim()) ?? 22
+        ..user = _user.text.trim()
+        ..password = _password.text
+        ..privateKey = _key.text
+        ..path = _path.text.trim()
+        ..fingerprint = source.hostKeyFingerprint;
+      await upsertProfile(widget.profile);
       if (!mounted) return;
       setState(() => _busy = false);
       await Navigator.of(context).pushReplacement(
         MaterialPageRoute(
           builder: (_) =>
-              BrowserScreen(source: source, title: 'MJR Files - SFTP'),
+              BrowserScreen(source: source, title: widget.profile.name),
         ),
       );
     } catch (e) {
@@ -532,11 +728,8 @@ class _SftpSetupScreenState extends State<SftpSetupScreen> {
     }
   }
 
-  InputDecoration _dec(String label, {String? hint}) => InputDecoration(
-    labelText: label,
-    hintText: hint,
-    border: const OutlineInputBorder(),
-  );
+  InputDecoration _dec(String label, {String? hint}) =>
+      InputDecoration(labelText: label, hintText: hint);
 
   @override
   Widget build(BuildContext context) {
@@ -545,6 +738,8 @@ class _SftpSetupScreenState extends State<SftpSetupScreen> {
       body: ListView(
         padding: const EdgeInsets.all(20),
         children: [
+          TextField(controller: _name, decoration: _dec('Nama akun')),
+          const SizedBox(height: 16),
           Row(
             children: [
               Expanded(
