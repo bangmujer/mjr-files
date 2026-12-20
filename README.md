@@ -17,12 +17,15 @@ Oleh **Bodhi**.
 
 ## Fitur
 
-- Browse folder, cari nama file, urut nama/tanggal/ukuran
+- Browse folder, cari nama file atau isi teks di semua file, urut
+  nama/tanggal/ukuran
 - Saklar file tersembunyi (dotfile) on/off, pilihan tersimpan di HP
 - Error simpan karena permission ditampilkan jelas (termasuk file inti
   Muse yang dilindungi runtime), tanpa file sementara tertinggal
 - Edit file teks/kode langsung, deteksi konflik bila file berubah di server
 - Cari & ganti teks di editor, termasuk ganti semua (replace all)
+- Legenda keamanan edit berkode warna per file/folder: HIJAU aman
+  diedit, KUNING sebaiknya lewat Muse, MERAH jangan edit manual
 - Preview gambar
 - Buat file/folder, ganti nama, hapus (API: masuk trash di server;
   SFTP: permanen), unggah, unduh/bagikan

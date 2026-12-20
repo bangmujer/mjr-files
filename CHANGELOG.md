@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.1.4 — 2026-12-20
+
+- Legenda keamanan edit: tiap file/folder diberi titik kode warna
+  HIJAU (relatif aman diedit), KUNING (boleh diubah sebaiknya lewat
+  Muse dengan backup dan verifikasi), MERAH (jangan edit/hapus
+  manual: state runtime, log, cache sesi, kredensial, file sistem).
+  Tombol perisai di app bar membuka penjelasan legendanya, dan
+  editor menampilkan banner peringatan untuk file kuning/merah.
+- Cari isi teks di semua file: mode pencarian "Isi teks" di samping
+  "Nama file", rekursif dari folder yang dibuka, hasil menampilkan
+  nama file, nomor baris, dan cuplikan barisnya; tap hasil membuka
+  file di editor. Backend API memakai endpoint /api/grep baru; SFTP
+  mencari dari sisi aplikasi dengan batas file yang dipindai.
+
 ## v0.1.3 — 2026-12-20
 
 - Editor: cari & ganti teks. Tombol cari di app bar editor membuka

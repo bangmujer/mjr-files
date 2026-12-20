@@ -13,10 +13,16 @@
 - Daftar file/folder dengan ikon vektor lingkaran pastel per jenis file
 - Navigasi folder, tombol kembali mengikuti hierarki folder
 - Cari nama file (API: pencarian di server; SFTP: rekursif terbatas)
+- Cari isi teks di semua file secara rekursif (mode Isi teks): hasil
+  berisi nama file, nomor baris, cuplikan; API lewat /api/grep,
+  SFTP dipindai dari aplikasi dengan batas jumlah file
 - Urut berdasarkan nama, tanggal, atau ukuran
 - Saklar file tersembunyi (dotfile) on/off lewat tombol mata di app bar
   atau menu, pilihan tersimpan di HP, berlaku di kedua jalur
 - Editor teks/kode monospace, simpan dengan deteksi konflik mtime
+- Legenda keamanan edit: titik HIJAU/KUNING/MERAH di tiap file/folder
+  (aman diedit / sebaiknya lewat Muse / jangan edit manual), tombol
+  perisai membuka penjelasan, banner peringatan di editor
 - Cari & ganti teks di editor: hitungan hasil, sebelumnya/berikutnya,
   saklar huruf besar/kecil, ganti satu, ganti semua (replace all)
 - Preview gambar dengan zoom
@@ -36,7 +42,7 @@
   file inti Muse yang dilindungi runtime dijelaskan apa adanya dan
   file sementara .mjr-tmp dibersihkan saat gagal
 - Endpoint: `/api/health`, `/api/pair`, `/api/list`, `/api/read`,
-  `/api/write`, `/api/download`, `/api/upload`, `/api/mkdir`,
+  `/api/write`, `/api/download`, `/api/upload`, `/api/mkdir`, `/api/grep`,
   `/api/create`, `/api/rename`, `/api/delete`, `/api/search`
 
 ## Belum ada (rencana)
