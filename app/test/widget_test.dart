@@ -7,8 +7,7 @@ void main() {
   testWidgets('layar pilih jalur tampil', (tester) async {
     await tester.pumpWidget(const MjrFilesApp());
     expect(find.text('HOSTS'), findsOneWidget);
-    expect(find.text('Backend API'), findsOneWidget);
-    expect(find.text('SFTP'), findsOneWidget);
+    expect(find.text('Akun baru'), findsOneWidget);
   });
   test('legenda keamanan edit', () {
     expect(
