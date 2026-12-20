@@ -21,6 +21,23 @@ const quickCommands = <(String, String)>[
   ('Disk', 'df -h'),
   ('Memori', 'free -h'),
   ('Uptime', 'uptime'),
+  ('Hostname', 'hostname; date'),
+  ('Proses CPU', 'ps aux --sort=-%cpu | head -15'),
+  ('Proses RAM', 'ps aux --sort=-%mem | head -15'),
+  ('Port listen', 'ss -tlnp'),
+  ('IP', 'ip -brief a'),
+  ('Service gagal', 'systemctl --failed'),
+  ('Log error', 'journalctl -p err -n 30 --no-pager'),
+  ('Log backend', 'journalctl -u mjr-files-backend -n 30 --no-pager'),
+  ('Log SSH', 'journalctl -u ssh -n 30 --no-pager'),
+  ('Health backend', 'curl -s http://127.0.0.1:8791/api/health; echo'),
+  ('Folder home', 'ls -la ~'),
+  ('Ukuran workspace', 'du -sh ~/workspace/* 2>/dev/null | sort -h | tail -15'),
+  ('File terbaru', 'find ~/workspace -type f -mmin -60 2>/dev/null | head -30'),
+  ('Cron', 'crontab -l; ls /etc/cron.d'),
+  ('Suhu/CPU', 'cat /proc/loadavg; nproc'),
+  ('Versi OS', 'cat /etc/os-release | head -3; uname -r'),
+  ('Clear', 'clear'),
 ];
 
 class TerminalScreen extends StatefulWidget {
@@ -34,6 +51,7 @@ class TerminalScreen extends StatefulWidget {
 
 class _TerminalScreenState extends State<TerminalScreen> {
   final _terminal = Terminal(maxLines: 10000);
+  final _focusNode = FocusNode();
   TerminalSession? _session;
   StreamSubscription<String>? _sub;
   String? _error;
@@ -76,6 +94,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
   @override
   void dispose() {
+    _focusNode.dispose();
     _sub?.cancel();
     _session?.close();
     super.dispose();
@@ -131,12 +150,54 @@ class _TerminalScreenState extends State<TerminalScreen> {
                 style: TextStyle(color: Theme.of(context).colorScheme.error),
               ),
             ),
+          SizedBox(
+            height: 44,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              children: [
+                for (final (label, seq) in const <(String, String)>[
+                  ('Esc', '\x1b'),
+                  ('Tab', '\t'),
+                  ('Ctrl+C', '\x03'),
+                  ('Ctrl+D', '\x04'),
+                  ('Ctrl+Z', '\x1a'),
+                  ('Ctrl+L', '\x0c'),
+                  ('\u2191', '\x1b[A'),
+                  ('\u2193', '\x1b[B'),
+                  ('\u2190', '\x1b[D'),
+                  ('\u2192', '\x1b[C'),
+                  ('Home', '\x1b[H'),
+                  ('End', '\x1b[F'),
+                ])
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: OutlinedButton(
+                      onPressed: _session == null || _ended
+                          ? null
+                          : () => _session?.send(seq),
+                      child: Text(label),
+                    ),
+                  ),
+              ],
+            ),
+          ),
           Expanded(
             child: Container(
               color: TermiusColors.bgDark,
               child: TerminalView(
                 _terminal,
+                focusNode: _focusNode,
                 autofocus: true,
+                onTapUp: (_, __) {
+                  // Ketuk area terminal: keyboard naik -> turun,
+                  // keyboard turun -> naik lagi.
+                  if (MediaQuery.of(context).viewInsets.bottom > 0) {
+                    _focusNode.unfocus();
+                  } else {
+                    _focusNode.requestFocus();
+                  }
+                },
                 backgroundOpacity: 0,
                 textStyle: const TerminalStyle(fontSize: 13),
               ),
