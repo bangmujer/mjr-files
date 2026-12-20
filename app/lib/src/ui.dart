@@ -1,6 +1,7 @@
 import 'dart:io' show Platform;
 
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
@@ -248,9 +249,22 @@ ThemeData appTheme(Brightness brightness) {
             : TermiusColors.borderLight,
       );
   final bg = dark ? TermiusColors.bgDark : TermiusColors.bgLight;
+  final isApple =
+      defaultTargetPlatform == TargetPlatform.iOS ||
+      defaultTargetPlatform == TargetPlatform.macOS;
   return ThemeData(
     colorScheme: scheme,
     useMaterial3: true,
+    // Font bawaan iOS (SF Pro). Di Android jatuh ke font sistem.
+    fontFamily: isApple ? 'SF Pro Text' : null,
+    fontFamilyFallback: const ['SF Pro Display', '.SF Pro Text'],
+    textTheme: Typography.material2021(platform: defaultTargetPlatform).black
+        .apply(
+          fontFamily: isApple ? 'SF Pro Text' : null,
+          fontFamilyFallback: const ['SF Pro Display', '.SF Pro Text'],
+          bodyColor: scheme.onSurface,
+          displayColor: scheme.onSurface,
+        ),
     scaffoldBackgroundColor: bg,
     appBarTheme: AppBarTheme(
       backgroundColor: bg,
