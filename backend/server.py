@@ -107,6 +107,45 @@ class ApiError(Exception):
         self.message = message
 
 
+PROTECTED_CORE = {"MEMORY.md", "SOUL.md", "AGENTS.md", "USER.md",
+                  "IDENTITY.md"}
+
+
+def permission_message(target):
+    name = Path(target).name
+    if name in PROTECTED_CORE:
+        return ("File inti Muse (%s) dilindungi runtime, tidak bisa "
+                "ditimpa dari MJR Files. Simpan salinan di workspace "
+                "lalu minta Muse memasangnya." % name)
+    return ("Tidak bisa menyimpan ke %s: permission ditolak, file atau "
+            "folder ini dilindungi sistem." % name)
+
+
+def _cleanup_tmp(tmp):
+    try:
+        tmp.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def atomic_write(target, raw):
+    """Write via temp file + rename; clean the temp file on failure
+    and turn permission failures into a clear ApiError."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(target.name + ".mjr-tmp")
+    try:
+        tmp.write_bytes(raw)
+        tmp.replace(target)  # atomic on same filesystem
+    except PermissionError:
+        _cleanup_tmp(tmp)
+        raise ApiError(403, permission_message(target))
+    except OSError as e:
+        _cleanup_tmp(tmp)
+        if e.errno in (1, 13, 30):  # EPERM, EACCES, EROFS
+            raise ApiError(403, permission_message(target))
+        raise
+
+
 def jail(rel):
     """Resolve a client-supplied relative path inside ROOT or raise."""
     rel = (rel or "").replace("\\", "/").strip()
@@ -232,6 +271,16 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(e.status, {"error": e.message})
         except BrokenPipeError:
             pass
+        except PermissionError:
+            self.send_json(403, {"error": "Permission ditolak: file atau "
+                                           "folder ini dilindungi sistem."})
+        except OSError as e:
+            if e.errno in (1, 13, 30):  # EPERM, EACCES, EROFS
+                self.send_json(403, {"error": "Permission ditolak: file "
+                                               "atau folder ini dilindungi "
+                                               "sistem."})
+            else:
+                self.send_json(500, {"error": "internal: %s" % e})
         except Exception as e:  # noqa: BLE001 - report, never crash thread
             self.send_json(500, {"error": "internal: %s" % e})
 
@@ -341,10 +390,7 @@ class Handler(BaseHTTPRequestHandler):
         if (base_mtime is not None and target.exists()
                 and int(target.stat().st_mtime) != int(base_mtime)):
             raise ApiError(409, "file berubah di server sejak dibuka")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = target.with_name(target.name + ".mjr-tmp")
-        tmp.write_bytes(raw)
-        tmp.replace(target)  # atomic on same filesystem
+        atomic_write(target, raw)
         self.send_json(200, {"path": rel_of(target),
                              "mtime": int(target.stat().st_mtime),
                              "size": len(raw)})
@@ -362,10 +408,7 @@ class Handler(BaseHTTPRequestHandler):
         if not target.name:
             raise ApiError(400, "path tujuan kosong")
         raw = self.read_body(MAX_UPLOAD_BYTES)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = target.with_name(target.name + ".mjr-tmp")
-        tmp.write_bytes(raw)
-        tmp.replace(target)
+        atomic_write(target, raw)
         self.send_json(200, {"path": rel_of(target), "size": len(raw)})
 
     def handle_mkdir(self):
