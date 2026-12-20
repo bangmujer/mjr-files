@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.1.18 — 2026-12-21
+
+- Editor gaya NeoServer: Done biru di kiri, nama file di tengah
+  dengan status Ready/Belum disimpan, Save teks di kanan, wrap
+  baris menyala secara bawaan, dan toolbar di atas keyboard
+  (indent kurang/tambah, undo, redo, tempel, turunkan keyboard)
+  sebelum baris simbol.
+
 ## v0.1.17 — 2026-12-21
 
 - UI gaya NeoServer: tema hitam, bar bawah melayang bentuk pil
