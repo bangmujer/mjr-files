@@ -28,12 +28,20 @@ Environment:
 
 Author: Bodhi
 """
+import base64
+import fcntl
 import hashlib
 import hmac
 import json
 import mimetypes
 import os
+import pty
 import secrets
+import select
+import signal
+import struct
+import termios
+import threading
 import shutil
 import sys
 import time
@@ -56,6 +64,9 @@ TRASH_NAME = ".mjr-trash"
 
 # pairing code -> {"expires": float, "used": bool}
 _pair_codes = {}
+# terminal ticket -> expiry (one-time, short-lived)
+_terminal_tickets = {}
+_terminal_lock = threading.Lock()
 _pair_attempts = []  # timestamps, for rate limiting
 
 
@@ -249,6 +260,8 @@ class Handler(BaseHTTPRequestHandler):
                                             "root_name": ROOT.name})
             if method == "POST" and path == "/api/pair":
                 return self.handle_pair_exchange()
+            if method == "GET" and path == "/api/terminal":
+                return self.handle_terminal_ws(query)
             # everything below needs a device token
             self.require_device()
             routes = {
@@ -263,6 +276,8 @@ class Handler(BaseHTTPRequestHandler):
                 ("POST", "/api/create"): self.handle_create,
                 ("POST", "/api/rename"): self.handle_rename,
                 ("DELETE", "/api/delete"): lambda: self.handle_delete(query),
+                ("POST", "/api/terminal/ticket"):
+                    self.handle_terminal_ticket,
             }
             handler = routes.get((method, path))
             if not handler:
@@ -526,6 +541,181 @@ class Handler(BaseHTTPRequestHandler):
             if len(results) >= 200 or scanned >= 5000:
                 break
         self.send_json(200, {"results": results, "scanned": scanned})
+
+
+    # -- terminal (WebSocket + PTY) -----------------------------------
+    def handle_terminal_ticket(self):
+        ticket = secrets.token_urlsafe(32)
+        with _terminal_lock:
+            now = time.time()
+            for old in [t for t, exp in _terminal_tickets.items()
+                        if exp < now]:
+                del _terminal_tickets[old]
+            _terminal_tickets[ticket] = now + 60
+        self.send_json(200, {"ticket": ticket, "expires_in": 60})
+
+    def _ws_send(self, opcode, payload):
+        if isinstance(payload, str):
+            payload = payload.encode("utf-8", errors="replace")
+        header = bytearray([0x80 | opcode])
+        n = len(payload)
+        if n < 126:
+            header.append(n)
+        elif n < 65536:
+            header.append(126)
+            header += struct.pack(">H", n)
+        else:
+            header.append(127)
+            header += struct.pack(">Q", n)
+        self.connection.sendall(bytes(header) + payload)
+
+    def _ws_recv(self):
+        """Return (opcode, payload) or (None, b'') on close/EOF."""
+        buf = self.rfile
+        head = buf.read(2)
+        if len(head) < 2:
+            return None, b""
+        opcode = head[0] & 0x0F
+        masked = head[1] & 0x80
+        length = head[1] & 0x7F
+        if length == 126:
+            length = struct.unpack(">H", buf.read(2))[0]
+        elif length == 127:
+            length = struct.unpack(">Q", buf.read(8))[0]
+        mask = buf.read(4) if masked else b""
+        payload = buf.read(length) if length else b""
+        if masked:
+            payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+        return opcode, payload
+
+    def handle_terminal_ws(self, query):
+        ticket = query.get("ticket", "")
+        with _terminal_lock:
+            expiry = _terminal_tickets.pop(ticket, 0)
+        if not ticket or expiry < time.time():
+            raise ApiError(401, "tiket terminal tidak valid atau kedaluwarsa")
+        key = self.headers.get("Sec-WebSocket-Key", "")
+        if self.headers.get("Upgrade", "").lower() != "websocket" or not key:
+            raise ApiError(400, "butuh upgrade WebSocket")
+        accept = base64.b64encode(hashlib.sha1(
+            (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()
+        ).digest()).decode()
+        self.send_response(101, "Switching Protocols")
+        self.send_header("Upgrade", "websocket")
+        self.send_header("Connection", "Upgrade")
+        self.send_header("Sec-WebSocket-Accept", accept)
+        self.end_headers()
+        self.close_connection = True
+
+        pid, master = pty.fork()
+        if pid == 0:
+            os.environ["TERM"] = "xterm-256color"
+            os.environ["HOME"] = str(Path.home())
+            try:
+                os.chdir(str(Path.home()))
+            except OSError:
+                pass
+            os.execv("/bin/bash", ["/bin/bash", "-i"])
+            os._exit(127)
+
+        def set_winsize(cols, rows):
+            try:
+                fcntl.ioctl(master, termios.TIOCSWINSZ,
+                            struct.pack("HHHH", rows, cols, 0, 0))
+            except OSError:
+                pass
+
+        set_winsize(80, 24)
+        sock = self.connection
+        sock.setblocking(False)
+        # rfile buffering would hide bytes from select; use raw socket
+        # for frames from here on by reading through a small buffer.
+        pending = b""
+
+        def recv_frame():
+            nonlocal pending
+            while len(pending) < 2:
+                chunk = sock.recv(65536)
+                if not chunk:
+                    return None, b""
+                pending += chunk
+            opcode = pending[0] & 0x0F
+            masked = pending[1] & 0x80
+            length = pending[1] & 0x7F
+            offset = 2
+            if length == 126:
+                while len(pending) < offset + 2:
+                    pending += sock.recv(65536)
+                length = struct.unpack(">H", pending[offset:offset + 2])[0]
+                offset += 2
+            elif length == 127:
+                while len(pending) < offset + 8:
+                    pending += sock.recv(65536)
+                length = struct.unpack(">Q", pending[offset:offset + 8])[0]
+                offset += 8
+            mask = b""
+            if masked:
+                while len(pending) < offset + 4:
+                    pending += sock.recv(65536)
+                mask = pending[offset:offset + 4]
+                offset += 4
+            while len(pending) < offset + length:
+                chunk = sock.recv(65536)
+                if not chunk:
+                    return None, b""
+                pending += chunk
+            payload = pending[offset:offset + length]
+            pending = pending[offset + length:]
+            if masked:
+                payload = bytes(b ^ mask[i % 4]
+                                for i, b in enumerate(payload))
+            return opcode, payload
+
+        try:
+            while True:
+                ready, _, _ = select.select([master, sock], [], [], 30)
+                if master in ready:
+                    try:
+                        data = os.read(master, 65536)
+                    except OSError:
+                        break
+                    if not data:
+                        break
+                    self._ws_send(0x1, data.decode("utf-8", errors="replace"))
+                if sock in ready:
+                    opcode, payload = recv_frame()
+                    if opcode is None or opcode == 0x8:
+                        break
+                    if opcode == 0x9:
+                        self._ws_send(0xA, payload)
+                        continue
+                    if opcode not in (0x1, 0x2):
+                        continue
+                    try:
+                        msg = json.loads(payload.decode("utf-8"))
+                    except (ValueError, UnicodeDecodeError):
+                        os.write(master, payload)
+                        continue
+                    if msg.get("type") == "input":
+                        os.write(master, str(msg.get("data", "")).encode())
+                    elif msg.get("type") == "resize":
+                        set_winsize(int(msg.get("cols", 80)),
+                                    int(msg.get("rows", 24)))
+        except (OSError, BrokenPipeError):
+            pass
+        finally:
+            try:
+                os.kill(pid, signal.SIGHUP)
+            except OSError:
+                pass
+            try:
+                os.waitpid(pid, 0)
+            except OSError:
+                pass
+            try:
+                os.close(master)
+            except OSError:
+                pass
 
 
 def main():
