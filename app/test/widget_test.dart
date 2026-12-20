@@ -6,7 +6,7 @@ import 'package:mjr_files/src/ui.dart';
 void main() {
   testWidgets('layar pilih jalur tampil', (tester) async {
     await tester.pumpWidget(const MjrFilesApp());
-    expect(find.text('HOSTS'), findsOneWidget);
+    expect(find.text('Hosts'), findsOneWidget);
     expect(find.text('Akun baru'), findsOneWidget);
   });
   test('legenda keamanan edit', () {
