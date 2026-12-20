@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.2.5 — 2026-12-21
+
+- Menu tekan lama folder/file dapat Rename: isi nama baru,
+  folder/file diganti namanya di tempat yang sama, semua jalur
+  (Backend API, SFTP, VPS).
+
 ## v0.2.4 — 2026-12-21
 
 - Terminal iOS menampilkan output asli perintah yang gagal plus
