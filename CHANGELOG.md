@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.1.20 — 2026-12-21
+
+- Font memakai font bawaan iOS (SF Pro Text/Display) di iPhone
+  dan Mac; Android memakai font sistemnya.
+
 ## v0.1.19 — 2026-12-21
 
 - Semua kartu Setting sekarang bisa diklik dan membuka halaman
