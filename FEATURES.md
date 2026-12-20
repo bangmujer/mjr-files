@@ -63,3 +63,5 @@
   tambah/atur/hapus dari daftar Hosts, migrasi otomatis dari akun lama
 - Terminal: ketuk area untuk naik/turun keyboard, 25 perintah siap
   pakai, tombol khusus Esc/Tab/Ctrl/panah/Home/End
+- Sistem tab: banyak jendela Files/Terminal lintas akun, sesi tetap
+  hidup saat berpindah tab

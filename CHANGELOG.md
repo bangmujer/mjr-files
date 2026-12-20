@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.1.12 — 2026-12-20
+
+- Sistem tab: buka banyak jendela sekaligus, campuran Files dan
+  Terminal dari akun mana pun. Bar tab di atas, tombol + untuk tab
+  baru (pilih akun, Files atau Terminal), x untuk menutup tab.
+  Semua tab tetap hidup saat berpindah, sesi terminal tidak putus.
+  Tombol terminal di Files sekarang membuka tab Terminal baru.
+
 ## v0.1.11 — 2026-12-20
 
 - Shortcut terminal diperbanyak supaya tidak perlu mengetik: restart
