@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
 import 'file_source.dart';
+import 'terminal_screen.dart';
 import 'ui.dart';
 
 enum SortMode { name, date, size }
@@ -194,6 +195,34 @@ class _BrowserScreenState extends State<BrowserScreen> {
     }
   }
 
+  Future<void> _openTerminal() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Buka terminal?'),
+        content: const Text(
+          'Terminal memberi akses shell penuh (root) ke VM, sama seperti '
+          'login SSH. Perintah yang dijalankan tercatat di log audit. '
+          'Lanjutkan hanya kalau memang mau menjalankan perintah.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Batal'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Buka terminal'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    Navigator.of(
+      context,
+    ).push(MaterialPageRoute(builder: (_) => TerminalScreen(source: source)));
+  }
+
   void _snack(String message) {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
@@ -339,6 +368,11 @@ class _BrowserScreenState extends State<BrowserScreen> {
             ],
           ),
           actions: [
+            IconButton(
+              tooltip: 'Terminal',
+              icon: Icon(isApple ? CupertinoIcons.command : Icons.terminal),
+              onPressed: _openTerminal,
+            ),
             IconButton(
               tooltip: 'Legenda keamanan edit',
               icon: Icon(

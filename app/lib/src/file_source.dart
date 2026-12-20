@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:dartssh2/dartssh2.dart';
 import 'package:http/http.dart' as http;
+import 'package:web_socket_channel/web_socket_channel.dart';
 
 class FileEntry {
   const FileEntry({
@@ -63,6 +64,7 @@ abstract class FileSource {
   Future<void> upload(String path, Uint8List bytes);
   Future<List<FileEntry>> search(String query, String path);
   Future<List<ContentHit>> searchContent(String query, String path);
+  Future<TerminalSession> openTerminal(int cols, int rows);
   void dispose() {}
 }
 
@@ -75,6 +77,13 @@ class ContentHit {
   final FileEntry entry;
   final int line;
   final String snippet;
+}
+
+abstract class TerminalSession {
+  Stream<String> get output;
+  void send(String data);
+  void resize(int cols, int rows);
+  Future<void> close();
 }
 
 class SourceException implements Exception {
@@ -244,6 +253,23 @@ class ApiSource extends FileSource {
     return (data['results'] as List)
         .map((e) => FileEntry.fromJson(e as Map<String, dynamic>))
         .toList();
+  }
+
+  @override
+  Future<TerminalSession> openTerminal(int cols, int rows) async {
+    final r = await http
+        .post(_uri('/api/terminal/ticket'), headers: _headers)
+        .timeout(const Duration(seconds: 30));
+    final data = _decode(r) as Map<String, dynamic>;
+    final ticket = data['ticket'].toString();
+    final wsBase = baseUrl.replaceFirst(RegExp(r'^http'), 'ws');
+    final channel = WebSocketChannel.connect(
+      Uri.parse('$wsBase/api/terminal?ticket=$ticket'),
+    );
+    await channel.ready;
+    final session = _WsTerminalSession(channel);
+    session.resize(cols, rows);
+    return session;
   }
 
   @override
@@ -533,5 +559,55 @@ class SftpSource extends FileSource {
   }
 
   @override
+  Future<TerminalSession> openTerminal(int cols, int rows) async {
+    final shell = await _client.shell(
+      pty: SSHPtyConfig(type: 'xterm-256color', width: cols, height: rows),
+    );
+    return _SshTerminalSession(shell);
+  }
+
+  @override
   void dispose() => _client.close();
+}
+
+class _WsTerminalSession extends TerminalSession {
+  _WsTerminalSession(this._channel);
+  final WebSocketChannel _channel;
+
+  @override
+  Stream<String> get output =>
+      _channel.stream.map((e) => e is String ? e : utf8.decode(e as List<int>));
+
+  @override
+  void send(String data) =>
+      _channel.sink.add(jsonEncode({'type': 'input', 'data': data}));
+
+  @override
+  void resize(int cols, int rows) => _channel.sink.add(
+    jsonEncode({'type': 'resize', 'cols': cols, 'rows': rows}),
+  );
+
+  @override
+  Future<void> close() => _channel.sink.close();
+}
+
+class _SshTerminalSession extends TerminalSession {
+  _SshTerminalSession(this._shell);
+  final SSHSession _shell;
+
+  @override
+  Stream<String> get output =>
+      _shell.stdout.map((bytes) => utf8.decode(bytes, allowMalformed: true));
+
+  @override
+  void send(String data) => _shell.stdin.add(utf8.encode(data));
+
+  @override
+  void resize(int cols, int rows) => _shell.resizeTerminal(cols, rows);
+
+  @override
+  Future<void> close() async {
+    _shell.stdin.close();
+    _shell.channel.close();
+  }
 }
