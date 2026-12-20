@@ -205,6 +205,15 @@ class Remote(val profile: HostProfile) {
         } else run("rm -rf ${quote(path)}")
     }
 
+    fun rename(from: String, to: String) {
+        if (profile.isApi) {
+            api("POST", "/api/rename",
+                JSONObject().put("from", from).put("to", to).toString())
+            return
+        }
+        run("mv ${quote(from)} ${quote(to)}")
+    }
+
     fun compress(path: String, format: String): String {
         if (profile.isApi) {
             val json = JSONObject(api("POST", "/api/compress",
@@ -578,6 +587,8 @@ fun Browser(store: Store, profile: HostProfile, path: String,
     var newName by remember { mutableStateOf("") }
     var creating by remember { mutableStateOf<String?>(null) }
     var menuEntry by remember { mutableStateOf<Entry?>(null) }
+    var renameEntry by remember { mutableStateOf<Entry?>(null) }
+    var renameText by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
@@ -765,6 +776,11 @@ fun Browser(store: Store, profile: HostProfile, path: String,
                         act("Menduplikat…") { Remote(profile).duplicate(entry.path) }
                     }) { Text("Duplicate") }
                     TextButton(onClick = {
+                        renameText = entry.name
+                        renameEntry = entry
+                        menuEntry = null
+                    }) { Text("Rename") }
+                    TextButton(onClick = {
                         act("Menghapus…") { Remote(profile).delete(entry.path) }
                     }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
                 }
@@ -772,6 +788,41 @@ fun Browser(store: Store, profile: HostProfile, path: String,
             confirmButton = {},
             dismissButton = {
                 TextButton(onClick = { menuEntry = null }) { Text("Batal") }
+            })
+    }
+    renameEntry?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { renameEntry = null },
+            title = { Text("Rename") },
+            text = {
+                Column {
+                    Text(entry.path, style = MaterialTheme.typography.bodySmall)
+                    OutlinedTextField(renameText, { renameText = it },
+                        label = { Text("Nama baru") }, singleLine = true)
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val name = renameText.trim()
+                    renameEntry = null
+                    if (name.isNotEmpty() && name != entry.name && !name.contains('/')) {
+                        val parent = entry.path.substringBeforeLast('/', "/")
+                        val dest = if (parent == "/") "/$name" else "$parent/$name"
+                        busy = "Mengganti nama…"
+                        scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    Remote(profile).rename(entry.path, dest)
+                                }
+                                load()
+                            } catch (e: Exception) { error = e.message }
+                            busy = null
+                        }
+                    }
+                }) { Text("Simpan") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameEntry = null }) { Text("Batal") }
             })
     }
     creating?.let { kind ->
