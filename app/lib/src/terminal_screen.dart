@@ -87,7 +87,6 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final dark = Theme.of(context).brightness == Brightness.dark;
     return Scaffold(
       appBar: AppBar(
         title: Text('Terminal · ${widget.source.label}'),
@@ -134,7 +133,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
             ),
           Expanded(
             child: Container(
-              color: dark ? Colors.black : const Color(0xFF111418),
+              color: TermiusColors.bgDark,
               child: TerminalView(
                 _terminal,
                 autofocus: true,

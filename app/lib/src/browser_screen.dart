@@ -360,8 +360,9 @@ class _BrowserScreenState extends State<BrowserScreen> {
               Text(
                 _displayPath,
                 style: TextStyle(
+                  fontFamily: 'monospace',
                   fontSize: 12,
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  color: TermiusColors.accentSoft,
                 ),
                 overflow: TextOverflow.ellipsis,
               ),

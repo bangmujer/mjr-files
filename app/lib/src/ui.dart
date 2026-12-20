@@ -5,6 +5,20 @@ import 'package:flutter/material.dart';
 
 bool get isApple => Platform.isIOS || Platform.isMacOS;
 
+/// Palet ala Termius: navy gelap, permukaan slate, aksen teal.
+abstract final class TermiusColors {
+  static const bgDark = Color(0xFF0B1220);
+  static const surfaceDark = Color(0xFF131E33);
+  static const surfaceDark2 = Color(0xFF1A2947);
+  static const borderDark = Color(0xFF24365C);
+  static const accent = Color(0xFF00C2A8);
+  static const accentSoft = Color(0xFF2DD4BF);
+  static const textMutedDark = Color(0xFF8FA3C4);
+  static const bgLight = Color(0xFFF2F5FA);
+  static const surfaceLight = Color(0xFFFFFFFF);
+  static const borderLight = Color(0xFFD9E2F0);
+}
+
 /// Pastel circle with a vector icon, in the style of the iOS Tools page.
 /// No emoji anywhere in the UI.
 class PastelIcon extends StatelessWidget {
@@ -26,8 +40,8 @@ class PastelIcon extends StatelessWidget {
       width: size,
       height: size,
       decoration: BoxDecoration(
-        color: color.withValues(alpha: dark ? 0.28 : 0.18),
-        shape: BoxShape.circle,
+        color: color.withValues(alpha: dark ? 0.28 : 0.16),
+        borderRadius: BorderRadius.circular(size * 0.3),
       ),
       child: Icon(icon, size: size * 0.52, color: color),
     );
@@ -215,23 +229,88 @@ String formatDate(int epochSeconds) {
 }
 
 ThemeData appTheme(Brightness brightness) {
-  final scheme = ColorScheme.fromSeed(
-    seedColor: const Color(0xFF5B8DEF),
-    brightness: brightness,
-  );
+  final dark = brightness == Brightness.dark;
+  final scheme =
+      ColorScheme.fromSeed(
+        seedColor: TermiusColors.accent,
+        brightness: brightness,
+      ).copyWith(
+        primary: TermiusColors.accent,
+        surface: dark ? TermiusColors.surfaceDark : TermiusColors.surfaceLight,
+        onSurface: dark ? const Color(0xFFE6EDF7) : const Color(0xFF12203A),
+        onSurfaceVariant: dark
+            ? TermiusColors.textMutedDark
+            : const Color(0xFF5A6B8A),
+        outline: dark ? TermiusColors.borderDark : TermiusColors.borderLight,
+        outlineVariant: dark
+            ? TermiusColors.borderDark
+            : TermiusColors.borderLight,
+      );
+  final bg = dark ? TermiusColors.bgDark : TermiusColors.bgLight;
   return ThemeData(
     colorScheme: scheme,
     useMaterial3: true,
-    scaffoldBackgroundColor: brightness == Brightness.dark
-        ? const Color(0xFF000000)
-        : null,
+    scaffoldBackgroundColor: bg,
     appBarTheme: AppBarTheme(
-      backgroundColor: brightness == Brightness.dark
-          ? const Color(0xFF000000)
-          : scheme.surface,
+      backgroundColor: bg,
       foregroundColor: scheme.onSurface,
       elevation: 0,
       scrolledUnderElevation: 0,
+      titleTextStyle: TextStyle(
+        color: scheme.onSurface,
+        fontSize: 17,
+        fontWeight: FontWeight.w600,
+      ),
+    ),
+    cardTheme: CardThemeData(
+      color: scheme.surface,
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: scheme.outlineVariant),
+      ),
+    ),
+    inputDecorationTheme: InputDecorationTheme(
+      filled: true,
+      fillColor: dark ? TermiusColors.surfaceDark : TermiusColors.surfaceLight,
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: BorderSide(color: scheme.outlineVariant),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: BorderSide(color: scheme.outlineVariant),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: const BorderSide(color: TermiusColors.accent, width: 1.4),
+      ),
+    ),
+    filledButtonTheme: FilledButtonThemeData(
+      style: FilledButton.styleFrom(
+        backgroundColor: TermiusColors.accent,
+        foregroundColor: const Color(0xFF04241E),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        padding: const EdgeInsets.symmetric(vertical: 14),
+        textStyle: const TextStyle(fontWeight: FontWeight.w600),
+      ),
+    ),
+    chipTheme: ChipThemeData(
+      backgroundColor: dark
+          ? TermiusColors.surfaceDark2
+          : TermiusColors.surfaceLight,
+      side: BorderSide(color: scheme.outlineVariant),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
+      labelStyle: TextStyle(color: scheme.onSurface, fontSize: 13),
+    ),
+    dividerTheme: DividerThemeData(color: scheme.outlineVariant),
+    listTileTheme: ListTileThemeData(
+      iconColor: scheme.onSurfaceVariant,
+      titleTextStyle: TextStyle(color: scheme.onSurface, fontSize: 15),
+      subtitleTextStyle: TextStyle(
+        color: scheme.onSurfaceVariant,
+        fontSize: 12.5,
+      ),
     ),
   );
 }
