@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - Editor
 
@@ -202,45 +203,97 @@ struct TerminalView: View {
     @State var output = ""
     @State var command = ""
     @State var running = false
+    @State var copied = false
 
     var body: some View {
         VStack(spacing: 0) {
+            // Header status ala NeoServer
+            HStack(spacing: 8) {
+                Circle().fill(running ? .orange : .green)
+                    .frame(width: 9, height: 9)
+                Text(profile.detail)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer()
+                Button {
+                    UIPasteboard.general.string = output
+                    copied = true
+                } label: {
+                    Label(copied ? "Tersalin" : "Salin semua",
+                          systemImage: copied ? "checkmark" : "doc.on.doc")
+                        .font(.caption)
+                }
+                .disabled(output.isEmpty)
+                Button {
+                    output = ""
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.caption)
+                }
+                .disabled(output.isEmpty)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .background(.bar)
+
             ScrollViewReader { proxy in
                 ScrollView {
-                    Text(output.isEmpty ? "Terminal \(profile.name)\n" : output)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.green)
+                    Text(output.isEmpty
+                         ? "Terminal \(profile.name)\nKetik perintah di bawah, atau ketuk perintah cepat.\nTekan lama teks untuk memilih dan menyalin.\n"
+                         : output)
+                        .font(.system(size: 13, design: .monospaced))
+                        .foregroundStyle(Color(red: 0.75, green: 0.95, blue: 0.8))
+                        .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(12)
+                        .padding(14)
                         .id("bottom")
                 }
-                .background(Color.black)
+                .background(Color(red: 0.05, green: 0.06, blue: 0.08))
+                .scrollDismissesKeyboard(.interactively)
                 .onChange(of: output) {
+                    copied = false
                     proxy.scrollTo("bottom", anchor: .bottom)
                 }
             }
+
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack {
+                HStack(spacing: 8) {
                     ForEach(quickCommands, id: \.0) { item in
                         Button(item.0) { run(item.1) }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                            .font(.caption.monospaced())
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(Color.secondary.opacity(0.14),
+                                        in: Capsule())
+                            .foregroundStyle(.primary)
                     }
                 }
-                .padding(8)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
             }
-            HStack {
+            .background(.bar)
+
+            HStack(spacing: 10) {
+                Text("$")
+                    .font(.body.monospaced().bold())
+                    .foregroundStyle(.green)
                 TextField("Perintah", text: $command)
                     .font(.body.monospaced())
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
+                    .submitLabel(.send)
                     .onSubmit { run(command); command = "" }
-                Button(running ? "…" : "Jalankan") {
+                Button {
                     run(command); command = ""
+                } label: {
+                    Image(systemName: running ? "hourglass" : "arrow.up.circle.fill")
+                        .font(.title2)
                 }
-                .disabled(running)
+                .disabled(running || command.isEmpty)
             }
-            .padding(10)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
             .background(.bar)
         }
         .navigationTitle("Terminal · \(profile.name)")
