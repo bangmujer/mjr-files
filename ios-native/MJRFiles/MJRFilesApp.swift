@@ -1,5 +1,8 @@
 import SwiftUI
-import Shout
+import Citadel
+import Crypto
+import _CryptoExtras
+import NIOCore
 
 // MARK: - Model
 
@@ -107,7 +110,7 @@ enum RemoteError: LocalizedError {
 
 final class Remote {
     let profile: HostProfile
-    private var ssh: SSH?
+    private var ssh: SSHClient?
 
     init(profile: HostProfile) { self.profile = profile }
 
@@ -147,20 +150,31 @@ final class Remote {
         return token
     }
 
-    // SSH
-    private func connectSSH() throws -> SSH {
-        if let ssh { return ssh }
-        let client = try SSH(host: profile.host, port: Int32(profile.port))
-        if !profile.privateKey.isEmpty {
-            let tmp = FileManager.default.temporaryDirectory
-                .appendingPathComponent("mjr-key-\(profile.id)")
-            try profile.privateKey.write(to: tmp, atomically: true, encoding: .utf8)
-            try FileManager.default.setAttributes(
-                [.posixPermissions: 0o600], ofItemAtPath: tmp.path)
-            try client.authenticate(username: profile.user, privateKey: tmp.path)
-        } else {
-            try client.authenticate(username: profile.user, password: profile.password)
+    // SSH (Citadel / SwiftNIO SSH, iOS-native)
+    private func authMethod() throws -> SSHAuthenticationMethod {
+        let key = profile.privateKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !key.isEmpty {
+            if let ed = try? Curve25519.Signing.PrivateKey(sshEd25519: key) {
+                return .ed25519(username: profile.user, privateKey: ed)
+            }
+            if let rsa = try? Insecure.RSA.PrivateKey(sshRsa: key) {
+                return .rsa(username: profile.user, privateKey: rsa)
+            }
+            throw RemoteError.message(
+                "Private key tidak terbaca: pakai format OpenSSH ed25519/RSA tanpa passphrase")
         }
+        return .passwordBased(username: profile.user, password: profile.password)
+    }
+
+    private func connectSSH() async throws -> SSHClient {
+        if let ssh, ssh.isConnected { return ssh }
+        let method = try authMethod()
+        let settings = SSHClientSettings(
+            host: profile.host,
+            port: profile.port,
+            authenticationMethod: { method },
+            hostKeyValidator: .acceptAnything())
+        let client = try await SSHClient.connect(to: settings)
         ssh = client
         return client
     }
@@ -180,15 +194,20 @@ final class Remote {
                     size: Int64($0["size"] as? Int ?? 0))
             }
         }
-        let client = try connectSSH()
-        let sftp = try client.openSftp()
-        let files = try sftp.listFiles(in: path)
-        return files.filter { $0.path != "." && $0.path != ".." }.map { file in
-            let full = path.hasSuffix("/") ? path + file.path : path + "/" + file.path
+        let client = try await connectSSH()
+        let sftp = try await client.openSFTP()
+        let names = try await sftp.listDirectory(atPath: path)
+        try? await sftp.close()
+        let components = names.flatMap(\.components)
+        return components.filter { $0.filename != "." && $0.filename != ".." }.map { file in
+            let full = path.hasSuffix("/") ? path + file.filename
+                                           : path + "/" + file.filename
+            let mode = file.attributes.permissions ?? 0
+            let isDir = (mode & 0o170000) == 0o040000 || file.longname.hasPrefix("d")
             return FileEntry(
-                name: file.path, path: full,
-                isDir: file.permissions.contains("d"),
-                size: Int64(file.fileSize))
+                name: file.filename, path: full,
+                isDir: isDir,
+                size: Int64(file.attributes.size ?? 0))
         }.sorted { ($0.isDir ? 0 : 1, $0.name.lowercased()) < ($1.isDir ? 0 : 1, $1.name.lowercased()) }
     }
 
@@ -200,12 +219,13 @@ final class Remote {
             let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
             return json?["content"] as? String ?? ""
         }
-        let client = try connectSSH()
-        let sftp = try client.openSftp()
-        let tmp = FileManager.default.temporaryDirectory
-            .appendingPathComponent("mjr-read-\(UUID().uuidString)")
-        try sftp.download(remotePath: entry.path, localURL: tmp)
-        return try String(contentsOf: tmp, encoding: .utf8)
+        let client = try await connectSSH()
+        let sftp = try await client.openSFTP()
+        let buffer = try await sftp.withFile(filePath: entry.path, flags: .read) { file in
+            try await file.readAll()
+        }
+        try? await sftp.close()
+        return String(decoding: buffer.readableBytesView, as: UTF8.self)
     }
 
     func writeText(_ path: String, _ content: String) async throws {
@@ -215,12 +235,14 @@ final class Remote {
             _ = try await api("PUT", "/api/write", body: body)
             return
         }
-        let client = try connectSSH()
-        let sftp = try client.openSftp()
-        let tmp = FileManager.default.temporaryDirectory
-            .appendingPathComponent("mjr-write-\(UUID().uuidString)")
-        try content.write(to: tmp, atomically: true, encoding: .utf8)
-        try sftp.upload(localURL: tmp, remotePath: path)
+        let client = try await connectSSH()
+        let sftp = try await client.openSFTP()
+        try await sftp.withFile(
+            filePath: path, flags: [.write, .create, .truncate]
+        ) { file in
+            try await file.write(ByteBuffer(string: content))
+        }
+        try? await sftp.close()
     }
 
     func mkdir(_ path: String) async throws {
@@ -229,7 +251,7 @@ final class Remote {
             _ = try await api("POST", "/api/mkdir", body: body)
             return
         }
-        _ = try run("mkdir -p \(shellQuote(path))")
+        _ = try await run("mkdir -p \(shellQuote(path))")
     }
 
     func createFile(_ path: String) async throws {
@@ -238,7 +260,7 @@ final class Remote {
             _ = try await api("POST", "/api/create", body: body)
             return
         }
-        _ = try run("touch \(shellQuote(path))")
+        _ = try await run("touch \(shellQuote(path))")
     }
 
     func rename(_ from: String, _ to: String) async throws {
@@ -248,7 +270,7 @@ final class Remote {
             _ = try await api("POST", "/api/rename", body: body)
             return
         }
-        _ = try run("mv \(shellQuote(from)) \(shellQuote(to))")
+        _ = try await run("mv \(shellQuote(from)) \(shellQuote(to))")
     }
 
     func delete(_ path: String) async throws {
@@ -257,16 +279,13 @@ final class Remote {
             _ = try await api("POST", "/api/delete", body: body)
             return
         }
-        _ = try run("rm -rf \(shellQuote(path))")
+        _ = try await run("rm -rf \(shellQuote(path))")
     }
 
-    func run(_ command: String) throws -> String {
-        let client = try connectSSH()
-        let (status, output) = try client.capture(command)
-        if status != 0 {
-            throw RemoteError.message("Exit \(status): \(output)")
-        }
-        return output
+    func run(_ command: String) async throws -> String {
+        let client = try await connectSSH()
+        let buffer = try await client.executeCommand(command, mergeStreams: true)
+        return String(decoding: buffer.readableBytesView, as: UTF8.self)
     }
 
     func shellQuote(_ value: String) -> String {

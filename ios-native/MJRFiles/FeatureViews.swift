@@ -236,7 +236,7 @@ struct TerminalView: View {
         output += "$ \(cmd)\n"
         Task.detached {
             do {
-                let result = try Remote(profile: profile).run(cmd)
+                let result = try await Remote(profile: profile).run(cmd)
                 await MainActor.run { output += result + "\n"; running = false }
             } catch {
                 await MainActor.run {
@@ -254,8 +254,8 @@ struct Stats {
     var mem: Double?, memTotal = "-", disk: Double?, diskTotal = "-"
 }
 
-func fetchStats(_ profile: HostProfile) throws -> Stats {
-    let out = try Remote(profile: profile).run(
+func fetchStats(_ profile: HostProfile) async throws -> Stats {
+    let out = try await Remote(profile: profile).run(
         "echo \"OS=$(. /etc/os-release 2>/dev/null; echo $PRETTY_NAME)\"; "
         + "echo \"UPTIME=$(uptime -p)\"; "
         + "echo \"CPU=$(top -bn1 | awk '/^%Cpu/{printf \"%.0f\", 100-$8}')\"; "
@@ -359,7 +359,7 @@ struct MetricCard: View {
         busy = true
         Task.detached {
             do {
-                let result = try fetchStats(profile)
+                let result = try await fetchStats(profile)
                 await MainActor.run { stats = result; error = nil; busy = false }
             } catch {
                 await MainActor.run {
@@ -469,11 +469,11 @@ struct VpsView: View {
         Task.detached {
             do {
                 let remote = Remote(profile: profile)
-                let result = try fetchStats(profile)
-                let svc = try remote.run(
+                let result = try await fetchStats(profile)
+                let svc = try await remote.run(
                     "systemctl list-units --type=service --state=running "
                     + "--no-legend --plain | awk '{print $1}' | head -60")
-                let docker = (try? remote.run(
+                let docker = (try? await remote.run(
                     "docker ps -a --format '{{.Names}}|{{.Status}}' | head -40")) ?? ""
                 await MainActor.run {
                     stats = result
@@ -489,7 +489,7 @@ struct VpsView: View {
 
     func run(_ command: String) {
         Task.detached {
-            _ = try? Remote(profile: profile).run(command)
+            _ = try? await Remote(profile: profile).run(command)
             await MainActor.run { load() }
         }
     }
