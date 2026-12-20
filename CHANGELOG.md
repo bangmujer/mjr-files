@@ -7,6 +7,8 @@
   Compress tar.gz atau zip jadi arsip di folder yang sama,
   Duplicate, dan Delete. Backend API dapat endpoint
   POST /api/compress.
+- Perbaikan build iOS: Section Setting memakai header eksplisit
+  agar compiler tidak memilih overload Section versi Table.
 
 ## v0.2.0 — 2026-12-21
 
