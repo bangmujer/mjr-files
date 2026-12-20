@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.1.13 — 2026-12-20
+
+- Bookmark file dan folder per akun: menu titik tiga pada item untuk
+  menambah/menghapus bookmark, menu folder untuk bookmark folder
+  yang sedang dibuka, ikon bookmark di bar atas untuk daftar dan
+  lompat langsung ke file/foldernya. Item ter-bookmark ditandai ★.
+  Tersimpan di HP, terpisah per akun.
+
 ## v0.1.12 — 2026-12-20
 
 - Sistem tab: buka banyak jendela sekaligus, campuran Files dan
