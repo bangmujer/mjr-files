@@ -2,6 +2,7 @@ import 'dart:io' show Platform;
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 bool get isApple => Platform.isIOS || Platform.isMacOS;
 
@@ -313,4 +314,21 @@ ThemeData appTheme(Brightness brightness) {
       ),
     ),
   );
+}
+
+final themeModeNotifier = ValueNotifier<ThemeMode>(ThemeMode.system);
+const _themeStorage = FlutterSecureStorage();
+
+Future<void> loadThemeMode() async {
+  final v = await _themeStorage.read(key: 'theme_mode');
+  themeModeNotifier.value = switch (v) {
+    'light' => ThemeMode.light,
+    'dark' => ThemeMode.dark,
+    _ => ThemeMode.system,
+  };
+}
+
+Future<void> saveThemeMode(ThemeMode mode) async {
+  themeModeNotifier.value = mode;
+  await _themeStorage.write(key: 'theme_mode', value: mode.name);
 }

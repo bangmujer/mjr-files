@@ -1,4 +1,8 @@
+import 'dart:convert';
+import 'dart:ui';
+
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'browser_screen.dart';
 import 'connect_screen.dart';
@@ -37,55 +41,73 @@ class _HomeScreenState extends State<HomeScreen> {
       const _ContainerPage(),
       const _MorePage(),
     ];
+    final dark = Theme.of(context).brightness == Brightness.dark;
     return Scaffold(
+      extendBody: true,
       body: IndexedStack(index: _index, children: pages),
       bottomNavigationBar: SafeArea(
-        child: Container(
-          margin: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-          decoration: BoxDecoration(
-            color: const Color(0xFF1C1C1E),
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: const Color(0xFF2C2C2E)),
-          ),
-          child: Row(
-            children: [
-              for (var i = 0; i < _items.length; i++)
-                Expanded(
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(999),
-                    onTap: () => setState(() => _index = i),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(vertical: 7),
-                      decoration: BoxDecoration(
-                        color: _index == i ? Colors.black : Colors.transparent,
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            _items[i].$1,
-                            size: 22,
-                            color: _index == i
-                                ? TermiusColors.accent
-                                : Colors.white,
-                          ),
-                          Text(
-                            _items[i].$2,
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: _index == i
-                                  ? TermiusColors.accent
-                                  : Colors.white70,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(999),
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+            child: Container(
+              margin: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+              decoration: BoxDecoration(
+                color: (dark ? Colors.black : Colors.white).withValues(
+                  alpha: 0.45,
+                ),
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(
+                  color: (dark ? Colors.white : Colors.black).withValues(
+                    alpha: 0.18,
                   ),
                 ),
-            ],
+              ),
+              child: Row(
+                children: [
+                  for (var i = 0; i < _items.length; i++)
+                    Expanded(
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(999),
+                        onTap: () => setState(() => _index = i),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 7),
+                          decoration: BoxDecoration(
+                            color: _index == i
+                                ? Colors.black
+                                : Colors.transparent,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                _items[i].$1,
+                                size: 22,
+                                color: _index == i
+                                    ? TermiusColors.accent
+                                    : (dark ? Colors.white : Colors.black),
+                              ),
+                              Text(
+                                _items[i].$2,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: _index == i
+                                      ? TermiusColors.accent
+                                      : (dark
+                                            ? Colors.white70
+                                            : Colors.black54),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
           ),
         ),
       ),
@@ -509,21 +531,21 @@ class _MorePage extends StatelessWidget {
                       const Color(0xFF0A84FF),
                       'Terminal Settings',
                       '47 perintah siap pakai, Ctrl, simbol',
-                      null,
+                      () => _push(context, const _TerminalSettingsPage()),
                     ),
                     _row(
                       Icons.folder_outlined,
                       const Color(0xFFFF9F0A),
                       'SFTP Settings',
                       '${profiles.length} akun tersimpan',
-                      null,
+                      () => _push(context, _AccountsPage(profiles: profiles)),
                     ),
                     _row(
                       Icons.bar_chart,
                       const Color(0xFFBF5AF2),
                       'Metrics Settings',
                       'CPU, memory, disk per server',
-                      null,
+                      () => _push(context, const _MetricsSettingsPage()),
                     ),
                     _row(
                       Icons.key_outlined,
@@ -534,7 +556,7 @@ class _MorePage extends StatelessWidget {
                           .map((p) => p.name)
                           .join(', ')
                           .ifEmpty('Belum ada fingerprint tersimpan'),
-                      null,
+                      () => _push(context, _KnownHostsPage(profiles: profiles)),
                     ),
                   ],
                 ),
@@ -544,6 +566,13 @@ class _MorePage extends StatelessWidget {
                 margin: const EdgeInsets.symmetric(horizontal: 16),
                 child: Column(
                   children: [
+                    _row(
+                      Icons.brightness_6_outlined,
+                      const Color(0xFF0A84FF),
+                      'Tema',
+                      'Sistem iOS, terang, gelap',
+                      () => _push(context, const _ThemePage()),
+                    ),
                     _row(
                       Icons.shield_outlined,
                       const Color(0xFF30D158),
@@ -556,14 +585,14 @@ class _MorePage extends StatelessWidget {
                       const Color(0xFF64D2FF),
                       'Bookmark',
                       'Per akun, dari ikon bookmark di Files',
-                      null,
+                      () => _push(context, const _BookmarksPage()),
                     ),
                     _row(
                       Icons.info_outline,
                       const Color(0xFF8E8E93),
                       'MJR Files',
                       'File manager + terminal + VPS',
-                      null,
+                      () => _push(context, const _AboutPage()),
                     ),
                   ],
                 ),
@@ -574,6 +603,10 @@ class _MorePage extends StatelessWidget {
         },
       ),
     );
+  }
+
+  void _push(BuildContext context, Widget page) {
+    Navigator.of(context).push(MaterialPageRoute(builder: (_) => page));
   }
 
   Widget _section(String title) => Padding(
@@ -606,4 +639,233 @@ class _MorePage extends StatelessWidget {
 
 extension on String {
   String ifEmpty(String fallback) => isEmpty ? fallback : this;
+}
+
+class _DetailPage extends StatelessWidget {
+  const _DetailPage({required this.title, required this.children});
+  final String title;
+  final List<Widget> children;
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: Text(title)),
+    body: ListView(padding: const EdgeInsets.all(16), children: children),
+  );
+}
+
+class _ThemePage extends StatelessWidget {
+  const _ThemePage();
+  @override
+  Widget build(BuildContext context) {
+    return _DetailPage(
+      title: 'Tema',
+      children: [
+        const Text(
+          'Mengikuti tema bawaan iOS secara bawaan. Tab bar kaca '
+          'Liquid Glass menyesuaikan terang/gelap.',
+        ),
+        const SizedBox(height: 16),
+        ValueListenableBuilder<ThemeMode>(
+          valueListenable: themeModeNotifier,
+          builder: (_, mode, _) => SegmentedButton<ThemeMode>(
+            segments: const [
+              ButtonSegment(value: ThemeMode.system, label: Text('Sistem')),
+              ButtonSegment(value: ThemeMode.light, label: Text('Terang')),
+              ButtonSegment(value: ThemeMode.dark, label: Text('Gelap')),
+            ],
+            selected: {mode},
+            onSelectionChanged: (v) => saveThemeMode(v.first),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _TerminalSettingsPage extends StatelessWidget {
+  const _TerminalSettingsPage();
+  @override
+  Widget build(BuildContext context) => const _DetailPage(
+    title: 'Terminal Settings',
+    children: [
+      Card(
+        child: Padding(
+          padding: EdgeInsets.all(16),
+          child: Text(
+            '47 perintah siap pakai, baris Ctrl lengkap, baris simbol '
+            'sisip, ketuk area terminal untuk naik/turun keyboard. '
+            'Sesi API lewat ticket sekali pakai, sesi SSH/VPS lewat '
+            'shell PTY.',
+          ),
+        ),
+      ),
+    ],
+  );
+}
+
+class _MetricsSettingsPage extends StatelessWidget {
+  const _MetricsSettingsPage();
+  @override
+  Widget build(BuildContext context) => const _DetailPage(
+    title: 'Metrics Settings',
+    children: [
+      Card(
+        child: Padding(
+          padding: EdgeInsets.all(16),
+          child: Text(
+            'Metrik diambil lewat SSH saat tombol Ambil metrik '
+            'ditekan: CPU, memory, disk, uptime, OS. Tarik layar '
+            'Metrics ke bawah untuk memuat ulang daftar server.',
+          ),
+        ),
+      ),
+    ],
+  );
+}
+
+class _AccountsPage extends StatelessWidget {
+  const _AccountsPage({required this.profiles});
+  final List<HostProfile> profiles;
+  @override
+  Widget build(BuildContext context) => _DetailPage(
+    title: 'SFTP Settings',
+    children: [
+      for (final p in profiles)
+        Card(
+          child: ListTile(
+            leading: PastelIcon(
+              icon: p.isApi
+                  ? Icons.cloud_outlined
+                  : p.isVps
+                  ? Icons.dns_outlined
+                  : Icons.folder_outlined,
+              color: p.isApi
+                  ? const Color(0xFF0A84FF)
+                  : const Color(0xFF30D158),
+              size: 40,
+            ),
+            title: Text(p.name),
+            subtitle: Text(p.detail),
+          ),
+        ),
+      const Padding(
+        padding: EdgeInsets.only(top: 8),
+        child: Text('Tambah, ubah, hapus akun dari tab SFTP (tahan kartu).'),
+      ),
+    ],
+  );
+}
+
+class _KnownHostsPage extends StatefulWidget {
+  const _KnownHostsPage({required this.profiles});
+  final List<HostProfile> profiles;
+  @override
+  State<_KnownHostsPage> createState() => _KnownHostsPageState();
+}
+
+class _KnownHostsPageState extends State<_KnownHostsPage> {
+  @override
+  Widget build(BuildContext context) {
+    final known = widget.profiles
+        .where((p) => p.fingerprint.isNotEmpty)
+        .toList();
+    return _DetailPage(
+      title: 'Known Hosts',
+      children: [
+        if (known.isEmpty) const Text('Belum ada fingerprint tersimpan.'),
+        for (final p in known)
+          Card(
+            child: ListTile(
+              title: Text(p.name),
+              subtitle: Text(p.fingerprint),
+              trailing: IconButton(
+                tooltip: 'Hapus fingerprint',
+                icon: const Icon(Icons.delete_outline),
+                onPressed: () async {
+                  p.fingerprint = '';
+                  await upsertProfile(p);
+                  if (mounted) setState(() {});
+                },
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _BookmarksPage extends StatefulWidget {
+  const _BookmarksPage();
+  @override
+  State<_BookmarksPage> createState() => _BookmarksPageState();
+}
+
+class _BookmarksPageState extends State<_BookmarksPage> {
+  List<dynamic> _items = [];
+  static const _storage = FlutterSecureStorage();
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final raw = await _storage.read(key: 'bookmarks_v1');
+    if (!mounted) return;
+    setState(() => _items = raw == null ? [] : jsonDecode(raw) as List);
+  }
+
+  @override
+  Widget build(BuildContext context) => _DetailPage(
+    title: 'Bookmark',
+    children: [
+      if (_items.isEmpty) const Text('Belum ada bookmark.'),
+      for (var i = 0; i < _items.length; i++)
+        Card(
+          child: ListTile(
+            leading: Icon(
+              (_items[i]['isDir'] as bool? ?? false)
+                  ? Icons.folder_outlined
+                  : Icons.description_outlined,
+            ),
+            title: Text('${_items[i]['name']}'),
+            subtitle: Text('${_items[i]['scope']}\n${_items[i]['path']}'),
+            isThreeLine: true,
+            trailing: IconButton(
+              tooltip: 'Hapus bookmark',
+              icon: const Icon(Icons.delete_outline),
+              onPressed: () async {
+                _items.removeAt(i);
+                await _storage.write(
+                  key: 'bookmarks_v1',
+                  value: jsonEncode(_items),
+                );
+                if (mounted) setState(() {});
+              },
+            ),
+          ),
+        ),
+    ],
+  );
+}
+
+class _AboutPage extends StatelessWidget {
+  const _AboutPage();
+  @override
+  Widget build(BuildContext context) => const _DetailPage(
+    title: 'MJR Files',
+    children: [
+      Card(
+        child: Padding(
+          padding: EdgeInsets.all(16),
+          child: Text(
+            'MJR Files — file manager, terminal, dan dashboard VPS. '
+            'Dua jalur: Backend API dengan pairing, dan SFTP/SSH '
+            'key-only. Token dan private key hanya di penyimpanan '
+            'aman perangkat.',
+          ),
+        ),
+      ),
+    ],
+  );
 }
