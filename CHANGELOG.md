@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.2.4 — 2026-12-21
+
+- Terminal iOS menampilkan output asli perintah yang gagal plus
+  baris [exit N], bukan error generik Citadel; perintah clear
+  membersihkan layar secara lokal.
+- Form akun: port tampil polos tanpa pemisah ribuan (22222,
+  bukan 22,222) dengan keyboard angka.
+- Error koneksi SSH tampil jelas (host/port tidak terjangkau,
+  login ditolak), bukan nama error mentah.
+
 ## v0.2.3 — 2026-12-21
 
 - Pencarian balik lengkap seperti versi Flutter: mode Nama file
