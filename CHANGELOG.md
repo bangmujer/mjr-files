@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.1.10 — 2026-12-20
+
+- Terminal: ketuk area terminal untuk menurunkan keyboard, ketuk lagi
+  untuk menaikkannya.
+- Perintah siap pakai ditambah banyak: hostname/tanggal, proses CPU
+  dan RAM teratas, port listen, IP, service gagal, log error/backend/
+  SSH, health backend, isi home, ukuran workspace, file terbaru, cron,
+  load CPU, versi OS, clear.
+- Baris tombol khusus: Esc, Tab, Ctrl+C/D/Z/L, panah, Home, End.
+
 ## v0.1.9 — 2026-12-20
 
 - Logo aplikasi baru (pilihan Ruslim dari 8 opsi): jendela terminal

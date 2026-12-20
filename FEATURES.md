@@ -61,3 +61,5 @@
   terhubung, detail koneksi monospace, mode terang dan gelap
 - Multi akun: banyak host Backend API/SFTP dengan nama sendiri,
   tambah/atur/hapus dari daftar Hosts, migrasi otomatis dari akun lama
+- Terminal: ketuk area untuk naik/turun keyboard, 25 perintah siap
+  pakai, tombol khusus Esc/Tab/Ctrl/panah/Home/End
