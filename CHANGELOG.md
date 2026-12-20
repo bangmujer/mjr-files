@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.1.9 — 2026-12-20
+
+- Logo aplikasi baru (pilihan Ruslim dari 8 opsi): jendela terminal
+  outline teal dengan prompt mint dan sudut halaman file terlipat,
+  latar navy. Dipakai di ikon iOS dan Android.
+
 ## v0.1.8 — 2026-12-20
 
 - Multi akun: daftar Hosts sekarang bisa berisi banyak akun, campuran
