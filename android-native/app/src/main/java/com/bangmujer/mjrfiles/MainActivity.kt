@@ -24,6 +24,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -240,6 +243,57 @@ class Remote(val profile: HostProfile) {
         return bytes
     }
 
+    fun searchFiles(root: String, query: String): List<Entry> {
+        if (profile.isApi) {
+            val q = URLEncoder.encode(query, "UTF-8")
+            val r = URLEncoder.encode(root, "UTF-8")
+            val json = JSONObject(api("GET", "/api/search?path=$r&q=$q"))
+            val arr = json.optJSONArray("results") ?: JSONArray()
+            return (0 until arr.length()).map {
+                val item = arr.getJSONObject(it)
+                val path = item.optString("path")
+                Entry(path.substringAfterLast('/'), path,
+                    item.optBoolean("is_dir"), item.optLong("size"))
+            }
+        }
+        val out = run("find ${quote(root)} -iname ${quote("*$query*")} " +
+            "-printf '%y %s %p\\n' 2>/dev/null | head -200")
+        return out.lines().mapNotNull { line ->
+            val parts = line.split(" ", limit = 3)
+            if (parts.size < 3) null
+            else Entry(parts[2].substringAfterLast('/'), parts[2],
+                parts[0] == "d", parts[1].toLongOrNull() ?: 0)
+        }
+    }
+
+    fun grepFiles(root: String, query: String): List<Pair<Entry, String>> {
+        if (profile.isApi) {
+            val q = URLEncoder.encode(query, "UTF-8")
+            val r = URLEncoder.encode(root, "UTF-8")
+            val json = JSONObject(api("GET", "/api/grep?path=$r&q=$q"))
+            val arr = json.optJSONArray("results") ?: JSONArray()
+            return (0 until arr.length()).map {
+                val item = arr.getJSONObject(it)
+                val path = item.optString("path")
+                Entry(path.substringAfterLast('/'), path, false, 0) to
+                    "Baris ${item.optInt("line")}: ${item.optString("snippet")}"
+            }
+        }
+        val out = run("grep -rInI -m 3 --exclude-dir=.git " +
+            "--exclude-dir=node_modules ${quote(query)} ${quote(root)} " +
+            "2>/dev/null | head -200")
+        return out.lines().mapNotNull { line ->
+            val first = line.indexOf(':')
+            if (first < 0) return@mapNotNull null
+            val second = line.indexOf(':', first + 1)
+            if (second < 0) return@mapNotNull null
+            val path = line.substring(0, first)
+            Entry(path.substringAfterLast('/'), path, false, 0) to
+                "Baris ${line.substring(first + 1, second)}: " +
+                line.substring(second + 1).trim()
+        }
+    }
+
     fun run(command: String): String {
         val channel = connect().openChannel("exec") as ChannelExec
         channel.setCommand(command)
@@ -292,6 +346,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
+            val focusManager = LocalFocusManager.current
             val store = remember { Store(this) }
             val dark = when (store.theme) {
                 "light" -> false
@@ -299,7 +354,11 @@ class MainActivity : ComponentActivity() {
                 else -> isSystemInDarkTheme()
             }
             MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
-                App(store)
+                Box(Modifier.fillMaxSize().pointerInput(Unit) {
+                    detectTapGestures(onTap = { focusManager.clearFocus() })
+                }) {
+                    App(store)
+                }
             }
         }
     }
@@ -512,6 +571,10 @@ fun Browser(store: Store, profile: HostProfile, path: String,
     var error by remember { mutableStateOf<String?>(null) }
     var showHidden by remember { mutableStateOf(true) }
     var search by remember { mutableStateOf("") }
+    var searchMode by remember { mutableStateOf(0) }
+    var searchResults by remember { mutableStateOf<List<Entry>?>(null) }
+    var searchSnippets by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var searching by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
     var creating by remember { mutableStateOf<String?>(null) }
     var menuEntry by remember { mutableStateOf<Entry?>(null) }
@@ -556,13 +619,51 @@ fun Browser(store: Store, profile: HostProfile, path: String,
         Column(Modifier.padding(padding).padding(horizontal = 16.dp)) {
             Text(path, fontFamily = FontFamily.Monospace,
                 color = MaterialTheme.colorScheme.primary)
-            OutlinedTextField(search, { search = it },
-                label = { Text("Cari nama file") },
+            OutlinedTextField(search, {
+                    search = it
+                    if (it.isEmpty()) searchResults = null
+                },
+                label = { Text("Cari nama atau isi teks") },
                 modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
                 singleLine = true)
+            if (search.isNotEmpty()) {
+                Row {
+                    FilterChip(searchMode == 0, { searchMode = 0 },
+                        { Text("Nama file") }, Modifier.padding(end = 6.dp))
+                    FilterChip(searchMode == 1, { searchMode = 1 },
+                        { Text("Isi teks") })
+                }
+                Button(onClick = {
+                    searching = true
+                    scope.launch {
+                        try {
+                            if (searchMode == 0) {
+                                searchResults = withContext(Dispatchers.IO) {
+                                    Remote(profile).searchFiles(path, search.trim())
+                                }
+                                searchSnippets = emptyMap()
+                            } else {
+                                val hits = withContext(Dispatchers.IO) {
+                                    Remote(profile).grepFiles(path, search.trim())
+                                }
+                                searchResults = hits.map { it.first }
+                                searchSnippets = hits.associate { it.first.path to it.second }
+                            }
+                            error = null
+                        } catch (e: Exception) { error = e.message }
+                        searching = false
+                    }
+                }, enabled = !searching) {
+                    Text(if (searching) "Mencari…" else "Cari di folder ini dan subfoldernya")
+                }
+                searchResults?.let {
+                    Text("Hasil pencarian (${it.size})",
+                        style = MaterialTheme.typography.titleSmall)
+                }
+            }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             LazyColumn {
-                items(entries.filter {
+                items(searchResults ?: entries.filter {
                     (showHidden || !it.name.startsWith(".")) &&
                         (search.isEmpty() || it.name.contains(search, true))
                 }) { entry ->
@@ -585,7 +686,8 @@ fun Browser(store: Store, profile: HostProfile, path: String,
                             Spacer(Modifier.width(12.dp))
                             Column {
                                 Text(entry.name)
-                                Text(if (entry.isDir) "Folder" else "${entry.size} byte",
+                                Text(searchSnippets[entry.path]
+                                    ?: if (entry.isDir) "Folder" else "${entry.size} byte",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
