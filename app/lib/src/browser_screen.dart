@@ -6,6 +6,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
@@ -1078,7 +1079,7 @@ class _EditorScreenState extends State<EditorScreen> {
   bool _saving = false;
   bool _dirty = false;
   double _fontSize = 14;
-  bool _wrap = false;
+  bool _wrap = true;
   String? _error;
   int _baseMtime = 0;
   String _loadedText = '';
@@ -1520,6 +1521,83 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
+  void _indent(bool add) {
+    final sel = _controller.selection;
+    final text = _controller.text;
+    final offset = sel.baseOffset < 0 ? 0 : sel.baseOffset;
+    final lineStart = text.lastIndexOf('\n', offset - 1) + 1;
+    if (add) {
+      _controller.value = TextEditingValue(
+        text: text.replaceRange(lineStart, lineStart, '  '),
+        selection: TextSelection.collapsed(offset: offset + 2),
+      );
+    } else {
+      var remove = 0;
+      while (remove < 2 &&
+          lineStart + remove < text.length &&
+          text[lineStart + remove] == ' ') {
+        remove++;
+      }
+      if (remove == 0) return;
+      _controller.value = TextEditingValue(
+        text: text.replaceRange(lineStart, lineStart + remove, ''),
+        selection: TextSelection.collapsed(
+          offset: (offset - remove).clamp(lineStart, text.length),
+        ),
+      );
+    }
+    _editorFocus.requestFocus();
+  }
+
+  Widget _editorToolbar(BuildContext context) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceAround,
+      children: [
+        IconButton(
+          tooltip: 'Kurangi indent',
+          icon: const Icon(Icons.format_indent_decrease),
+          onPressed: () => _indent(false),
+        ),
+        IconButton(
+          tooltip: 'Tambah indent',
+          icon: const Icon(Icons.format_indent_increase),
+          onPressed: () => _indent(true),
+        ),
+        ValueListenableBuilder<UndoHistoryValue>(
+          valueListenable: _undo,
+          builder: (_, value, _) => Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              IconButton(
+                tooltip: 'Urungkan',
+                icon: const Icon(Icons.undo),
+                onPressed: value.canUndo ? _undo.undo : null,
+              ),
+              IconButton(
+                tooltip: 'Ulangi',
+                icon: const Icon(Icons.redo),
+                onPressed: value.canRedo ? _undo.redo : null,
+              ),
+            ],
+          ),
+        ),
+        IconButton(
+          tooltip: 'Tempel',
+          icon: const Icon(Icons.content_paste),
+          onPressed: () async {
+            final data = await Clipboard.getData(Clipboard.kTextPlain);
+            if (data?.text != null) _insertSymbol(data!.text!);
+          },
+        ),
+        IconButton(
+          tooltip: 'Turunkan keyboard',
+          icon: const Icon(Icons.keyboard_hide_outlined),
+          onPressed: () => _editorFocus.unfocus(),
+        ),
+      ],
+    );
+  }
+
   Widget _symbolRow(BuildContext context) {
     return SizedBox(
       height: 44,
@@ -1622,7 +1700,29 @@ class _EditorScreenState extends State<EditorScreen> {
       },
       child: Scaffold(
         appBar: AppBar(
-          title: Text(widget.entry.name),
+          leadingWidth: 76,
+          leading: TextButton(
+            onPressed: () => Navigator.of(context).maybePop(),
+            child: const Text(
+              'Done',
+              style: TextStyle(color: TermiusColors.accent, fontSize: 16),
+            ),
+          ),
+          centerTitle: true,
+          title: Column(
+            children: [
+              Text(
+                widget.entry.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 15),
+              ),
+              Text(
+                _dirty ? 'Belum disimpan' : 'Ready',
+                style: const TextStyle(fontSize: 12, color: Color(0xFF98989F)),
+              ),
+            ],
+          ),
           actions: [
             ValueListenableBuilder<UndoHistoryValue>(
               valueListenable: _undo,
@@ -1715,6 +1815,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 children: [
                   if (_showFind) _findBar(context),
                   Expanded(child: _editorArea(context)),
+                  _editorToolbar(context),
                   _symbolRow(context),
                   _statusBar(context),
                 ],
