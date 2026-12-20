@@ -6,8 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
-import 'browser_screen.dart';
 import 'file_source.dart';
+import 'tabs_screen.dart';
 import 'ui.dart';
 
 const _storage = FlutterSecureStorage();
@@ -178,12 +178,11 @@ class _ConnectScreenState extends State<ConnectScreen> {
       if (!profile.connected) return _edit(profile);
       await Navigator.of(context).push(
         MaterialPageRoute(
-          builder: (_) => BrowserScreen(
-            source: ApiSource(
-              baseUrl: profile.apiBase,
-              token: profile.apiToken,
+          builder: (_) => TabsScreen(
+            initialTab: firstFilesTab(
+              ApiSource(baseUrl: profile.apiBase, token: profile.apiToken),
+              profile.name,
             ),
-            title: profile.name,
           ),
         ),
       );
@@ -211,7 +210,8 @@ class _ConnectScreenState extends State<ConnectScreen> {
       setState(() => _busy = false);
       await Navigator.of(context).push(
         MaterialPageRoute(
-          builder: (_) => BrowserScreen(source: source, title: profile.name),
+          builder: (_) =>
+              TabsScreen(initialTab: firstFilesTab(source, profile.name)),
         ),
       );
     } catch (e) {
@@ -716,8 +716,9 @@ class _SftpSetupScreenState extends State<SftpSetupScreen> {
       setState(() => _busy = false);
       await Navigator.of(context).pushReplacement(
         MaterialPageRoute(
-          builder: (_) =>
-              BrowserScreen(source: source, title: widget.profile.name),
+          builder: (_) => TabsScreen(
+            initialTab: firstFilesTab(source, widget.profile.name),
+          ),
         ),
       );
     } catch (e) {

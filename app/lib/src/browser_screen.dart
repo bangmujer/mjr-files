@@ -16,10 +16,18 @@ import 'ui.dart';
 enum SortMode { name, date, size }
 
 class BrowserScreen extends StatefulWidget {
-  const BrowserScreen({super.key, required this.source, required this.title});
+  const BrowserScreen({
+    super.key,
+    required this.source,
+    required this.title,
+    this.onOpenTerminal,
+  });
 
   final FileSource source;
   final String title;
+
+  /// Bila diisi (mode tab), terminal dibuka sebagai tab baru.
+  final void Function(FileSource source)? onOpenTerminal;
 
   @override
   State<BrowserScreen> createState() => _BrowserScreenState();
@@ -218,9 +226,13 @@ class _BrowserScreenState extends State<BrowserScreen> {
       ),
     );
     if (ok != true || !mounted) return;
-    Navigator.of(
-      context,
-    ).push(MaterialPageRoute(builder: (_) => TerminalScreen(source: source)));
+    if (widget.onOpenTerminal != null) {
+      widget.onOpenTerminal!(source);
+    } else {
+      Navigator.of(
+        context,
+      ).push(MaterialPageRoute(builder: (_) => TerminalScreen(source: source)));
+    }
   }
 
   void _snack(String message) {
