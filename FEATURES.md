@@ -66,3 +66,4 @@
 - Sistem tab: banyak jendela Files/Terminal lintas akun, sesi tetap
   hidup saat berpindah tab
 - Bookmark file/folder per akun dengan lompat langsung dari daftar
+- UI iOS native terang (Desain B): kartu berkelompok, aksen biru, terminal kartu gelap

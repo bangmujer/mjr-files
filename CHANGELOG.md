@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.1.14 — 2026-12-20
+
+- Desain ulang UI/UX gaya iOS native terang (pilihan Desain B):
+  latar abu sistem, kartu putih berkelompok, aksen biru iOS,
+  judul besar Hosts dengan jumlah akun, daftar file berupa kartu,
+  terminal sebagai kartu gelap di dalam layar terang. Semua fitur
+  dan menu tetap: multi akun, tab, bookmark, terminal, editor,
+  pencarian, legenda keamanan.
+
 ## v0.1.13 — 2026-12-20
 
 - Bookmark file dan folder per akun: menu titik tiga pada item untuk
