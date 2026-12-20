@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.1.19 — 2026-12-21
+
+- Semua kartu Setting sekarang bisa diklik dan membuka halaman
+  aslinya: Terminal Settings, SFTP Settings (daftar akun),
+  Metrics Settings, Known Hosts (lihat/hapus fingerprint),
+  Tema, legenda, Bookmark (lihat/hapus), dan Tentang.
+- Tema mengikuti bawaan iOS (Sistem) secara bawaan, bisa dipilih
+  Terang/Gelap di Setting > Tema dan tersimpan.
+- Tab bar bawah kaca Liquid Glass: blur tembus pandang melayang,
+  konten mengalir di belakangnya, menyesuaikan terang/gelap.
+
 ## v0.1.18 — 2026-12-21
 
 - Editor gaya NeoServer: Done biru di kiri, nama file di tengah

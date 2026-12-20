@@ -69,3 +69,5 @@
 - UI iOS native terang (Desain B): kartu berkelompok, aksen biru, terminal kartu gelap
 - Support VPS: preset akun, dashboard statistik, kelola service systemd + container Docker
 - UI gaya NeoServer: hitam, pil bawah Metrics/Terminal/SFTP/Container/More, ring metrik
+- Tema Sistem/Terang/Gelap + tab bar kaca Liquid Glass
+- Semua menu Setting bisa diklik
