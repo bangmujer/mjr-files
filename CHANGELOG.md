@@ -9,6 +9,9 @@
   POST /api/compress.
 - Perbaikan build iOS: Section Setting memakai header eksplisit
   agar compiler tidak memilih overload Section versi Table.
+- Perbaikan build iOS: daftar Known Hosts memakai parameter
+  closure eksplisit (`profile in`) karena `$0` di dalam VStack
+  terbaca sebagai parameter closure VStack, bukan baris List.
 
 ## v0.2.0 — 2026-12-21
 
