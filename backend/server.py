@@ -275,6 +275,7 @@ class Handler(BaseHTTPRequestHandler):
                 ("POST", "/api/mkdir"): self.handle_mkdir,
                 ("POST", "/api/create"): self.handle_create,
                 ("POST", "/api/rename"): self.handle_rename,
+                ("POST", "/api/compress"): self.handle_compress,
                 ("DELETE", "/api/delete"): lambda: self.handle_delete(query),
                 ("POST", "/api/terminal/ticket"):
                     self.handle_terminal_ticket,
@@ -455,6 +456,34 @@ class Handler(BaseHTTPRequestHandler):
         dst.parent.mkdir(parents=True, exist_ok=True)
         src.rename(dst)
         self.send_json(200, {"path": rel_of(dst)})
+
+    def handle_compress(self):
+        import tarfile
+        import zipfile
+
+        data = self.read_json()
+        target = jail(data.get("path", ""))
+        fmt = data.get("format", "tar.gz")
+        if not target.exists():
+            raise ApiError(404, "tidak ditemukan")
+        if fmt not in ("tar.gz", "zip"):
+            raise ApiError(400, "format harus tar.gz atau zip")
+        dest = target.parent / (target.name + "." + fmt)
+        n = 1
+        while dest.exists():
+            dest = target.parent / ("%s.%d.%s" % (target.name, n, fmt))
+            n += 1
+        if fmt == "tar.gz":
+            with tarfile.open(dest, "w:gz") as tar:
+                tar.add(target, arcname=target.name)
+        else:
+            with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as zf:
+                if target.is_dir():
+                    for child in sorted(target.rglob("*")):
+                        zf.write(child, target.name + "/" + str(child.relative_to(target)))
+                else:
+                    zf.write(target, target.name)
+        self.send_json(200, {"path": rel_of(dest), "size": dest.stat().st_size})
 
     def handle_delete(self, query):
         target = jail(unquote(query.get("path", "")))
