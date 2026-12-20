@@ -49,6 +49,11 @@ class _BrowserScreenState extends State<BrowserScreen> {
   bool _searchContent = false;
   List<ContentHit>? _contentHits;
   final _searchController = TextEditingController();
+  List<Map<String, dynamic>> _bookmarks = [];
+
+  String get _bookmarkScope => '${widget.title}|${source.label}';
+  bool _isBookmarked(String path) =>
+      _bookmarks.any((b) => b['scope'] == _bookmarkScope && b['path'] == path);
 
   FileSource get source => widget.source;
 
@@ -57,6 +62,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
     super.initState();
     _path = source.rootPath;
     _loadHiddenPref();
+    _loadBookmarks();
     _reload();
   }
 
@@ -71,6 +77,109 @@ class _BrowserScreenState extends State<BrowserScreen> {
     final v = await _storage.read(key: 'show_hidden');
     if (!mounted || v == null) return;
     setState(() => _showHidden = v == '1');
+  }
+
+  Future<void> _loadBookmarks() async {
+    final raw = await _storage.read(key: 'bookmarks_v1');
+    if (!mounted || raw == null || raw.isEmpty) return;
+    setState(
+      () => _bookmarks = (jsonDecode(raw) as List).cast<Map<String, dynamic>>(),
+    );
+  }
+
+  Future<void> _saveBookmarks() async {
+    await _storage.write(key: 'bookmarks_v1', value: jsonEncode(_bookmarks));
+  }
+
+  Future<void> _toggleBookmark(String name, String path, bool isDir) async {
+    setState(() {
+      if (_isBookmarked(path)) {
+        _bookmarks.removeWhere(
+          (b) => b['scope'] == _bookmarkScope && b['path'] == path,
+        );
+      } else {
+        _bookmarks.add({
+          'scope': _bookmarkScope,
+          'name': name,
+          'path': path,
+          'isDir': isDir,
+        });
+      }
+    });
+    await _saveBookmarks();
+    _snack(
+      _isBookmarked(path)
+          ? 'Bookmark ditambah: $name'
+          : 'Bookmark dihapus: $name',
+    );
+  }
+
+  void _showBookmarks() {
+    final mine = _bookmarks.where((b) => b['scope'] == _bookmarkScope).toList();
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: mine.isEmpty
+            ? const Padding(
+                padding: EdgeInsets.all(24),
+                child: Text(
+                  'Belum ada bookmark di akun ini. Buka menu titik tiga '
+                  'pada file/folder lalu pilih Bookmark.',
+                ),
+              )
+            : ListView(
+                shrinkWrap: true,
+                children: [
+                  const ListTile(
+                    title: Text(
+                      'Bookmark',
+                      style: TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  for (final b in mine)
+                    ListTile(
+                      leading: Icon(
+                        b['isDir'] == true
+                            ? Icons.folder_outlined
+                            : Icons.insert_drive_file_outlined,
+                      ),
+                      title: Text(b['name'].toString()),
+                      subtitle: Text(
+                        b['path'].toString(),
+                        style: const TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 12,
+                        ),
+                      ),
+                      trailing: IconButton(
+                        icon: const Icon(Icons.bookmark_remove_outlined),
+                        tooltip: 'Hapus bookmark',
+                        onPressed: () async {
+                          Navigator.pop(ctx);
+                          await _toggleBookmark(
+                            b['name'].toString(),
+                            b['path'].toString(),
+                            b['isDir'] == true,
+                          );
+                        },
+                      ),
+                      onTap: () {
+                        Navigator.pop(ctx);
+                        _open(
+                          FileEntry(
+                            name: b['name'].toString(),
+                            path: b['path'].toString(),
+                            isDir: b['isDir'] == true,
+                            size: 0,
+                            mtime: 0,
+                          ),
+                        );
+                      },
+                    ),
+                ],
+              ),
+      ),
+    );
   }
 
   Future<void> _toggleHidden() async {
@@ -382,6 +491,13 @@ class _BrowserScreenState extends State<BrowserScreen> {
           ),
           actions: [
             IconButton(
+              tooltip: 'Bookmark',
+              icon: Icon(
+                isApple ? CupertinoIcons.bookmark : Icons.bookmark_border,
+              ),
+              onPressed: _showBookmarks,
+            ),
+            IconButton(
               tooltip: 'Terminal',
               icon: Icon(isApple ? CupertinoIcons.command : Icons.terminal),
               onPressed: _openTerminal,
@@ -443,12 +559,28 @@ class _BrowserScreenState extends State<BrowserScreen> {
                     _reload();
                   case 'hidden':
                     _toggleHidden();
+                  case 'bookmark-folder':
+                    _toggleBookmark(
+                      _path == source.rootPath
+                          ? widget.title
+                          : _path.split('/').last,
+                      _path,
+                      true,
+                    );
                 }
               },
               itemBuilder: (_) => [
                 PopupMenuItem(value: 'folder', child: Text('Folder baru')),
                 PopupMenuItem(value: 'file', child: Text('File baru')),
                 PopupMenuItem(value: 'upload', child: Text('Unggah file')),
+                PopupMenuItem(
+                  value: 'bookmark-folder',
+                  child: Text(
+                    _isBookmarked(_path)
+                        ? 'Hapus bookmark folder ini'
+                        : 'Bookmark folder ini',
+                  ),
+                ),
                 PopupMenuDivider(),
                 PopupMenuItem(value: 'sort-name', child: Text('Urut: nama')),
                 PopupMenuItem(value: 'sort-date', child: Text('Urut: terbaru')),
@@ -617,9 +749,10 @@ class _BrowserScreenState extends State<BrowserScreen> {
               overflow: TextOverflow.ellipsis,
             ),
             subtitle: Text(
-              entry.isDir
-                  ? formatDate(entry.mtime)
-                  : '${formatSize(entry.size)}  ${formatDate(entry.mtime)}',
+              (_isBookmarked(entry.path) ? '★ ' : '') +
+                  (entry.isDir
+                      ? formatDate(entry.mtime)
+                      : '${formatSize(entry.size)}  ${formatDate(entry.mtime)}'),
             ),
             trailing: PopupMenuButton<String>(
               onSelected: (value) {
@@ -630,9 +763,17 @@ class _BrowserScreenState extends State<BrowserScreen> {
                     _delete(entry);
                   case 'share':
                     _downloadAndShare(entry);
+                  case 'bookmark':
+                    _toggleBookmark(entry.name, entry.path, entry.isDir);
                 }
               },
               itemBuilder: (_) => [
+                PopupMenuItem(
+                  value: 'bookmark',
+                  child: Text(
+                    _isBookmarked(entry.path) ? 'Hapus bookmark' : 'Bookmark',
+                  ),
+                ),
                 const PopupMenuItem(value: 'rename', child: Text('Ganti nama')),
                 if (!entry.isDir)
                   const PopupMenuItem(
