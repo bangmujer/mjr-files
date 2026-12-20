@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.2.0 — 2026-12-21
+
+- Ditulis ulang native: iOS Swift/SwiftUI (Liquid Glass, SF Pro,
+  tema sistem asli iOS) dan Android Kotlin/Jetpack Compose.
+  Fitur sama seperti v0.1.20: multi akun Backend API/SFTP/VPS,
+  file manager + legenda keamanan + bookmark, editor Done/Save,
+  terminal + perintah siap pakai, Metrics ring, dashboard
+  VPS service systemd + Docker, Setting semua bisa diklik.
+  Flutter lama tetap di repo sampai native terbukti di perangkat.
+
 ## v0.1.20 — 2026-12-21
 
 - Font memakai font bawaan iOS (SF Pro Text/Display) di iPhone
