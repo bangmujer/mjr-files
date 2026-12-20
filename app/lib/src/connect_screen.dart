@@ -335,7 +335,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
       floatingActionButton: FloatingActionButton.extended(
         onPressed: _busy ? null : _add,
         backgroundColor: TermiusColors.accent,
-        foregroundColor: const Color(0xFF04241E),
+        foregroundColor: Colors.white,
         icon: const Icon(Icons.add),
         label: const Text('Akun baru'),
       ),
@@ -354,7 +354,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
                   ),
                   child: const Icon(
                     Icons.terminal,
-                    color: Color(0xFF04241E),
+                    color: Colors.white,
                     size: 24,
                   ),
                 ),
@@ -378,12 +378,15 @@ class _ConnectScreenState extends State<ConnectScreen> {
               ],
             ),
             const SizedBox(height: 32),
+            const Text(
+              'Hosts',
+              style: TextStyle(fontSize: 34, fontWeight: FontWeight.w700),
+            ),
             Text(
-              'HOSTS',
+              _profiles.isEmpty
+                  ? 'Belum ada akun'
+                  : '${_profiles.length} akun tersimpan',
               style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 1.6,
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
             ),
@@ -463,7 +466,7 @@ class _ConnectionCard extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     return Card(
       child: InkWell(
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(12),
         onTap: onTap,
         onLongPress: onLongPress,
         child: Padding(

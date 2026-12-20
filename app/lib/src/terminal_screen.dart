@@ -272,7 +272,12 @@ class _TerminalScreenState extends State<TerminalScreen> {
           ),
           Expanded(
             child: Container(
-              color: TermiusColors.bgDark,
+              margin: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+              decoration: BoxDecoration(
+                color: TermiusColors.bgDark,
+                borderRadius: BorderRadius.circular(16),
+              ),
+              clipBehavior: Clip.antiAlias,
               child: TerminalView(
                 _terminal,
                 focusNode: _focusNode,

@@ -731,59 +731,65 @@ class _BrowserScreenState extends State<BrowserScreen> {
         itemBuilder: (context, i) {
           final entry = _entries[i];
           final kind = kindFor(entry.name, entry.isDir);
-          return ListTile(
-            leading: Stack(
-              clipBehavior: Clip.none,
-              children: [
-                PastelIcon(icon: kind.icon, color: kind.color),
-                Positioned(
-                  right: -2,
-                  bottom: -2,
-                  child: SafetyDot(level: safetyFor(entry.path, entry.name)),
-                ),
-              ],
-            ),
-            title: Text(
-              entry.name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-            subtitle: Text(
-              (_isBookmarked(entry.path) ? '★ ' : '') +
-                  (entry.isDir
-                      ? formatDate(entry.mtime)
-                      : '${formatSize(entry.size)}  ${formatDate(entry.mtime)}'),
-            ),
-            trailing: PopupMenuButton<String>(
-              onSelected: (value) {
-                switch (value) {
-                  case 'rename':
-                    _rename(entry);
-                  case 'delete':
-                    _delete(entry);
-                  case 'share':
-                    _downloadAndShare(entry);
-                  case 'bookmark':
-                    _toggleBookmark(entry.name, entry.path, entry.isDir);
-                }
-              },
-              itemBuilder: (_) => [
-                PopupMenuItem(
-                  value: 'bookmark',
-                  child: Text(
-                    _isBookmarked(entry.path) ? 'Hapus bookmark' : 'Bookmark',
+          return Card(
+            margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: ListTile(
+              leading: Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  PastelIcon(icon: kind.icon, color: kind.color),
+                  Positioned(
+                    right: -2,
+                    bottom: -2,
+                    child: SafetyDot(level: safetyFor(entry.path, entry.name)),
                   ),
-                ),
-                const PopupMenuItem(value: 'rename', child: Text('Ganti nama')),
-                if (!entry.isDir)
+                ],
+              ),
+              title: Text(
+                entry.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              subtitle: Text(
+                (_isBookmarked(entry.path) ? '★ ' : '') +
+                    (entry.isDir
+                        ? formatDate(entry.mtime)
+                        : '${formatSize(entry.size)}  ${formatDate(entry.mtime)}'),
+              ),
+              trailing: PopupMenuButton<String>(
+                onSelected: (value) {
+                  switch (value) {
+                    case 'rename':
+                      _rename(entry);
+                    case 'delete':
+                      _delete(entry);
+                    case 'share':
+                      _downloadAndShare(entry);
+                    case 'bookmark':
+                      _toggleBookmark(entry.name, entry.path, entry.isDir);
+                  }
+                },
+                itemBuilder: (_) => [
+                  PopupMenuItem(
+                    value: 'bookmark',
+                    child: Text(
+                      _isBookmarked(entry.path) ? 'Hapus bookmark' : 'Bookmark',
+                    ),
+                  ),
                   const PopupMenuItem(
-                    value: 'share',
-                    child: Text('Unduh / bagikan'),
+                    value: 'rename',
+                    child: Text('Ganti nama'),
                   ),
-                const PopupMenuItem(value: 'delete', child: Text('Hapus')),
-              ],
+                  if (!entry.isDir)
+                    const PopupMenuItem(
+                      value: 'share',
+                      child: Text('Unduh / bagikan'),
+                    ),
+                  const PopupMenuItem(value: 'delete', child: Text('Hapus')),
+                ],
+              ),
+              onTap: () => _open(entry),
             ),
-            onTap: () => _open(entry),
           );
         },
       ),

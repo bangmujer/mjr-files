@@ -11,12 +11,12 @@ abstract final class TermiusColors {
   static const surfaceDark = Color(0xFF131E33);
   static const surfaceDark2 = Color(0xFF1A2947);
   static const borderDark = Color(0xFF24365C);
-  static const accent = Color(0xFF00C2A8);
-  static const accentSoft = Color(0xFF2DD4BF);
+  static const accent = Color(0xFF007AFF);
+  static const accentSoft = Color(0xFF007AFF);
   static const textMutedDark = Color(0xFF8FA3C4);
-  static const bgLight = Color(0xFFF2F5FA);
+  static const bgLight = Color(0xFFF2F2F7);
   static const surfaceLight = Color(0xFFFFFFFF);
-  static const borderLight = Color(0xFFD9E2F0);
+  static const borderLight = Color(0xFFE5E5EA);
 }
 
 /// Pastel circle with a vector icon, in the style of the iOS Tools page.
@@ -237,10 +237,10 @@ ThemeData appTheme(Brightness brightness) {
       ).copyWith(
         primary: TermiusColors.accent,
         surface: dark ? TermiusColors.surfaceDark : TermiusColors.surfaceLight,
-        onSurface: dark ? const Color(0xFFE6EDF7) : const Color(0xFF12203A),
+        onSurface: dark ? const Color(0xFFE6EDF7) : const Color(0xFF1C1C1E),
         onSurfaceVariant: dark
             ? TermiusColors.textMutedDark
-            : const Color(0xFF5A6B8A),
+            : const Color(0xFF8E8E93),
         outline: dark ? TermiusColors.borderDark : TermiusColors.borderLight,
         outlineVariant: dark
             ? TermiusColors.borderDark
@@ -266,7 +266,7 @@ ThemeData appTheme(Brightness brightness) {
       color: scheme.surface,
       elevation: 0,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(12),
         side: BorderSide(color: scheme.outlineVariant),
       ),
     ),
@@ -289,7 +289,7 @@ ThemeData appTheme(Brightness brightness) {
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
         backgroundColor: TermiusColors.accent,
-        foregroundColor: const Color(0xFF04241E),
+        foregroundColor: Colors.white,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         padding: const EdgeInsets.symmetric(vertical: 14),
         textStyle: const TextStyle(fontWeight: FontWeight.w600),
