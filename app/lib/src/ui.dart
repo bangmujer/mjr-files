@@ -7,13 +7,13 @@ bool get isApple => Platform.isIOS || Platform.isMacOS;
 
 /// Palet ala Termius: navy gelap, permukaan slate, aksen teal.
 abstract final class TermiusColors {
-  static const bgDark = Color(0xFF0B1220);
-  static const surfaceDark = Color(0xFF131E33);
-  static const surfaceDark2 = Color(0xFF1A2947);
-  static const borderDark = Color(0xFF24365C);
-  static const accent = Color(0xFF007AFF);
-  static const accentSoft = Color(0xFF007AFF);
-  static const textMutedDark = Color(0xFF8FA3C4);
+  static const bgDark = Color(0xFF000000);
+  static const surfaceDark = Color(0xFF1C1C1E);
+  static const surfaceDark2 = Color(0xFF2C2C2E);
+  static const borderDark = Color(0xFF2C2C2E);
+  static const accent = Color(0xFF0A84FF);
+  static const accentSoft = Color(0xFF64D2FF);
+  static const textMutedDark = Color(0xFF98989F);
   static const bgLight = Color(0xFFF2F2F7);
   static const surfaceLight = Color(0xFFFFFFFF);
   static const borderLight = Color(0xFFE5E5EA);
@@ -237,7 +237,7 @@ ThemeData appTheme(Brightness brightness) {
       ).copyWith(
         primary: TermiusColors.accent,
         surface: dark ? TermiusColors.surfaceDark : TermiusColors.surfaceLight,
-        onSurface: dark ? const Color(0xFFE6EDF7) : const Color(0xFF1C1C1E),
+        onSurface: dark ? Colors.white : const Color(0xFF1C1C1E),
         onSurfaceVariant: dark
             ? TermiusColors.textMutedDark
             : const Color(0xFF8E8E93),
@@ -266,7 +266,7 @@ ThemeData appTheme(Brightness brightness) {
       color: scheme.surface,
       elevation: 0,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(20),
         side: BorderSide(color: scheme.outlineVariant),
       ),
     ),

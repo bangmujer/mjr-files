@@ -1452,7 +1452,7 @@ class _EditorScreenState extends State<EditorScreen> {
         fontFamily: 'monospace',
         fontSize: _fontSize,
         height: 1.45,
-        color: const Color(0xFF1C1C1E),
+        color: Colors.white,
       ),
       decoration: const InputDecoration(
         border: InputBorder.none,
@@ -1463,9 +1463,9 @@ class _EditorScreenState extends State<EditorScreen> {
     return Container(
       margin: const EdgeInsets.fromLTRB(16, 8, 16, 8),
       decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: TermiusColors.borderLight),
+        color: const Color(0xFF1C1C1E),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: TermiusColors.borderDark),
       ),
       clipBehavior: Clip.antiAlias,
       child: Row(
@@ -1474,7 +1474,7 @@ class _EditorScreenState extends State<EditorScreen> {
           SizedBox(
             width: 48,
             child: Container(
-              color: const Color(0xFFF2F2F7),
+              color: const Color(0xFF2C2C2E),
               child: ListView.builder(
                 controller: _gutterScroll,
                 physics: const NeverScrollableScrollPhysics(),
@@ -1484,7 +1484,7 @@ class _EditorScreenState extends State<EditorScreen> {
                   height: lineHeight,
                   alignment: Alignment.centerRight,
                   padding: const EdgeInsets.only(right: 8),
-                  color: i + 1 == cursorLine ? const Color(0xFFDCEBFF) : null,
+                  color: i + 1 == cursorLine ? const Color(0xFF0A3D62) : null,
                   child: Text(
                     '${i + 1}',
                     style: TextStyle(
@@ -1565,7 +1565,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 style: OutlinedButton.styleFrom(
                   minimumSize: const Size(40, 36),
                   padding: EdgeInsets.zero,
-                  backgroundColor: Colors.white,
+                  backgroundColor: const Color(0xFF1C1C1E),
                 ),
                 onPressed: () => _insertSymbol(sym),
                 child: Text(
