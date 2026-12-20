@@ -17,32 +17,29 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: app
+        working-directory: android-native
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
-      - uses: subosito/flutter-action@v2
+      - uses: gradle/actions/setup-gradle@v4
         with:
-          flutter-version: "3.47.7"
-          channel: stable
-      - run: flutter pub get
-      - run: flutter analyze --no-fatal-infos
-      - run: flutter test
-      - run: flutter build apk --release
-      - name: Verify APK contents
+          gradle-version: "8.9"
+      - run: gradle assembleRelease --stacktrace
+      - name: Verify APK
         run: |
-          python3 - <<'PY'
-          import zipfile
-          z = zipfile.ZipFile("build/app/outputs/flutter-apk/app-release.apk")
+          APK=$(find app/build/outputs/apk/release -name "*.apk" | head -1)
+          echo "$APK"
+          python3 - "$APK" <<'PY'
+          import sys, zipfile
+          z = zipfile.ZipFile(sys.argv[1])
           names = z.namelist()
-          assert any(n.endswith("libflutter.so") for n in names), "libflutter missing"
-          assert any(n.startswith("classes") and n.endswith(".dex") for n in names), "dex missing"
-          print("APK ok,", len(names), "entries")
+          assert any(n.startswith("classes") and n.endswith(".dex") for n in names)
+          print("APK ok", len(names))
           PY
-          cp build/app/outputs/flutter-apk/app-release.apk ../MJR-Files.apk
+          cp "$APK" ../MJR-Files.apk
       - uses: actions/upload-artifact@v4
         with:
           name: mjr-files-apk
@@ -52,23 +49,23 @@ jobs:
     runs-on: macos-15
     defaults:
       run:
-        working-directory: app
+        working-directory: ios-native
     steps:
       - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: "3.47.7"
-          channel: stable
-      - run: flutter pub get
-      - run: flutter analyze --no-fatal-infos
-      - run: flutter build ipa --release --no-codesign
-      - name: Package and verify IPA
+      - run: brew install xcodegen
+      - run: xcodegen generate
+      - run: |
+          xcodebuild -project MJRFiles.xcodeproj -scheme MJRFiles \
+            -configuration Release -sdk iphoneos \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+      - name: Package IPA
         run: |
+          APP=$(find build -name "MJRFiles.app" -type d | head -1)
+          echo "$APP"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist"
           mkdir -p Payload
-          cp -r build/ios/archive/Runner.xcarchive/Products/Applications/Runner.app Payload/
-          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Payload/Runner.app/Info.plist
-          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" Payload/Runner.app/Info.plist
-          test -x Payload/Runner.app/Runner
+          cp -r "$APP" Payload/
           zip -r ../MJR-Files.ipa Payload
       - uses: actions/upload-artifact@v4
         with:
@@ -82,38 +79,27 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          path: dist
           merge-multiple: true
       - name: Read version
-        id: ver
+        id: version
         run: |
-          VER=$(grep '^version:' app/pubspec.yaml | sed 's/version: *//' | cut -d+ -f1)
-          echo "version=$VER" >> "$GITHUB_OUTPUT"
-          ls -lh dist
-      - name: Publish versioned release
+          VERSION=$(grep -o 'MARKETING_VERSION: "[^"]*"' ios-native/project.yml | head -1 | cut -d'"' -f2)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+      - name: Versioned release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v${{ steps.ver.outputs.version }}
-          name: MJR Files v${{ steps.ver.outputs.version }}
+          tag_name: v${{ steps.version.outputs.version }}
+          name: MJR Files v${{ steps.version.outputs.version }}
           generate_release_notes: true
-          body: |
-            MJR Files v${{ steps.ver.outputs.version }} oleh Bodhi.
-
-            - Android: `MJR-Files.apk`
-            - iOS: `MJR-Files.ipa` (unsigned, sideload)
-            - Dua jalur masuk: Backend API (HTTPS + pairing) dan SFTP (SSH)
-            - Backend server ada di folder `backend/` repo ini
           files: |
-            dist/MJR-Files.apk
-            dist/MJR-Files.ipa
-      - name: Publish rolling latest release
+            MJR-Files.apk
+            MJR-Files.ipa
+      - name: Latest release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
           name: MJR Files latest
-          body: |
-            Build terbaru MJR Files (v${{ steps.ver.outputs.version }}).
-            Lihat rilis berversi untuk catatan perubahan.
+          body: "Rolling build. Lihat rilis v${{ steps.version.outputs.version }} untuk catatan."
           files: |
-            dist/MJR-Files.apk
-            dist/MJR-Files.ipa
+            MJR-Files.apk
+            MJR-Files.ipa
