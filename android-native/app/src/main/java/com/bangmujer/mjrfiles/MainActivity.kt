@@ -14,6 +14,9 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -950,6 +953,15 @@ fun Terminal(profile: HostProfile, back: () -> Unit) {
         TopAppBar(title = { Text("Terminal · ${profile.name}") },
             navigationIcon = {
                 IconButton(onClick = back) { Icon(Icons.Default.ArrowBack, "Kembali") }
+            },
+            actions = {
+                val clipboard = LocalClipboardManager.current
+                IconButton(onClick = {
+                    clipboard.setText(AnnotatedString(output))
+                }) { Icon(Icons.Default.ContentCopy, "Salin semua") }
+                IconButton(onClick = { output = "" }) {
+                    Icon(Icons.Default.Delete, "Bersihkan")
+                }
             })
     }) { padding ->
         Column(Modifier.padding(padding)) {
@@ -957,9 +969,11 @@ fun Terminal(profile: HostProfile, back: () -> Unit) {
                 .padding(12.dp)) {
                 LazyColumn {
                     item {
-                        Text(output, color = Color.Green,
-                            fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.bodySmall)
+                        SelectionContainer {
+                            Text(output, color = Color(0xFFBFF2CC),
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                 }
             }
