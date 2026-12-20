@@ -1,4 +1,4 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 
 package com.bangmujer.mjrfiles
 
@@ -7,6 +7,8 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -198,6 +200,44 @@ class Remote(val profile: HostProfile) {
             val encoded = URLEncoder.encode(path, "UTF-8")
             api("DELETE", "/api/delete?path=$encoded")
         } else run("rm -rf ${quote(path)}")
+    }
+
+    fun compress(path: String, format: String): String {
+        if (profile.isApi) {
+            val json = JSONObject(api("POST", "/api/compress",
+                JSONObject().put("path", path).put("format", format).toString()))
+            return json.optString("path", "$path.$format")
+        }
+        val parent = path.substringBeforeLast('/', "/").ifEmpty { "/" }
+        val name = path.substringAfterLast('/')
+        val dest = "$path.$format"
+        if (format == "zip") {
+            run("cd ${quote(parent)} && zip -qr ${quote("$name.zip")} ${quote(name)}")
+        } else {
+            run("tar -czf ${quote(dest)} -C ${quote(parent)} ${quote(name)}")
+        }
+        return dest
+    }
+
+    fun duplicate(path: String) {
+        if (profile.isApi) throw Exception("Duplikat lewat API belum didukung.")
+        run("cp -a ${quote(path)} ${quote("$path copy")}")
+    }
+
+    fun downloadBytes(path: String): ByteArray {
+        if (profile.isApi) {
+            val encoded = URLEncoder.encode(path, "UTF-8")
+            val conn = URL("${profile.apiBase}/api/download?path=$encoded")
+                .openConnection() as HttpURLConnection
+            conn.setRequestProperty("Authorization", "Bearer ${profile.apiToken}")
+            if (conn.responseCode >= 400) throw Exception("HTTP ${conn.responseCode}")
+            return conn.inputStream.readBytes()
+        }
+        val channel = connect().openChannel("sftp") as ChannelSftp
+        channel.connect()
+        val bytes = channel.get(path).readBytes()
+        channel.disconnect()
+        return bytes
     }
 
     fun run(command: String): String {
@@ -474,6 +514,8 @@ fun Browser(store: Store, profile: HostProfile, path: String,
     var search by remember { mutableStateOf("") }
     var newName by remember { mutableStateOf("") }
     var creating by remember { mutableStateOf<String?>(null) }
+    var menuEntry by remember { mutableStateOf<Entry?>(null) }
+    var busy by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     fun load() {
@@ -524,10 +566,13 @@ fun Browser(store: Store, profile: HostProfile, path: String,
                     (showHidden || !it.name.startsWith(".")) &&
                         (search.isEmpty() || it.name.contains(search, true))
                 }) { entry ->
-                    Card(Modifier.fillMaxWidth().padding(bottom = 8.dp).clickable {
-                        if (entry.isDir) go(Screen.Browser(profile, entry.path))
-                        else go(Screen.Editor(profile, entry))
-                    }) {
+                    Card(Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                        .combinedClickable(
+                            onClick = {
+                                if (entry.isDir) go(Screen.Browser(profile, entry.path))
+                                else go(Screen.Editor(profile, entry))
+                            },
+                            onLongClick = { menuEntry = entry })) {
                         Row(Modifier.padding(14.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             Box {
@@ -560,6 +605,72 @@ fun Browser(store: Store, profile: HostProfile, path: String,
                 }
             }
         }
+    }
+    busy?.let { message ->
+        AlertDialog(onDismissRequest = {}, title = { Text(message) },
+            text = { CircularProgressIndicator() }, confirmButton = {})
+    }
+    menuEntry?.let { entry ->
+        val context = LocalContext.current
+        fun act(label: String, block: () -> Unit) {
+            menuEntry = null
+            busy = label
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) { block() }
+                    load()
+                } catch (e: Exception) { error = e.message }
+                busy = null
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { menuEntry = null },
+            title = { Text(entry.name) },
+            text = {
+                Column {
+                    if (entry.isDir) {
+                        TextButton(onClick = {
+                            act("Mengompres ${entry.name}…") {
+                                val remote = Remote(profile)
+                                val archive = remote.compress(entry.path, "zip")
+                                val bytes = remote.downloadBytes(archive)
+                                val name = archive.substringAfterLast('/')
+                                val values = android.content.ContentValues().apply {
+                                    put(android.provider.MediaStore.Downloads.DISPLAY_NAME, name)
+                                    put(android.provider.MediaStore.Downloads.MIME_TYPE, "application/zip")
+                                }
+                                val uri = context.contentResolver.insert(
+                                    android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                                    values)
+                                uri?.let {
+                                    context.contentResolver.openOutputStream(it)
+                                        ?.use { out -> out.write(bytes) }
+                                }
+                            }
+                        }) { Text("Download Folder (zip ke Downloads)") }
+                    }
+                    TextButton(onClick = {
+                        act("Mengompres ${entry.name}…") {
+                            Remote(profile).compress(entry.path, "tar.gz")
+                        }
+                    }) { Text("Compress tar.gz") }
+                    TextButton(onClick = {
+                        act("Mengompres ${entry.name}…") {
+                            Remote(profile).compress(entry.path, "zip")
+                        }
+                    }) { Text("Compress zip") }
+                    TextButton(onClick = {
+                        act("Menduplikat…") { Remote(profile).duplicate(entry.path) }
+                    }) { Text("Duplicate") }
+                    TextButton(onClick = {
+                        act("Menghapus…") { Remote(profile).delete(entry.path) }
+                    }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { menuEntry = null }) { Text("Batal") }
+            })
     }
     creating?.let { kind ->
         AlertDialog(
