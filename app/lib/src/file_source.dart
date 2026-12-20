@@ -20,12 +20,12 @@ class FileEntry {
   final int mtime; // epoch seconds, 0 if unknown
 
   factory FileEntry.fromJson(Map<String, dynamic> j) => FileEntry(
-        name: j['name'] as String,
-        path: j['path'] as String,
-        isDir: j['is_dir'] as bool,
-        size: (j['size'] as num).toInt(),
-        mtime: (j['mtime'] as num).toInt(),
-      );
+    name: j['name'] as String,
+    path: j['path'] as String,
+    isDir: j['is_dir'] as bool,
+    size: (j['size'] as num).toInt(),
+    mtime: (j['mtime'] as num).toInt(),
+  );
 }
 
 String joinPath(String dir, String name) {
@@ -62,7 +62,19 @@ abstract class FileSource {
   Future<Uint8List> download(FileEntry entry);
   Future<void> upload(String path, Uint8List bytes);
   Future<List<FileEntry>> search(String query, String path);
+  Future<List<ContentHit>> searchContent(String query, String path);
   void dispose() {}
+}
+
+class ContentHit {
+  const ContentHit({
+    required this.entry,
+    required this.line,
+    required this.snippet,
+  });
+  final FileEntry entry;
+  final int line;
+  final String snippet;
 }
 
 class SourceException implements Exception {
@@ -76,7 +88,7 @@ class SourceException implements Exception {
 
 class ApiSource extends FileSource {
   ApiSource({required String baseUrl, required this.token})
-      : baseUrl = baseUrl.replaceAll(RegExp(r'/+$'), '');
+    : baseUrl = baseUrl.replaceAll(RegExp(r'/+$'), '');
 
   final String baseUrl;
   final String token;
@@ -87,9 +99,9 @@ class ApiSource extends FileSource {
   String get rootPath => '';
 
   Map<String, String> get _headers => {
-        'Authorization': 'Bearer $token',
-        'Content-Type': 'application/json',
-      };
+    'Authorization': 'Bearer $token',
+    'Content-Type': 'application/json',
+  };
 
   Uri _uri(String endpoint, [Map<String, String>? query]) =>
       Uri.parse('$baseUrl$endpoint').replace(queryParameters: query);
@@ -116,15 +128,18 @@ class ApiSource extends FileSource {
   }) async {
     final base = baseUrl.replaceAll(RegExp(r'/+$'), '');
     final r = await http
-        .post(Uri.parse('$base/api/pair'),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({'code': code, 'device_name': deviceName}))
+        .post(
+          Uri.parse('$base/api/pair'),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode({'code': code, 'device_name': deviceName}),
+        )
         .timeout(const Duration(seconds: 20));
     final data = jsonDecode(r.body.isEmpty ? '{}' : r.body);
     if (r.statusCode >= 400) {
       throw SourceException(
-          (data is Map ? data['error'] : null)?.toString() ??
-              'Pairing gagal (${r.statusCode})');
+        (data is Map ? data['error'] : null)?.toString() ??
+            'Pairing gagal (${r.statusCode})',
+      );
     }
     return data['token'] as String;
   }
@@ -148,20 +163,22 @@ class ApiSource extends FileSource {
     final data = _decode(r) as Map<String, dynamic>;
     return (
       text: data['content'] as String,
-      mtime: (data['mtime'] as num).toInt()
+      mtime: (data['mtime'] as num).toInt(),
     );
   }
 
   @override
   Future<int> writeText(String path, String text, {int? baseMtime}) async {
     final r = await http
-        .put(_uri('/api/write'),
-            headers: _headers,
-            body: jsonEncode({
-              'path': path,
-              'content': text,
-              'base_mtime': ?baseMtime,
-            }))
+        .put(
+          _uri('/api/write'),
+          headers: _headers,
+          body: jsonEncode({
+            'path': path,
+            'content': text,
+            'base_mtime': ?baseMtime,
+          }),
+        )
         .timeout(const Duration(seconds: 30));
     final data = _decode(r) as Map<String, dynamic>;
     return (data['mtime'] as num).toInt();
@@ -178,8 +195,7 @@ class ApiSource extends FileSource {
   Future<void> mkdir(String path) => _post('/api/mkdir', {'path': path});
 
   @override
-  Future<void> createFile(String path) =>
-      _post('/api/create', {'path': path});
+  Future<void> createFile(String path) => _post('/api/create', {'path': path});
 
   @override
   Future<void> rename(String from, String to) =>
@@ -207,12 +223,14 @@ class ApiSource extends FileSource {
   @override
   Future<void> upload(String path, Uint8List bytes) async {
     final r = await http
-        .put(_uri('/api/upload', {'path': path}),
-            headers: {
-              'Authorization': 'Bearer $token',
-              'Content-Type': 'application/octet-stream',
-            },
-            body: bytes)
+        .put(
+          _uri('/api/upload', {'path': path}),
+          headers: {
+            'Authorization': 'Bearer $token',
+            'Content-Type': 'application/octet-stream',
+          },
+          body: bytes,
+        )
         .timeout(const Duration(minutes: 10));
     _decode(r);
   }
@@ -220,13 +238,28 @@ class ApiSource extends FileSource {
   @override
   Future<List<FileEntry>> search(String query, String path) async {
     final r = await http
-        .get(_uri('/api/search', {'q': query, 'path': path}),
-            headers: _headers)
+        .get(_uri('/api/search', {'q': query, 'path': path}), headers: _headers)
         .timeout(const Duration(seconds: 60));
     final data = _decode(r) as Map<String, dynamic>;
     return (data['results'] as List)
         .map((e) => FileEntry.fromJson(e as Map<String, dynamic>))
         .toList();
+  }
+
+  @override
+  Future<List<ContentHit>> searchContent(String query, String path) async {
+    final r = await http
+        .get(_uri('/api/grep', {'q': query, 'path': path}), headers: _headers)
+        .timeout(const Duration(seconds: 120));
+    final data = _decode(r) as Map<String, dynamic>;
+    return (data['results'] as List).map((e) {
+      final j = e as Map<String, dynamic>;
+      return ContentHit(
+        entry: FileEntry.fromJson(j),
+        line: (j['line'] as num?)?.toInt() ?? 0,
+        snippet: (j['snippet'] ?? '').toString(),
+      );
+    }).toList();
   }
 }
 
@@ -258,19 +291,24 @@ class SftpSource extends FileSource {
     String? expectedFingerprint,
   }) async {
     String? seenFingerprint;
-    final socket = await SSHSocket.connect(host, port,
-        timeout: const Duration(seconds: 20));
+    final socket = await SSHSocket.connect(
+      host,
+      port,
+      timeout: const Duration(seconds: 20),
+    );
     final client = SSHClient(
       socket,
       username: username,
       identities: (privateKeyPem != null && privateKeyPem.trim().isNotEmpty)
           ? SSHKeyPair.fromPem(privateKeyPem.trim())
           : null,
-      onPasswordRequest:
-          (password != null && password.isNotEmpty) ? () => password : null,
+      onPasswordRequest: (password != null && password.isNotEmpty)
+          ? () => password
+          : null,
       onVerifyHostKey: (type, fingerprint) {
-        final hex =
-            fingerprint.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+        final hex = fingerprint
+            .map((b) => b.toRadixString(16).padLeft(2, '0'))
+            .join();
         seenFingerprint = hex;
         if (expectedFingerprint != null &&
             expectedFingerprint.isNotEmpty &&
@@ -291,19 +329,20 @@ class SftpSource extends FileSource {
           expectedFingerprint.isNotEmpty &&
           expectedFingerprint != seenFingerprint) {
         throw SourceException(
-            'Fingerprint host key berubah. Koneksi ditolak demi keamanan.');
+          'Fingerprint host key berubah. Koneksi ditolak demi keamanan.',
+        );
       }
       throw SourceException('Koneksi SFTP gagal: $e');
     }
   }
 
   FileEntry _entry(String dir, SftpName n) => FileEntry(
-        name: n.filename,
-        path: joinPath(dir, n.filename),
-        isDir: n.attr.isDirectory,
-        size: n.attr.size ?? 0,
-        mtime: n.attr.modifyTime ?? 0,
-      );
+    name: n.filename,
+    path: joinPath(dir, n.filename),
+    isDir: n.attr.isDirectory,
+    size: n.attr.size ?? 0,
+    mtime: n.attr.modifyTime ?? 0,
+  );
 
   @override
   Future<List<FileEntry>> list(String path) async {
@@ -361,10 +400,13 @@ class SftpSource extends FileSource {
 
   @override
   Future<void> createFile(String path) async {
-    final file = await _sftp.open(path,
-        mode: SftpFileOpenMode.create |
-            SftpFileOpenMode.write |
-            SftpFileOpenMode.exclusive);
+    final file = await _sftp.open(
+      path,
+      mode:
+          SftpFileOpenMode.create |
+          SftpFileOpenMode.write |
+          SftpFileOpenMode.exclusive,
+    );
     await file.close();
   }
 
@@ -397,10 +439,13 @@ class SftpSource extends FileSource {
 
   @override
   Future<void> upload(String path, Uint8List bytes) async {
-    final file = await _sftp.open(path,
-        mode: SftpFileOpenMode.create |
-            SftpFileOpenMode.write |
-            SftpFileOpenMode.truncate);
+    final file = await _sftp.open(
+      path,
+      mode:
+          SftpFileOpenMode.create |
+          SftpFileOpenMode.write |
+          SftpFileOpenMode.truncate,
+    );
     try {
       await file.writeBytes(bytes);
     } finally {
@@ -424,6 +469,62 @@ class SftpSource extends FileSource {
         if (e.name.toLowerCase().contains(needle)) results.add(e);
         if (e.isDir) await walk(e.path, depth + 1);
         if (results.length >= 200) return;
+      }
+    }
+
+    await walk(path, 0);
+    return results;
+  }
+
+  @override
+  Future<List<ContentHit>> searchContent(String query, String path) async {
+    // SFTP tidak punya grep di server: jalan rekursif terbatas dan
+    // baca file teks kecil satu per satu.
+    final needle = query.toLowerCase();
+    final results = <ContentHit>[];
+    var scanned = 0;
+    Future<void> walk(String dir, int depth) async {
+      if (depth > 6 || results.length >= 200 || scanned >= 300) return;
+      List<FileEntry> entries;
+      try {
+        entries = await list(dir);
+      } catch (_) {
+        return;
+      }
+      for (final e in entries) {
+        if (results.length >= 200 || scanned >= 300) return;
+        if (e.isDir) {
+          if (e.name != '.git' && e.name != 'node_modules') {
+            await walk(e.path, depth + 1);
+          }
+          continue;
+        }
+        if (e.size == 0 || e.size > 512 * 1024) continue;
+        scanned++;
+        String text;
+        try {
+          text = utf8.decode(await download(e), allowMalformed: true);
+        } catch (_) {
+          continue;
+        }
+        if (text.contains('\u0000')) continue;
+        var hits = 0;
+        final lines = text.split('\n');
+        for (var i = 0; i < lines.length; i++) {
+          if (lines[i].toLowerCase().contains(needle)) {
+            final snippet = lines[i].trim();
+            results.add(
+              ContentHit(
+                entry: e,
+                line: i + 1,
+                snippet: snippet.length > 160
+                    ? snippet.substring(0, 160)
+                    : snippet,
+              ),
+            );
+            if (++hits >= 5 || results.length >= 200) break;
+          }
+        }
       }
     }
 

@@ -36,6 +36,8 @@ class _BrowserScreenState extends State<BrowserScreen> {
   String? _error;
   SortMode _sort = SortMode.name;
   bool _searching = false;
+  bool _searchContent = false;
+  List<ContentHit>? _contentHits;
   final _searchController = TextEditingController();
 
   FileSource get source => widget.source;
@@ -72,12 +74,23 @@ class _BrowserScreenState extends State<BrowserScreen> {
       _error = null;
     });
     try {
-      final entries = _searching && _searchController.text.trim().isNotEmpty
-          ? await source.search(_searchController.text.trim(), _path)
+      final q = _searchController.text.trim();
+      if (_searching && _searchContent && q.isNotEmpty) {
+        final hits = await source.searchContent(q, _path);
+        if (!mounted) return;
+        setState(() {
+          _contentHits = hits;
+          _loading = false;
+        });
+        return;
+      }
+      final entries = _searching && q.isNotEmpty
+          ? await source.search(q, _path)
           : await source.list(_path);
       _applySort(entries);
       if (!mounted) return;
       setState(() {
+        _contentHits = null;
         _allEntries = entries;
         _loading = false;
       });
@@ -291,6 +304,13 @@ class _BrowserScreenState extends State<BrowserScreen> {
           ),
           actions: [
             IconButton(
+              tooltip: 'Legenda keamanan edit',
+              icon: Icon(
+                isApple ? CupertinoIcons.shield : Icons.shield_outlined,
+              ),
+              onPressed: () => showSafetyLegend(context),
+            ),
+            IconButton(
               tooltip: _showHidden
                   ? 'Sembunyikan file tersembunyi'
                   : 'Tampilkan file tersembunyi',
@@ -377,18 +397,46 @@ class _BrowserScreenState extends State<BrowserScreen> {
             if (_searching)
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-                child: TextField(
-                  controller: _searchController,
-                  autofocus: true,
-                  decoration: InputDecoration(
-                    hintText: 'Cari nama file...',
-                    prefixIcon: const Icon(Icons.search),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
+                child: Column(
+                  children: [
+                    SegmentedButton<bool>(
+                      segments: const [
+                        ButtonSegment(
+                          value: false,
+                          icon: Icon(Icons.folder_outlined),
+                          label: Text('Nama file'),
+                        ),
+                        ButtonSegment(
+                          value: true,
+                          icon: Icon(Icons.text_snippet_outlined),
+                          label: Text('Isi teks'),
+                        ),
+                      ],
+                      selected: {_searchContent},
+                      onSelectionChanged: (sel) {
+                        setState(() => _searchContent = sel.first);
+                        if (_searchController.text.trim().isNotEmpty) {
+                          _reload();
+                        }
+                      },
                     ),
-                    isDense: true,
-                  ),
-                  onSubmitted: (_) => _reload(),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: _searchController,
+                      autofocus: true,
+                      decoration: InputDecoration(
+                        hintText: _searchContent
+                            ? 'Cari teks di semua file di folder ini...'
+                            : 'Cari nama file...',
+                        prefixIcon: const Icon(Icons.search),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        isDense: true,
+                      ),
+                      onSubmitted: (_) => _reload(),
+                    ),
+                  ],
                 ),
               ),
             Expanded(child: _body()),
@@ -415,6 +463,49 @@ class _BrowserScreenState extends State<BrowserScreen> {
         ),
       );
     }
+    if (_contentHits != null) {
+      final hits = _contentHits!;
+      if (hits.isEmpty) {
+        return const Center(child: Text('Teks tidak ditemukan di isi file'));
+      }
+      return RefreshIndicator(
+        onRefresh: _reload,
+        child: ListView.builder(
+          itemCount: hits.length,
+          itemBuilder: (context, i) {
+            final hit = hits[i];
+            final kind = kindFor(hit.entry.name, false);
+            return ListTile(
+              leading: Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  PastelIcon(icon: kind.icon, color: kind.color),
+                  Positioned(
+                    right: -2,
+                    bottom: -2,
+                    child: SafetyDot(
+                      level: safetyFor(hit.entry.path, hit.entry.name),
+                    ),
+                  ),
+                ],
+              ),
+              title: Text(
+                '${hit.entry.name} : ${hit.line}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              subtitle: Text(
+                '${hit.entry.path}\n${hit.snippet}',
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+              ),
+              isThreeLine: true,
+              onTap: () => _open(hit.entry),
+            );
+          },
+        ),
+      );
+    }
     if (_entries.isEmpty) {
       return const Center(child: Text('Folder kosong'));
     }
@@ -426,7 +517,17 @@ class _BrowserScreenState extends State<BrowserScreen> {
           final entry = _entries[i];
           final kind = kindFor(entry.name, entry.isDir);
           return ListTile(
-            leading: PastelIcon(icon: kind.icon, color: kind.color),
+            leading: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                PastelIcon(icon: kind.icon, color: kind.color),
+                Positioned(
+                  right: -2,
+                  bottom: -2,
+                  child: SafetyDot(level: safetyFor(entry.path, entry.name)),
+                ),
+              ],
+            ),
             title: Text(
               entry.name,
               maxLines: 1,
@@ -464,6 +565,192 @@ class _BrowserScreenState extends State<BrowserScreen> {
       ),
     );
   }
+}
+
+// ------------------------------------------------- legenda keamanan edit
+enum SafetyLevel { green, yellow, red }
+
+extension SafetyLevelInfo on SafetyLevel {
+  Color get color => switch (this) {
+    SafetyLevel.green => const Color(0xFF2E9E4F),
+    SafetyLevel.yellow => const Color(0xFFE0A800),
+    SafetyLevel.red => const Color(0xFFD64545),
+  };
+  String get label => switch (this) {
+    SafetyLevel.green => 'HIJAU',
+    SafetyLevel.yellow => 'KUNING',
+    SafetyLevel.red => 'MERAH',
+  };
+  String get meaning => switch (this) {
+    SafetyLevel.green =>
+      'Relatif aman diedit sebagai file kerja biasa, tetap '
+          'perhatikan isi proyeknya.',
+    SafetyLevel.yellow =>
+      'Boleh diubah, tetapi sebaiknya lewat Muse, dengan backup '
+          'dan verifikasi. Salah edit bisa mengubah ingatan, '
+          'perilaku, jadwal, atau automasi.',
+    SafetyLevel.red =>
+      'Jangan edit/hapus manual. Ini state runtime, log, cache '
+          'sesi, kredensial, atau file sistem. Gunakan tool/fitur '
+          'resmi Muse.',
+  };
+}
+
+/// Klasifikasi keamanan edit berdasarkan path. Urutan: merah dulu,
+/// lalu kuning, sisanya hijau.
+SafetyLevel safetyFor(String path, String name) {
+  final norm = path.replaceAll('\\', '/').replaceFirst(RegExp(r'^/+'), '');
+  final lower = norm.toLowerCase();
+  final segments = lower.split('/').where((e) => e.isNotEmpty).toList();
+  final base = name.toLowerCase();
+
+  const redSegments = {
+    '.ssh',
+    '.cloudflared',
+    '.gnupg',
+    '.aws',
+    'hostkeys',
+    '.mjr-files',
+    '.cache',
+    'cache',
+    'logs',
+    'log',
+    'sessions',
+    'session',
+  };
+  const redPrefixes = [
+    'proc/',
+    'sys/',
+    'dev/',
+    'run/',
+    'usr/',
+    'lib/',
+    'lib64/',
+    'bin/',
+    'sbin/',
+    'boot/',
+    'etc/',
+    'opt/hatch/',
+    'var/log/',
+    'var/lib/',
+    'root/.ssh/',
+    'home/hatch/.ssh/',
+    'home/hatch/.cloudflared/',
+    'home/hatch/.mjr-files/',
+  ];
+  if (redPrefixes.any(lower.startsWith) ||
+      segments.any(redSegments.contains) ||
+      base.startsWith('id_') ||
+      base.endsWith('.key') ||
+      base.endsWith('.pem') ||
+      base.endsWith('.pwhash') ||
+      base == '.env' ||
+      base.startsWith('.env.') ||
+      base.contains('token') ||
+      base.contains('credential') ||
+      base.contains('secret') ||
+      base == 'devices.json' ||
+      base == 'sftp_key' ||
+      base.startsWith('sshd_config')) {
+    return SafetyLevel.red;
+  }
+
+  const coreFiles = {
+    'memory.md',
+    'soul.md',
+    'agents.md',
+    'user.md',
+    'identity.md',
+    'tools.md',
+    'heartbeat.md',
+  };
+  const yellowSegments = {
+    'memory',
+    'goals',
+    'cron.d',
+    'system-cron.d',
+    'custom-skills',
+    'custom-connectors',
+    '.config',
+    '.github',
+  };
+  if (coreFiles.contains(base) ||
+      segments.any(yellowSegments.contains) ||
+      lower.startsWith('home/hatch/workspace/system/') ||
+      lower.startsWith('home/hatch/workspace/goals/') ||
+      base == 'pubspec.yaml' ||
+      base.endsWith('.service') ||
+      base.endsWith('.socket') ||
+      base == 'restore-vm-ssh.sh') {
+    return SafetyLevel.yellow;
+  }
+
+  return SafetyLevel.green;
+}
+
+class SafetyDot extends StatelessWidget {
+  const SafetyDot({super.key, required this.level});
+  final SafetyLevel level;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: '${level.label}: ${level.meaning}',
+      child: Container(
+        width: 12,
+        height: 12,
+        decoration: BoxDecoration(
+          color: level.color,
+          shape: BoxShape.circle,
+          border: Border.all(
+            color: Theme.of(context).colorScheme.surface,
+            width: 2,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+Future<void> showSafetyLegend(BuildContext context) {
+  return showDialog<void>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Legenda keamanan edit'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (final level in SafetyLevel.values) ...[
+            Row(
+              children: [
+                SafetyDot(level: level),
+                const SizedBox(width: 8),
+                Text(
+                  level.label,
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+              ],
+            ),
+            Padding(
+              padding: const EdgeInsets.only(left: 20, top: 2, bottom: 12),
+              child: Text(level.meaning),
+            ),
+          ],
+          const Text(
+            'Titik warna di tiap file/folder menunjukkan '
+            'levelnya. Tekan lama titiknya untuk penjelasan singkat.',
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Tutup'),
+        ),
+      ],
+    ),
+  );
 }
 
 // --------------------------------------------------------------- editor
