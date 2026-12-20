@@ -1,0 +1,433 @@
+import SwiftUI
+
+struct RootView: View {
+    var body: some View {
+        TabView {
+            MetricsView()
+                .tabItem { Label("Metrics", systemImage: "cpu") }
+            TerminalListView()
+                .tabItem { Label("Terminal", systemImage: "terminal") }
+            HostsView()
+                .tabItem { Label("SFTP", systemImage: "folder") }
+            ContainerView()
+                .tabItem { Label("Container", systemImage: "shippingbox") }
+            SettingsView()
+                .tabItem { Label("More", systemImage: "ellipsis") }
+        }
+    }
+}
+
+func profileIcon(_ profile: HostProfile) -> (String, Color) {
+    switch profile.type {
+    case .api: return ("cloud", .blue)
+    case .vps: return ("server.rack", .green)
+    case .sftp: return ("folder", .orange)
+    }
+}
+
+struct ProfileRow: View {
+    let profile: HostProfile
+    var body: some View {
+        let (icon, color) = profileIcon(profile)
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .foregroundStyle(.white)
+                .frame(width: 42, height: 42)
+                .background(color.gradient, in: RoundedRectangle(cornerRadius: 10))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(profile.name).font(.headline)
+                Text(profile.detail)
+                    .font(.subheadline.monospaced())
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+// MARK: - Hosts / SFTP
+
+struct HostsView: View {
+    @EnvironmentObject var store: Store
+    @State private var editing: HostProfile?
+    @State private var adding = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(store.profiles) { profile in
+                        NavigationLink {
+                            BrowserView(profile: profile, path: profile.path)
+                        } label: {
+                            ProfileRow(profile: profile)
+                        }
+                        .contextMenu {
+                            Button("Atur ulang") { editing = profile }
+                            Button("Hapus", role: .destructive) { store.delete(profile) }
+                        }
+                    }
+                } header: {
+                    Text("\(store.profiles.count) akun")
+                }
+            }
+            .navigationTitle("Hosts")
+            .toolbar {
+                Button {
+                    adding = true
+                } label: {
+                    Label("Akun baru", systemImage: "plus")
+                }
+            }
+            .sheet(isPresented: $adding) {
+                ProfileEditor(profile: nil)
+            }
+            .sheet(item: $editing) { profile in
+                ProfileEditor(profile: profile)
+            }
+            .overlay {
+                if store.profiles.isEmpty {
+                    ContentUnavailableView(
+                        "Belum ada akun",
+                        systemImage: "server.rack",
+                        description: Text("Ketuk + untuk menambah Backend API, SFTP, atau VPS."))
+                }
+            }
+        }
+    }
+}
+
+struct ProfileEditor: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) var dismiss
+    @State var draft: HostProfile
+    @State var pairCode = ""
+    @State var error: String?
+    @State var busy = false
+
+    init(profile: HostProfile?) {
+        _draft = State(initialValue: profile
+            ?? HostProfile(name: "SFTP", type: .sftp))
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Jenis") {
+                    Picker("Jenis", selection: $draft.type) {
+                        Text("Backend API").tag(ProfileType.api)
+                        Text("SFTP").tag(ProfileType.sftp)
+                        Text("VPS").tag(ProfileType.vps)
+                    }
+                    .pickerStyle(.segmented)
+                    TextField("Nama", text: $draft.name)
+                }
+                if draft.isApi {
+                    Section("Backend API") {
+                        TextField("Alamat", text: $draft.apiBase)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        TextField("Kode pairing 6 digit", text: $pairCode)
+                            .keyboardType(.numberPad)
+                        if !draft.apiToken.isEmpty {
+                            Label("Sudah terhubung", systemImage: "checkmark.circle.fill")
+                                .foregroundStyle(.green)
+                        }
+                    }
+                } else {
+                    Section("SSH") {
+                        TextField("Host", text: $draft.host)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        TextField("Port", value: $draft.port, format: .number)
+                            .keyboardType(.numberPad)
+                        TextField("User", text: $draft.user)
+                            .textInputAutocapitalization(.never)
+                        SecureField("Password (kosongkan bila pakai key)", text: $draft.password)
+                        TextField("Folder awal", text: $draft.path)
+                            .textInputAutocapitalization(.never)
+                    }
+                    Section("Private key PEM") {
+                        TextEditor(text: $draft.privateKey)
+                            .font(.caption.monospaced())
+                            .frame(minHeight: 120)
+                    }
+                }
+                if let error {
+                    Text(error).foregroundStyle(.red)
+                }
+            }
+            .navigationTitle(draft.name)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Batal") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(busy ? "Menyimpan…" : "Simpan") { save() }
+                        .disabled(busy)
+                }
+            }
+        }
+    }
+
+    func save() {
+        busy = true
+        Task {
+            do {
+                if draft.isApi && !pairCode.isEmpty {
+                    draft.apiToken = try await Remote.pair(
+                        base: draft.apiBase, code: pairCode)
+                }
+                store.upsert(draft)
+                dismiss()
+            } catch {
+                self.error = error.localizedDescription
+            }
+            busy = false
+        }
+    }
+}
+
+// MARK: - Browser
+
+struct BrowserView: View {
+    @EnvironmentObject var store: Store
+    let profile: HostProfile
+    @State var path: String
+    @State var entries: [FileEntry] = []
+    @State var error: String?
+    @State var loading = false
+    @State var showHidden = true
+    @State var newName = ""
+    @State var creatingDir = false
+    @State var creatingFile = false
+    @State var showLegend = false
+    @State var showBookmarks = false
+    @State var search = ""
+
+    var remote: Remote { Remote(profile: profile) }
+    var scope: String { "\(profile.name)|\(profile.detail)" }
+
+    var visible: [FileEntry] {
+        entries.filter {
+            (showHidden || !$0.name.hasPrefix("."))
+                && (search.isEmpty || $0.name.localizedCaseInsensitiveContains(search))
+        }
+    }
+
+    var body: some View {
+        List {
+            if let error {
+                Text(error).foregroundStyle(.red)
+            }
+            ForEach(visible) { entry in
+                row(entry)
+            }
+        }
+        .navigationTitle((path as NSString).lastPathComponent.isEmpty
+            ? profile.name : (path as NSString).lastPathComponent)
+        .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $search, prompt: "Cari nama file")
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if !profile.isApi {
+                    NavigationLink {
+                        VpsView(profile: profile)
+                    } label: { Image(systemName: "server.rack") }
+                }
+                Button { showBookmarks = true } label: {
+                    Image(systemName: "bookmark")
+                }
+                NavigationLink {
+                    TerminalView(profile: profile)
+                } label: { Image(systemName: "terminal") }
+                Button { showLegend = true } label: {
+                    Image(systemName: "shield")
+                }
+                Menu {
+                    Toggle("Tampilkan tersembunyi", isOn: $showHidden)
+                    Button("Folder baru") { creatingDir = true }
+                    Button("File baru") { creatingFile = true }
+                    Button("Bookmark folder ini") {
+                        toggleBookmark(FileEntry(
+                            name: (path as NSString).lastPathComponent,
+                            path: path, isDir: true, size: 0))
+                    }
+                    Button("Muat ulang") { load() }
+                } label: { Image(systemName: "ellipsis.circle") }
+            }
+        }
+        .refreshable { load() }
+        .task { load() }
+        .alert("Folder baru", isPresented: $creatingDir) {
+            TextField("Nama", text: $newName)
+            Button("Buat") { create(dir: true) }
+            Button("Batal", role: .cancel) {}
+        }
+        .alert("File baru", isPresented: $creatingFile) {
+            TextField("Nama", text: $newName)
+            Button("Buat") { create(dir: false) }
+            Button("Batal", role: .cancel) {}
+        }
+        .sheet(isPresented: $showLegend) { LegendView() }
+        .sheet(isPresented: $showBookmarks) {
+            BookmarksSheet(scope: scope, profile: profile)
+        }
+        .overlay {
+            if loading && entries.isEmpty { ProgressView() }
+        }
+    }
+
+    @ViewBuilder
+    func row(_ entry: FileEntry) -> some View {
+        let bookmarked = store.bookmarks.contains {
+            $0.scope == scope && $0.path == entry.path
+        }
+        Group {
+            if entry.isDir {
+                NavigationLink {
+                    BrowserView(profile: profile, path: entry.path)
+                } label: { label(entry, bookmarked) }
+            } else {
+                NavigationLink {
+                    EditorView(profile: profile, entry: entry)
+                } label: { label(entry, bookmarked) }
+            }
+        }
+        .contextMenu {
+            Button(bookmarked ? "Hapus bookmark" : "Bookmark") {
+                toggleBookmark(entry)
+            }
+            Button("Hapus", role: .destructive) { delete(entry) }
+        }
+    }
+
+    func label(_ entry: FileEntry, _ bookmarked: Bool) -> some View {
+        HStack(spacing: 12) {
+            ZStack(alignment: .bottomTrailing) {
+                Image(systemName: entry.isDir ? "folder.fill" : "doc.text")
+                    .foregroundStyle(entry.isDir ? .blue : .secondary)
+                    .font(.title3)
+                Circle().fill(safetyColor(safetyFor(entry.path)))
+                    .frame(width: 9, height: 9)
+                    .overlay(Circle().stroke(.background, lineWidth: 1.5))
+                    .offset(x: 4, y: 4)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(entry.name)
+                Text(entry.isDir ? "Folder" : ByteCountFormatter.string(
+                    fromByteCount: entry.size, countStyle: .file))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if bookmarked {
+                Image(systemName: "star.fill").foregroundStyle(.yellow)
+            }
+        }
+    }
+
+    func load() {
+        loading = true
+        Task {
+            do {
+                entries = try await remote.list(path)
+                error = nil
+            } catch {
+                self.error = error.localizedDescription
+            }
+            loading = false
+        }
+    }
+
+    func create(dir: Bool) {
+        let target = path.hasSuffix("/") ? path + newName : path + "/" + newName
+        newName = ""
+        Task {
+            do {
+                if dir { try await remote.mkdir(target) }
+                else { try await remote.createFile(target) }
+                load()
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    func delete(_ entry: FileEntry) {
+        Task {
+            do {
+                try await remote.delete(entry.path)
+                load()
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    func toggleBookmark(_ entry: FileEntry) {
+        if let i = store.bookmarks.firstIndex(where: {
+            $0.scope == scope && $0.path == entry.path
+        }) {
+            store.bookmarks.remove(at: i)
+        } else {
+            store.bookmarks.append(Bookmark(
+                scope: scope, name: entry.name, path: entry.path, isDir: entry.isDir))
+        }
+        store.saveBookmarks()
+    }
+}
+
+struct BookmarksSheet: View {
+    @EnvironmentObject var store: Store
+    let scope: String
+    let profile: HostProfile
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(store.bookmarks.filter { $0.scope == scope }) { bookmark in
+                    NavigationLink {
+                        if bookmark.isDir {
+                            BrowserView(profile: profile, path: bookmark.path)
+                        } else {
+                            EditorView(profile: profile, entry: FileEntry(
+                                name: bookmark.name, path: bookmark.path,
+                                isDir: false, size: 0))
+                        }
+                    } label: {
+                        Label(bookmark.name,
+                              systemImage: bookmark.isDir ? "folder" : "doc.text")
+                    }
+                }
+                .onDelete { offsets in
+                    let mine = store.bookmarks.filter { $0.scope == scope }
+                    for offset in offsets {
+                        store.bookmarks.removeAll { $0.id == mine[offset].id }
+                    }
+                    store.saveBookmarks()
+                }
+            }
+            .navigationTitle("Bookmark")
+        }
+    }
+}
+
+struct LegendView: View {
+    var body: some View {
+        NavigationStack {
+            List {
+                legend(.green, "Hijau",
+                       "relatif aman diedit sebagai file kerja biasa, tetap perhatikan isi proyeknya")
+                legend(.yellow, "Kuning",
+                       "boleh diubah, tetapi sebaiknya lewat Muse, dengan backup dan verifikasi. Salah edit bisa mengubah ingatan, perilaku, jadwal, atau automasi")
+                legend(.red, "Merah",
+                       "jangan edit/hapus manual. Ini state runtime, log, cache sesi, kredensial, atau file sistem. Gunakan tool/fitur resmi Muse.")
+            }
+            .navigationTitle("Legenda keamanan")
+        }
+    }
+
+    func legend(_ safety: Safety, _ title: String, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Circle().fill(safetyColor(safety)).frame(width: 16, height: 16)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.headline)
+                Text(text).font(.subheadline).foregroundStyle(.secondary)
+            }
+        }
+    }
+}

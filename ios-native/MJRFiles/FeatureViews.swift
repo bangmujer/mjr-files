@@ -1,0 +1,609 @@
+import SwiftUI
+
+// MARK: - Editor
+
+struct EditorView: View {
+    @Environment(\.dismiss) var dismiss
+    let profile: HostProfile
+    let entry: FileEntry
+    @State var text = ""
+    @State var loaded = ""
+    @State var error: String?
+    @State var saving = false
+    @State var fontSize: Double = 14
+    @State var wrap = true
+    @State var find = ""
+    @State var replace = ""
+    @State var showFind = false
+
+    var dirty: Bool { text != loaded }
+    var lineCol: (Int, Int) {
+        let lines = text.components(separatedBy: "\n")
+        return (lines.count, (lines.last?.count ?? 0) + 1)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if safetyFor(entry.path) != .green {
+                HStack {
+                    Circle().fill(safetyColor(safetyFor(entry.path)))
+                        .frame(width: 10, height: 10)
+                    Text(safetyFor(entry.path) == .red
+                        ? "Merah: jangan edit manual."
+                        : "Kuning: edit dengan backup dan verifikasi.")
+                        .font(.caption)
+                    Spacer()
+                }
+                .padding(8)
+                .background(safetyColor(safetyFor(entry.path)).opacity(0.15))
+            }
+            if showFind {
+                HStack {
+                    TextField("Cari", text: $find).textFieldStyle(.roundedBorder)
+                    TextField("Ganti", text: $replace).textFieldStyle(.roundedBorder)
+                    Button("Semua") {
+                        if !find.isEmpty {
+                            text = text.replacingOccurrences(of: find, with: replace)
+                        }
+                    }
+                }
+                .padding(8)
+            }
+            HStack(alignment: .top, spacing: 0) {
+                ScrollView {
+                    VStack(alignment: .trailing, spacing: 0) {
+                        ForEach(1...max(1, text.components(separatedBy: "\n").count),
+                                id: \.self) { line in
+                            Text("\(line)")
+                                .font(.system(size: fontSize, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .frame(height: fontSize * 1.35)
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.top, 8)
+                }
+                .frame(width: 52)
+                .background(Color.secondary.opacity(0.08))
+                TextEditor(text: $text)
+                    .font(.system(size: fontSize, design: .monospaced))
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+            }
+            symbolRow
+            HStack {
+                Text("Ln \(lineCol.0), Col \(lineCol.1)")
+                Spacer()
+                Circle().fill(dirty ? .orange : .green).frame(width: 8, height: 8)
+                Text(dirty ? "Belum disimpan" : "Tersimpan")
+                Spacer()
+                Text("UTF-8")
+            }
+            .font(.caption)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(.bar)
+        }
+        .navigationTitle(entry.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button("Done") { dismiss() }
+            }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button(saving ? "Menyimpan…" : "Save") { save() }
+                    .disabled(!dirty || saving)
+                Menu {
+                    Button("Cari & ganti") { showFind.toggle() }
+                    Toggle("Wrap baris", isOn: $wrap)
+                    Button("Font +") { fontSize = min(22, fontSize + 1) }
+                    Button("Font −") { fontSize = max(10, fontSize - 1) }
+                } label: { Image(systemName: "ellipsis.circle") }
+            }
+        }
+        .task { load() }
+        .alert("Gagal", isPresented: .constant(error != nil)) {
+            Button("OK") { error = nil }
+        } message: { Text(error ?? "") }
+    }
+
+    var symbolRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                ForEach(["|", "/", "~", "-", "_", ".", ":", ";", "$", "&", "*",
+                         "?", "=", "+", "<", ">", "(", ")", "[", "]", "{", "}",
+                         "'", "\"", "\\", "#", "@", "!"], id: \.self) { symbol in
+                    Button(symbol) { text += symbol }
+                        .font(.body.monospaced())
+                        .frame(minWidth: 36, minHeight: 36)
+                        .background(Color.secondary.opacity(0.12),
+                                    in: RoundedRectangle(cornerRadius: 8))
+                }
+            }
+            .padding(6)
+        }
+        .background(.bar)
+    }
+
+    func load() {
+        Task {
+            do {
+                text = try await Remote(profile: profile).readText(entry)
+                loaded = text
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    func save() {
+        saving = true
+        Task {
+            do {
+                try await Remote(profile: profile).writeText(entry.path, text)
+                loaded = text
+            } catch { self.error = error.localizedDescription }
+            saving = false
+        }
+    }
+}
+
+// MARK: - Terminal
+
+let quickCommands: [(String, String)] = [
+    ("Status service", "systemctl --failed --no-pager; systemctl is-active mjr-files-backend mjr-files-sftp"),
+    ("who", "who"), ("w", "w"), ("last", "last -n 20"),
+    ("Disk", "df -h"), ("Memori", "free -h"), ("Uptime", "uptime"),
+    ("Proses CPU", "ps aux --sort=-%cpu | head -20"),
+    ("Proses RAM", "ps aux --sort=-%mem | head -20"),
+    ("Port listen", "ss -tlnp"),
+    ("IP", "ip -brief address"),
+    ("Log error", "journalctl -p err -n 50 --no-pager"),
+    ("Isi home", "ls -la ~"),
+    ("Cron", "crontab -l; systemctl list-timers --no-pager | head -20"),
+    ("Versi OS", "cat /etc/os-release"),
+    ("Hostname", "hostname; date"),
+    ("Koneksi aktif", "ss -tnp | head -30"),
+    ("Route", "ip route"),
+    ("clear", "clear"),
+]
+
+struct TerminalListView: View {
+    @EnvironmentObject var store: Store
+    var body: some View {
+        NavigationStack {
+            List(store.profiles.filter { !$0.isApi }) { profile in
+                NavigationLink {
+                    TerminalView(profile: profile)
+                } label: { ProfileRow(profile: profile) }
+            }
+            .navigationTitle("Terminal")
+        }
+    }
+}
+
+struct TerminalView: View {
+    let profile: HostProfile
+    @State var output = ""
+    @State var command = ""
+    @State var running = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    Text(output.isEmpty ? "Terminal \(profile.name)\n" : output)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.green)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .id("bottom")
+                }
+                .background(Color.black)
+                .onChange(of: output) {
+                    proxy.scrollTo("bottom", anchor: .bottom)
+                }
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack {
+                    ForEach(quickCommands, id: \.0) { item in
+                        Button(item.0) { run(item.1) }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    }
+                }
+                .padding(8)
+            }
+            HStack {
+                TextField("Perintah", text: $command)
+                    .font(.body.monospaced())
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .onSubmit { run(command); command = "" }
+                Button(running ? "…" : "Jalankan") {
+                    run(command); command = ""
+                }
+                .disabled(running)
+            }
+            .padding(10)
+            .background(.bar)
+        }
+        .navigationTitle("Terminal · \(profile.name)")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    func run(_ cmd: String) {
+        guard !cmd.isEmpty else { return }
+        running = true
+        output += "$ \(cmd)\n"
+        Task.detached {
+            do {
+                let result = try Remote(profile: profile).run(cmd)
+                await MainActor.run { output += result + "\n"; running = false }
+            } catch {
+                await MainActor.run {
+                    output += error.localizedDescription + "\n"; running = false
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Metrics / VPS / Container
+
+struct Stats {
+    var os = "-", uptime = "-", cpu: Double?, cores = "-"
+    var mem: Double?, memTotal = "-", disk: Double?, diskTotal = "-"
+}
+
+func fetchStats(_ profile: HostProfile) throws -> Stats {
+    let out = try Remote(profile: profile).run(
+        "echo \"OS=$(. /etc/os-release 2>/dev/null; echo $PRETTY_NAME)\"; "
+        + "echo \"UPTIME=$(uptime -p)\"; "
+        + "echo \"CPU=$(top -bn1 | awk '/^%Cpu/{printf \"%.0f\", 100-$8}')\"; "
+        + "echo \"CORES=$(nproc)\"; "
+        + "echo \"MEM=$(free | awk '/^Mem:/{printf \"%.0f\", $3/$2*100}')\"; "
+        + "echo \"MEMTOTAL=$(free -g | awk '/^Mem:/{print $2\" GB\"}')\"; "
+        + "echo \"DISK=$(df / | awk 'NR==2{gsub(\"%\",\"\",$5); print $5}')\"; "
+        + "echo \"DISKTOTAL=$(df -h / | awk 'NR==2{print $2}')\"")
+    var stats = Stats()
+    for line in out.split(separator: "\n") {
+        let parts = line.split(separator: "=", maxSplits: 1)
+        guard parts.count == 2 else { continue }
+        let value = String(parts[1])
+        switch parts[0] {
+        case "OS": stats.os = value
+        case "UPTIME": stats.uptime = value
+        case "CPU": stats.cpu = Double(value)
+        case "CORES": stats.cores = value
+        case "MEM": stats.mem = Double(value)
+        case "MEMTOTAL": stats.memTotal = value
+        case "DISK": stats.disk = Double(value)
+        case "DISKTOTAL": stats.diskTotal = value
+        default: break
+        }
+    }
+    return stats
+}
+
+struct RingView: View {
+    let label: String
+    let value: Double?
+    let sub: String
+    var body: some View {
+        VStack(spacing: 8) {
+            Text(label).font(.subheadline).foregroundStyle(.secondary)
+            ZStack {
+                Circle().stroke(Color.secondary.opacity(0.2), lineWidth: 7)
+                Circle()
+                    .trim(from: 0, to: min(1, (value ?? 0) / 100))
+                    .stroke(.green, style: StrokeStyle(lineWidth: 7, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                Text(value.map { "\(Int($0))%" } ?? "—")
+                    .font(.headline).foregroundStyle(.green)
+            }
+            .frame(width: 68, height: 68)
+            Text(sub).font(.caption).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
+        .background(Color.secondary.opacity(0.08),
+                    in: RoundedRectangle(cornerRadius: 16))
+    }
+}
+
+struct MetricsView: View {
+    @EnvironmentObject var store: Store
+    var body: some View {
+        NavigationStack {
+            List(store.profiles.filter { !$0.isApi }) { profile in
+                MetricCard(profile: profile)
+                    .listRowSeparator(.hidden)
+            }
+            .listStyle(.plain)
+            .navigationTitle("Metrics")
+        }
+    }
+}
+
+struct MetricCard: View {
+    let profile: HostProfile
+    @State var stats: Stats?
+    @State var error: String?
+    @State var busy = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ProfileRow(profile: profile)
+            Text(stats?.os ?? profile.detail)
+                .font(.caption).foregroundStyle(.secondary)
+            if let uptime = stats?.uptime {
+                Text(uptime).font(.caption).foregroundStyle(.secondary)
+            }
+            HStack(spacing: 8) {
+                RingView(label: "CPU", value: stats?.cpu,
+                         sub: "\(stats?.cores ?? "-") Cores")
+                RingView(label: "Memory", value: stats?.mem,
+                         sub: stats?.memTotal ?? "-")
+                RingView(label: "Disk", value: stats?.disk,
+                         sub: stats?.diskTotal ?? "-")
+            }
+            if let error { Text(error).foregroundStyle(.red).font(.caption) }
+            Button(busy ? "Mengambil…" : "Ambil metrik") { load() }
+                .buttonStyle(.borderedProminent)
+                .disabled(busy)
+        }
+        .padding(16)
+        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 20))
+    }
+
+    func load() {
+        busy = true
+        Task.detached {
+            do {
+                let result = try fetchStats(profile)
+                await MainActor.run { stats = result; error = nil; busy = false }
+            } catch {
+                await MainActor.run {
+                    self.error = error.localizedDescription; busy = false
+                }
+            }
+        }
+    }
+}
+
+struct ContainerView: View {
+    @EnvironmentObject var store: Store
+    var body: some View {
+        NavigationStack {
+            List(store.profiles.filter { !$0.isApi }) { profile in
+                NavigationLink {
+                    VpsView(profile: profile)
+                } label: { ProfileRow(profile: profile) }
+            }
+            .navigationTitle("Container Server")
+        }
+    }
+}
+
+struct VpsView: View {
+    let profile: HostProfile
+    @State var stats: Stats?
+    @State var services: [String] = []
+    @State var containers: [String] = []
+    @State var error: String?
+    @State var confirm: (String, String)?
+
+    var body: some View {
+        List {
+            if let stats {
+                Section(profile.name) {
+                    LabeledContent("OS", value: stats.os)
+                    LabeledContent("Uptime", value: stats.uptime)
+                    LabeledContent("CPU", value: stats.cpu.map { "\(Int($0))%" } ?? "-")
+                    LabeledContent("Memory", value: stats.mem.map { "\(Int($0))%" } ?? "-")
+                    LabeledContent("Disk /", value: stats.disk.map { "\(Int($0))%" } ?? "-")
+                }
+            }
+            if let error { Text(error).foregroundStyle(.red) }
+            Section("Service systemd") {
+                ForEach(services, id: \.self) { service in
+                    HStack {
+                        Circle().fill(.green).frame(width: 9, height: 9)
+                        Text(service)
+                        Spacer()
+                        Menu {
+                            Button("Restart") {
+                                confirm = ("Restart \(service)?",
+                                           "systemctl restart \(service)")
+                            }
+                            Button("Stop", role: .destructive) {
+                                confirm = ("Stop \(service)?",
+                                           "systemctl stop \(service)")
+                            }
+                            Button("Log") {
+                                confirm = ("Log \(service)",
+                                           "journalctl -u \(service) -n 40 --no-pager")
+                            }
+                        } label: { Image(systemName: "ellipsis.circle") }
+                    }
+                }
+            }
+            Section("Container Docker") {
+                if containers.isEmpty {
+                    Text("Tidak ada container atau Docker tidak terpasang.")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(containers, id: \.self) { line in
+                    let name = line.split(separator: "|").first.map(String.init) ?? line
+                    HStack {
+                        Image(systemName: "shippingbox").foregroundStyle(.blue)
+                        Text(line).font(.caption)
+                        Spacer()
+                        Menu {
+                            Button("Restart") {
+                                confirm = ("Restart \(name)?", "docker restart \(name)")
+                            }
+                            Button("Stop", role: .destructive) {
+                                confirm = ("Stop \(name)?", "docker stop \(name)")
+                            }
+                            Button("Start") {
+                                confirm = ("Start \(name)?", "docker start \(name)")
+                            }
+                        } label: { Image(systemName: "ellipsis.circle") }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Dashboard VPS")
+        .refreshable { load() }
+        .task { load() }
+        .alert(confirm?.0 ?? "", isPresented: .constant(confirm != nil)) {
+            Button("Jalankan") {
+                if let command = confirm?.1 { run(command) }
+                confirm = nil
+            }
+            Button("Batal", role: .cancel) { confirm = nil }
+        } message: { Text(confirm?.1 ?? "") }
+    }
+
+    func load() {
+        Task.detached {
+            do {
+                let remote = Remote(profile: profile)
+                let result = try fetchStats(profile)
+                let svc = try remote.run(
+                    "systemctl list-units --type=service --state=running "
+                    + "--no-legend --plain | awk '{print $1}' | head -60")
+                let docker = (try? remote.run(
+                    "docker ps -a --format '{{.Names}}|{{.Status}}' | head -40")) ?? ""
+                await MainActor.run {
+                    stats = result
+                    services = svc.split(separator: "\n").map(String.init)
+                    containers = docker.split(separator: "\n").map(String.init)
+                    error = nil
+                }
+            } catch {
+                await MainActor.run { self.error = error.localizedDescription }
+            }
+        }
+    }
+
+    func run(_ command: String) {
+        Task.detached {
+            _ = try? Remote(profile: profile).run(command)
+            await MainActor.run { load() }
+        }
+    }
+}
+
+// MARK: - Settings
+
+struct SettingsView: View {
+    @EnvironmentObject var store: Store
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Features") {
+                    NavigationLink {
+                        List(quickCommands, id: \.0) { item in
+                            VStack(alignment: .leading) {
+                                Text(item.0)
+                                Text(item.1).font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .navigationTitle("Terminal Settings")
+                    } label: {
+                        settingRow("terminal", .blue, "Terminal Settings",
+                                   "\(quickCommands.count) perintah siap pakai")
+                    }
+                    NavigationLink {
+                        List(store.profiles) { ProfileRow(profile: $0) }
+                            .navigationTitle("SFTP Settings")
+                    } label: {
+                        settingRow("folder", .orange, "SFTP Settings",
+                                   "\(store.profiles.count) akun tersimpan")
+                    }
+                    NavigationLink {
+                        Text("Metrik diambil lewat SSH saat tombol Ambil metrik ditekan: CPU, memory, disk, uptime, OS.")
+                            .padding()
+                            .navigationTitle("Metrics Settings")
+                    } label: {
+                        settingRow("chart.bar", .purple, "Metrics Settings",
+                                   "CPU, memory, disk per server")
+                    }
+                    NavigationLink {
+                        List(store.profiles.filter { !$0.fingerprint.isEmpty }) {
+                            VStack(alignment: .leading) {
+                                Text($0.name)
+                                Text($0.fingerprint).font(.caption.monospaced())
+                            }
+                        }
+                        .navigationTitle("Known Hosts")
+                    } label: {
+                        settingRow("key", .orange, "Known Hosts", "Fingerprint SSH")
+                    }
+                }
+                Section("App") {
+                    NavigationLink {
+                        Form {
+                            Picker("Tema", selection: $store.theme) {
+                                Text("Sistem").tag("system")
+                                Text("Terang").tag("light")
+                                Text("Gelap").tag("dark")
+                            }
+                            .pickerStyle(.segmented)
+                            .onChange(of: store.theme) {
+                                UserDefaults.standard.set(store.theme, forKey: "theme")
+                            }
+                        }
+                        .navigationTitle("Tema")
+                    } label: {
+                        settingRow("circle.lefthalf.filled", .blue, "Tema",
+                                   "Sistem iOS, terang, gelap")
+                    }
+                    NavigationLink {
+                        LegendView()
+                    } label: {
+                        settingRow("shield", .green, "Legenda keamanan edit",
+                                   "Hijau, kuning, merah")
+                    }
+                    NavigationLink {
+                        List(store.bookmarks) { bookmark in
+                            VStack(alignment: .leading) {
+                                Text(bookmark.name)
+                                Text(bookmark.path).font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .navigationTitle("Bookmark")
+                    } label: {
+                        settingRow("bookmark", .cyan, "Bookmark", "Semua akun")
+                    }
+                    NavigationLink {
+                        Text("MJR Files native Swift. File manager, terminal, dashboard VPS. Backend API pairing dan SFTP/SSH key-only.")
+                            .padding()
+                            .navigationTitle("MJR Files")
+                    } label: {
+                        settingRow("info.circle", .gray, "MJR Files",
+                                   "File manager + terminal + VPS")
+                    }
+                }
+            }
+            .navigationTitle("Setting")
+        }
+    }
+
+    func settingRow(_ icon: String, _ color: Color,
+                    _ title: String, _ subtitle: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .foregroundStyle(.white)
+                .frame(width: 40, height: 40)
+                .background(color.gradient, in: RoundedRectangle(cornerRadius: 10))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(subtitle).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
