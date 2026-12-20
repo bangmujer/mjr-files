@@ -166,14 +166,31 @@ let quickCommands: [(String, String)] = [
     ("clear", "clear"),
 ]
 
+struct EmptyAccountsView: View {
+    let title: String
+    var body: some View {
+        ContentUnavailableView {
+            Label(title, systemImage: "server.rack")
+        } description: {
+            Text("Belum ada akun SFTP/VPS. Tambah akun di tab SFTP lewat tombol +, lalu tab ini terisi otomatis.")
+        }
+    }
+}
+
 struct TerminalListView: View {
     @EnvironmentObject var store: Store
     var body: some View {
         NavigationStack {
-            List(store.profiles.filter { !$0.isApi }) { profile in
-                NavigationLink {
-                    TerminalView(profile: profile)
-                } label: { ProfileRow(profile: profile) }
+            Group {
+                if store.profiles.filter({ !$0.isApi }).isEmpty {
+                    EmptyAccountsView(title: "Belum ada server")
+                } else {
+                    List(store.profiles.filter { !$0.isApi }) { profile in
+                        NavigationLink {
+                            TerminalView(profile: profile)
+                        } label: { ProfileRow(profile: profile) }
+                    }
+                }
             }
             .navigationTitle("Terminal")
         }
@@ -314,11 +331,17 @@ struct MetricsView: View {
     @EnvironmentObject var store: Store
     var body: some View {
         NavigationStack {
-            List(store.profiles.filter { !$0.isApi }) { profile in
-                MetricCard(profile: profile)
-                    .listRowSeparator(.hidden)
+            Group {
+                if store.profiles.filter({ !$0.isApi }).isEmpty {
+                    EmptyAccountsView(title: "Belum ada server")
+                } else {
+                    List(store.profiles.filter { !$0.isApi }) { profile in
+                        MetricCard(profile: profile)
+                            .listRowSeparator(.hidden)
+                    }
+                    .listStyle(.plain)
+                }
             }
-            .listStyle(.plain)
             .navigationTitle("Metrics")
         }
     }
@@ -374,10 +397,16 @@ struct ContainerView: View {
     @EnvironmentObject var store: Store
     var body: some View {
         NavigationStack {
-            List(store.profiles.filter { !$0.isApi }) { profile in
-                NavigationLink {
-                    VpsView(profile: profile)
-                } label: { ProfileRow(profile: profile) }
+            Group {
+                if store.profiles.filter({ !$0.isApi }).isEmpty {
+                    EmptyAccountsView(title: "Belum ada server")
+                } else {
+                    List(store.profiles.filter { !$0.isApi }) { profile in
+                        NavigationLink {
+                            VpsView(profile: profile)
+                        } label: { ProfileRow(profile: profile) }
+                    }
+                }
             }
             .navigationTitle("Container Server")
         }
