@@ -884,6 +884,7 @@ fun Terminal(profile: HostProfile, back: () -> Unit) {
     var running by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     fun run(cmd: String) {
+        if (cmd.trim() == "clear") { output = ""; return }
         if (cmd.isBlank()) return
         running = true
         output += "$ $cmd\n"
