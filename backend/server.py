@@ -256,6 +256,7 @@ class Handler(BaseHTTPRequestHandler):
                 ("GET", "/api/read"): lambda: self.handle_read(query),
                 ("GET", "/api/download"): lambda: self.handle_download(query),
                 ("GET", "/api/search"): lambda: self.handle_search(query),
+                ("GET", "/api/grep"): lambda: self.handle_grep(query),
                 ("PUT", "/api/write"): self.handle_write,
                 ("PUT", "/api/upload"): lambda: self.handle_upload(query),
                 ("POST", "/api/mkdir"): self.handle_mkdir,
@@ -479,6 +480,52 @@ class Handler(BaseHTTPRequestHandler):
             if len(results) >= 200:
                 break
         self.send_json(200, {"results": results})
+
+
+    def handle_grep(self, query):
+        """Cari teks di isi file secara rekursif dari path."""
+        needle = (query.get("q", "") or "").strip().lower()
+        if not needle:
+            raise ApiError(400, "q kosong")
+        base = jail(query.get("path", ""))
+        skip_dirs = {TRASH_NAME, ".git", "node_modules", ".cache"}
+        results = []
+        scanned = 0
+        for dirpath, dirnames, filenames in os.walk(base):
+            dirnames[:] = [d for d in dirnames
+                           if d not in skip_dirs
+                           and not (Path(dirpath) == Path("/")
+                                    and d in ("proc", "sys", "dev", "run"))]
+            for name in filenames:
+                if len(results) >= 200 or scanned >= 5000:
+                    break
+                fp = Path(dirpath) / name
+                try:
+                    if fp.is_symlink() or fp.stat().st_size > 2 * 1024 * 1024:
+                        continue
+                    raw = fp.read_bytes()
+                except OSError:
+                    continue
+                scanned += 1
+                if b"\x00" in raw[:4096]:
+                    continue  # biner
+                text = raw.decode("utf-8", errors="ignore")
+                hits = 0
+                for lineno, line in enumerate(text.splitlines(), 1):
+                    if needle in line.lower():
+                        try:
+                            info = entry_info(fp)
+                        except OSError:
+                            break
+                        info["line"] = lineno
+                        info["snippet"] = line.strip()[:160]
+                        results.append(info)
+                        hits += 1
+                        if hits >= 5 or len(results) >= 200:
+                            break
+            if len(results) >= 200 or scanned >= 5000:
+                break
+        self.send_json(200, {"results": results, "scanned": scanned})
 
 
 def main():
