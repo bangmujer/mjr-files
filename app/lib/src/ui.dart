@@ -50,9 +50,32 @@ FileKind kindFor(String name, bool isDir) {
   final ext = name.contains('.') ? name.split('.').last.toLowerCase() : '';
   const image = {'png', 'jpg', 'jpeg', 'gif', 'webp', 'heic', 'bmp', 'svg'};
   const code = {
-    'dart', 'py', 'js', 'ts', 'swift', 'kt', 'java', 'c', 'cpp', 'h',
-    'sh', 'yml', 'yaml', 'json', 'toml', 'html', 'css', 'md', 'txt',
-    'log', 'xml', 'gradle', 'properties', 'env', 'ini', 'cfg',
+    'dart',
+    'py',
+    'js',
+    'ts',
+    'swift',
+    'kt',
+    'java',
+    'c',
+    'cpp',
+    'h',
+    'sh',
+    'yml',
+    'yaml',
+    'json',
+    'toml',
+    'html',
+    'css',
+    'md',
+    'txt',
+    'log',
+    'xml',
+    'gradle',
+    'properties',
+    'env',
+    'ini',
+    'cfg',
   };
   const archive = {'zip', 'tar', 'gz', 'xz', '7z', 'rar', 'apk', 'ipa'};
   const audio = {'mp3', 'm4a', 'wav', 'ogg', 'flac'};
@@ -63,7 +86,7 @@ FileKind kindFor(String name, bool isDir) {
       const Color(0xFF34C759),
     );
   }
-  if (code.contains(ext)) {
+  if (code.contains(ext) || isKnownTextName(name)) {
     return FileKind(
       isApple ? CupertinoIcons.doc_text_fill : Icons.description,
       const Color(0xFFFF9500),
@@ -94,13 +117,83 @@ FileKind kindFor(String name, bool isDir) {
 }
 
 const textExtensions = {
-  'txt', 'md', 'dart', 'py', 'js', 'ts', 'swift', 'kt', 'java', 'c',
-  'cpp', 'h', 'hpp', 'sh', 'yml', 'yaml', 'json', 'toml', 'html', 'css',
-  'xml', 'log', 'gradle', 'properties', 'ini', 'cfg', 'env', 'gitignore',
-  'csv', 'sql', 'rs', 'go', 'php', 'rb',
+  'txt',
+  'md',
+  'dart',
+  'py',
+  'js',
+  'ts',
+  'swift',
+  'kt',
+  'java',
+  'c',
+  'cpp',
+  'h',
+  'hpp',
+  'sh',
+  'yml',
+  'yaml',
+  'json',
+  'toml',
+  'html',
+  'css',
+  'xml',
+  'log',
+  'gradle',
+  'properties',
+  'ini',
+  'cfg',
+  'env',
+  'gitignore',
+  'csv',
+  'sql',
+  'rs',
+  'go',
+  'php',
+  'rb',
 };
 
 const imageExtensions = {'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'};
+
+/// Nama file teks/config umum yang tidak punya ekstensi.
+const textFileNames = {
+  'sshd_config',
+  'ssh_config',
+  'config',
+  'passwd',
+  'group',
+  'shadow',
+  'hosts',
+  'hostname',
+  'fstab',
+  'crontab',
+  'authorized_keys',
+  'known_hosts',
+  'makefile',
+  'dockerfile',
+  'license',
+  'readme',
+  'changelog',
+  'authors',
+  'resolv.conf',
+  'nsswitch.conf',
+  '.bashrc',
+  '.zshrc',
+  '.profile',
+  '.bash_profile',
+  '.gitconfig',
+  '.gitignore',
+  '.dockerignore',
+  '.env',
+};
+
+bool isKnownTextName(String name) {
+  final lower = name.toLowerCase();
+  return textFileNames.contains(lower) ||
+      lower.startsWith('sshd_config') ||
+      lower.endsWith('_config') ||
+      lower.endsWith('.conf');
+}
 
 String extensionOf(String name) =>
     name.contains('.') ? name.split('.').last.toLowerCase() : '';
@@ -129,8 +222,9 @@ ThemeData appTheme(Brightness brightness) {
   return ThemeData(
     colorScheme: scheme,
     useMaterial3: true,
-    scaffoldBackgroundColor:
-        brightness == Brightness.dark ? const Color(0xFF000000) : null,
+    scaffoldBackgroundColor: brightness == Brightness.dark
+        ? const Color(0xFF000000)
+        : null,
     appBarTheme: AppBarTheme(
       backgroundColor: brightness == Brightness.dark
           ? const Color(0xFF000000)

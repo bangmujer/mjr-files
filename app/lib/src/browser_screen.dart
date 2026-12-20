@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -128,12 +129,10 @@ class _BrowserScreenState extends State<BrowserScreen> {
       return;
     }
     final ext = extensionOf(entry.name);
-    if (textExtensions.contains(ext) || entry.size == 0) {
-      Navigator.of(context).push(
-        MaterialPageRoute(
-          builder: (_) => EditorScreen(source: source, entry: entry),
-        ),
-      );
+    if (textExtensions.contains(ext) ||
+        isKnownTextName(entry.name) ||
+        entry.size == 0) {
+      _openEditor(entry);
     } else if (imageExtensions.contains(ext)) {
       Navigator.of(context).push(
         MaterialPageRoute(
@@ -141,7 +140,44 @@ class _BrowserScreenState extends State<BrowserScreen> {
         ),
       );
     } else {
+      _sniffAndOpen(entry);
+    }
+  }
+
+  void _openEditor(FileEntry entry) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => EditorScreen(source: source, entry: entry),
+      ),
+    );
+  }
+
+  /// File tanpa ekstensi dikenal: cek isi awalnya. Teks UTF-8 tanpa
+  /// NUL dan di bawah batas editor dibuka di editor, biner diunduh.
+  Future<void> _sniffAndOpen(FileEntry entry) async {
+    if (entry.size > 4 * 1024 * 1024) {
       _downloadAndShare(entry);
+      return;
+    }
+    try {
+      final bytes = await source.download(entry);
+      final head = bytes.take(4096).toList();
+      var isText = !head.contains(0);
+      if (isText) {
+        try {
+          utf8.decode(bytes);
+        } on FormatException {
+          isText = false;
+        }
+      }
+      if (!mounted) return;
+      if (isText) {
+        _openEditor(entry);
+      } else {
+        _downloadAndShare(entry);
+      }
+    } catch (e) {
+      _snack('Gagal membuka ${entry.name}: $e');
     }
   }
 
