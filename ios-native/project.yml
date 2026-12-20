@@ -4,16 +4,28 @@ options:
   deploymentTarget:
     iOS: "17.0"
 packages:
-  Shout:
-    url: https://github.com/jakeheis/Shout
-    from: 3.0.0
+  Citadel:
+    url: https://github.com/orlandos-nl/Citadel
+    from: 0.12.1
+  Crypto:
+    url: https://github.com/apple/swift-crypto
+    from: 3.12.3
+  NIO:
+    url: https://github.com/apple/swift-nio
+    from: 2.81.0
 targets:
   MJRFiles:
     type: application
     platform: iOS
     sources: [MJRFiles]
     dependencies:
-      - package: Shout
+      - package: Citadel
+      - package: Crypto
+        product: Crypto
+      - package: Crypto
+        product: _CryptoExtras
+      - package: NIO
+        product: NIOCore
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.bangmujer.mjrFiles
