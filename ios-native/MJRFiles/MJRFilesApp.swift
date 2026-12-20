@@ -473,12 +473,7 @@ struct MJRFilesApp: App {
     var body: some Scene {
         WindowGroup {
             RootView().environmentObject(store)
-                .simultaneousGesture(TapGesture().onEnded {
-            UIApplication.shared.sendAction(
-                #selector(UIResponder.resignFirstResponder),
-                to: nil, from: nil, for: nil)
-        })
-        .preferredColorScheme(store.colorScheme)
+                .preferredColorScheme(store.colorScheme)
         }
     }
 }
