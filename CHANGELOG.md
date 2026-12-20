@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.1.17 — 2026-12-21
+
+- UI gaya NeoServer: tema hitam, bar bawah melayang bentuk pil
+  Metrics / Terminal / SFTP / Container / More. Metrics menampilkan
+  kartu per server dengan ring CPU/Memory/Disk, Terminal daftar
+  server siap buka, SFTP daftar akun seperti sebelumnya, Container
+  masuk ke dashboard Docker/service, More berisi Setting
+  berkelompok (Terminal/SFTP/Metrics/Known Hosts, legenda, bookmark).
+  Editor ikut gelap.
+
 ## v0.1.16 — 2026-12-21
 
 - Support VPS lengkap: preset akun VPS (SSH port 22, user root,
