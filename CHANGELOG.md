@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.1.16 — 2026-12-21
+
+- Support VPS lengkap: preset akun VPS (SSH port 22, user root,
+  folder /root), dashboard VPS dari ikon server di Files (hostname,
+  OS, uptime, load, RAM, disk), daftar service systemd berjalan
+  dengan restart/stop/log, dan container Docker dengan
+  restart/stop/start. Semua lewat koneksi SSH akun itu, konfirmasi
+  sebelum perintah jalan.
+
 ## v0.1.15 — 2026-12-20
 
 - Editor naik kelas: syntax highlighting (komentar, string, angka,

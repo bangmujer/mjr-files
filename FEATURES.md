@@ -67,3 +67,4 @@
   hidup saat berpindah tab
 - Bookmark file/folder per akun dengan lompat langsung dari daftar
 - UI iOS native terang (Desain B): kartu berkelompok, aksen biru, terminal kartu gelap
+- Support VPS: preset akun, dashboard statistik, kelola service systemd + container Docker
