@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.2.6 — 2026-12-21
+
+- Perbaikan kartu akun tidak bisa diklik di iOS: gesture ketuk
+  global untuk menurunkan keyboard ternyata menelan ketukan
+  kartu Hosts/Terminal. Gesture itu dicabut; keyboard tetap turun
+  dengan menggeser daftar file dan tombol tutup keyboard di editor.
+
 ## v0.2.5 — 2026-12-21
 
 - Menu tekan lama folder/file dapat Rename: isi nama baru,
