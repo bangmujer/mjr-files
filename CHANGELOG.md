@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.1.2 — 2026-12-20
+
+- Backend: kegagalan simpan/upload karena permission (EPERM/EACCES/
+  EROFS) sekarang mengembalikan pesan yang jelas, bukan error mentah.
+  File inti Muse (MEMORY.md, SOUL.md, AGENTS.md, USER.md,
+  IDENTITY.md) yang dilindungi runtime dijelaskan apa adanya, dan
+  file sementara .mjr-tmp dibersihkan saat simpan gagal.
+
 ## v0.1.1 — 2026-12-20
 
 - Saklar file tersembunyi (dotfile) on/off di file manager: tombol

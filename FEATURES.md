@@ -30,6 +30,9 @@
 - Root default `/` (seluruh filesystem); bisa dipersempit lewat `MJR_FILES_ROOT`, path di luar root ditolak
 - Tulis atomik (file sementara + rename)
 - Rate limit percobaan pairing, kode sekali pakai berlaku 5 menit
+- Simpan/upload yang ditolak permission mengembalikan pesan jelas;
+  file inti Muse yang dilindungi runtime dijelaskan apa adanya dan
+  file sementara .mjr-tmp dibersihkan saat gagal
 - Endpoint: `/api/health`, `/api/pair`, `/api/list`, `/api/read`,
   `/api/write`, `/api/download`, `/api/upload`, `/api/mkdir`,
   `/api/create`, `/api/rename`, `/api/delete`, `/api/search`
