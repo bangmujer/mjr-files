@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.1.6 — 2026-12-20
+
+- Terminal di dalam aplikasi: tombol terminal di app bar membuka shell
+  interaktif penuh ke VM, lewat WebSocket + PTY di Backend API (tiket
+  sekali pakai 60 detik, hanya perangkat yang sudah pairing) atau
+  shell SSH di jalur SFTP. Ada konfirmasi sebelum sesi dimulai karena
+  ini akses root, dan perintah tercatat di log audit yang sama seperti
+  login SSH.
+- Tombol perintah siap pakai di atas terminal: status service,
+  restore SSH, who, w, last, log audit, disk, memori, uptime. Tap
+  langsung menjalankan, mengetik bebas tetap bisa, ada tombol Ctrl+C.
+
 ## v0.1.5 — 2026-12-20
 
 - File teks tanpa ekstensi sekarang bisa dibuka di editor: nama config

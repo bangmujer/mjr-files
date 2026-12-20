@@ -74,3 +74,6 @@ flutter build ipa --release --no-codesign   # iOS (unsigned)
   root yang dikonfigurasi ditolak.
 - Token perangkat hanya disimpan sebagai hash SHA-256 di server.
 - Kredensial SFTP hanya tersimpan di secure storage HP pengguna.
+
+Terminal shell interaktif tersedia di dalam aplikasi lewat kedua
+jalur, dengan tombol perintah siap pakai.

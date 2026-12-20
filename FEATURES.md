@@ -52,3 +52,8 @@
 - Upload chunked untuk file sangat besar lewat API
 - Multi-profil server tersimpan
 - Editor dengan syntax highlighting
+
+- Terminal shell interaktif di aplikasi (Backend API: WebSocket + PTY
+  dengan tiket sekali pakai; SFTP: shell SSH), konfirmasi sebelum
+  mulai, tombol perintah siap pakai (status service, restore SSH,
+  who, w, last, log audit, disk, memori, uptime), tombol Ctrl+C
