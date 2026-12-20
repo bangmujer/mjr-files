@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.1.11 — 2026-12-20
+
+- Shortcut terminal diperbanyak supaya tidak perlu mengetik: restart
+  backend/SFTP/tunnel, log tunnel, ikuti log audit, ping VPS, cek
+  files publik, navigasi folder, history, mount, lsblk, timer
+  systemd, file besar, DNS, jam sistem, koneksi aktif, route, versi
+  Python/Dart. Total 47 perintah siap pakai.
+- Tombol Ctrl ditambah A/E/K/U/W/R, plus baris simbol sisip
+  (| / ~ - _ . : ; $ & * ? dan lainnya) yang mengetikkan simbol
+  tanpa Enter.
+
 ## v0.1.10 — 2026-12-20
 
 - Terminal: ketuk area terminal untuk menurunkan keyboard, ketuk lagi
