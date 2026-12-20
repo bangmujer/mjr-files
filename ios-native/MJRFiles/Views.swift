@@ -212,6 +212,8 @@ struct BrowserView: View {
     @State var searching = false
     @State var shareURL: URL?
     @State var busyMessage: String?
+    @State var renameTarget: FileEntry?
+    @State var renameText = ""
 
     var remote: Remote { Remote(profile: profile) }
     var scope: String { "\(profile.name)|\(profile.detail)" }
@@ -301,6 +303,22 @@ struct BrowserView: View {
             Button("Batal", role: .cancel) {}
         }
         .sheet(isPresented: $showLegend) { LegendView() }
+        .alert("Rename", isPresented: Binding(
+            get: { renameTarget != nil },
+            set: { if !$0 { renameTarget = nil } })) {
+            TextField("Nama baru", text: $renameText)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+            Button("Batal", role: .cancel) { renameTarget = nil }
+            Button("Simpan") {
+                if let target = renameTarget {
+                    rename(target, to: renameText)
+                }
+                renameTarget = nil
+            }
+        } message: {
+            Text(renameTarget?.path ?? "")
+        }
         .sheet(item: $shareURL) { url in
             ShareSheet(url: url)
         }
@@ -351,6 +369,10 @@ struct BrowserView: View {
             Button {
                 duplicate(entry)
             } label: { Label("Duplicate", systemImage: "plus.square.on.square") }
+            Button {
+                renameText = entry.name
+                renameTarget = entry
+            } label: { Label("Rename", systemImage: "pencil") }
             Button(bookmarked ? "Hapus bookmark" : "Bookmark") {
                 toggleBookmark(entry)
             }
@@ -434,6 +456,19 @@ struct BrowserView: View {
                 }
             } catch { self.error = error.localizedDescription }
             searching = false
+        }
+    }
+
+    func rename(_ entry: FileEntry, to newName: String) {
+        let name = newName.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty, name != entry.name, !name.contains("/") else { return }
+        let parent = (entry.path as NSString).deletingLastPathComponent
+        let dest = parent == "/" ? "/" + name : parent + "/" + name
+        Task {
+            do {
+                try await remote.rename(entry.path, dest)
+                load()
+            } catch { self.error = error.localizedDescription }
         }
     }
 
