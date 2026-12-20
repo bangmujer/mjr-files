@@ -275,11 +275,57 @@ final class Remote {
 
     func delete(_ path: String) async throws {
         if profile.isApi {
-            let body = try JSONSerialization.data(withJSONObject: ["path": path])
-            _ = try await api("POST", "/api/delete", body: body)
+            let encoded = path.addingPercentEncoding(
+                withAllowedCharacters: .urlQueryAllowed) ?? path
+            _ = try await api("DELETE", "/api/delete?path=\(encoded)")
             return
         }
         _ = try await run("rm -rf \(shellQuote(path))")
+    }
+
+    /// Compress folder/file jadi arsip di folder yang sama.
+    /// Mengembalikan path arsip hasil.
+    func compress(_ path: String, format: String) async throws -> String {
+        if profile.isApi {
+            let body = try JSONSerialization.data(
+                withJSONObject: ["path": path, "format": format])
+            let data = try await api("POST", "/api/compress", body: body)
+            let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+            return json?["path"] as? String ?? (path + "." + format)
+        }
+        let parent = (path as NSString).deletingLastPathComponent
+        let name = (path as NSString).lastPathComponent
+        let dest = path + "." + format
+        let command: String
+        if format == "zip" {
+            command = "cd \(shellQuote(parent)) && zip -qr \(shellQuote(name + ".zip")) \(shellQuote(name))"
+        } else {
+            command = "tar -czf \(shellQuote(dest)) -C \(shellQuote(parent)) \(shellQuote(name))"
+        }
+        _ = try await run(command)
+        return dest
+    }
+
+    func duplicate(_ path: String) async throws {
+        if profile.isApi {
+            throw RemoteError.message("Duplikat lewat API belum didukung, pakai Compress atau Terminal.")
+        }
+        _ = try await run("cp -a \(shellQuote(path)) \(shellQuote(path + " copy"))")
+    }
+
+    func downloadData(_ path: String) async throws -> Data {
+        if profile.isApi {
+            let encoded = path.addingPercentEncoding(
+                withAllowedCharacters: .urlQueryAllowed) ?? path
+            return try await api("GET", "/api/download?path=\(encoded)")
+        }
+        let client = try await connectSSH()
+        let sftp = try await client.openSFTP()
+        let buffer = try await sftp.withFile(filePath: path, flags: .read) { file in
+            try await file.readAll()
+        }
+        try? await sftp.close()
+        return Data(buffer.readableBytesView)
     }
 
     func run(_ command: String) async throws -> String {

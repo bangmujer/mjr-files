@@ -203,6 +203,8 @@ struct BrowserView: View {
     @State var showLegend = false
     @State var showBookmarks = false
     @State var search = ""
+    @State var shareURL: URL?
+    @State var busyMessage: String?
 
     var remote: Remote { Remote(profile: profile) }
     var scope: String { "\(profile.name)|\(profile.detail)" }
@@ -269,6 +271,19 @@ struct BrowserView: View {
             Button("Batal", role: .cancel) {}
         }
         .sheet(isPresented: $showLegend) { LegendView() }
+        .sheet(item: $shareURL) { url in
+            ShareSheet(url: url)
+        }
+        .overlay {
+            if let busyMessage {
+                VStack(spacing: 10) {
+                    ProgressView()
+                    Text(busyMessage).font(.caption)
+                }
+                .padding(20)
+                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
+            }
+        }
         .sheet(isPresented: $showBookmarks) {
             BookmarksSheet(scope: scope, profile: profile)
         }
@@ -294,6 +309,18 @@ struct BrowserView: View {
             }
         }
         .contextMenu {
+            if entry.isDir {
+                Button {
+                    downloadFolder(entry)
+                } label: { Label("Download Folder", systemImage: "arrow.down.circle") }
+            }
+            Menu {
+                Button("tar.gz") { compress(entry, format: "tar.gz") }
+                Button("zip") { compress(entry, format: "zip") }
+            } label: { Label("Compress", systemImage: "archivebox") }
+            Button {
+                duplicate(entry)
+            } label: { Label("Duplicate", systemImage: "plus.square.on.square") }
             Button(bookmarked ? "Hapus bookmark" : "Bookmark") {
                 toggleBookmark(entry)
             }
@@ -356,6 +383,44 @@ struct BrowserView: View {
                 try await remote.delete(entry.path)
                 load()
             } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    func compress(_ entry: FileEntry, format: String) {
+        busyMessage = "Mengompres \(entry.name)…"
+        Task {
+            do {
+                _ = try await remote.compress(entry.path, format: format)
+                load()
+            } catch { self.error = error.localizedDescription }
+            busyMessage = nil
+        }
+    }
+
+    func duplicate(_ entry: FileEntry) {
+        Task {
+            do {
+                try await remote.duplicate(entry.path)
+                load()
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    /// Compress folder jadi zip lalu buka share sheet buat simpan ke Files.
+    func downloadFolder(_ entry: FileEntry) {
+        busyMessage = "Mengompres \(entry.name)…"
+        Task {
+            do {
+                let archive = try await remote.compress(entry.path, format: "zip")
+                busyMessage = "Mengunduh…"
+                let data = try await remote.downloadData(archive)
+                let url = FileManager.default.temporaryDirectory
+                    .appendingPathComponent((archive as NSString).lastPathComponent)
+                try data.write(to: url)
+                shareURL = url
+                load()
+            } catch { self.error = error.localizedDescription }
+            busyMessage = nil
         }
     }
 
@@ -430,4 +495,16 @@ struct LegendView: View {
             }
         }
     }
+}
+
+extension URL: @retroactive Identifiable {
+    public var id: String { absoluteString }
+}
+
+struct ShareSheet: UIViewControllerRepresentable {
+    let url: URL
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+    }
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
