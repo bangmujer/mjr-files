@@ -502,7 +502,7 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("Features") {
+                Section(header: Text("Features")) {
                     NavigationLink {
                         List(quickCommands, id: \.0) { item in
                             VStack(alignment: .leading) {
@@ -543,7 +543,7 @@ struct SettingsView: View {
                         settingRow("key", .orange, "Known Hosts", "Fingerprint SSH")
                     }
                 }
-                Section("App") {
+                Section(header: Text("App")) {
                     NavigationLink {
                         Form {
                             Picker("Tema", selection: $store.theme) {
