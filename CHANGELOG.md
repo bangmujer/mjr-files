@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.2.3 — 2026-12-21
+
+- Pencarian balik lengkap seperti versi Flutter: mode Nama file
+  dan Isi teks, rekursif ke subfolder, hasil isi teks menampilkan
+  nomor baris dan potongannya. Backend API memakai /api/search
+  dan /api/grep, SFTP/VPS memakai find dan grep di server.
+- Keyboard turun saat ketuk di luar kolom isian, di semua layar
+  iOS dan Android; daftar file iOS juga bisa digeser untuk
+  menurunkan keyboard.
+
 ## v0.2.2 — 2026-12-21
 
 - iOS dibangun dengan Xcode 26 di runner macos-26 supaya tab bar
