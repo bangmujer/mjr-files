@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.1.7 — 2026-12-20
+
+- UI ala Termius: tema navy gelap dengan permukaan slate dan aksen
+  teal, layar masuk gaya daftar Hosts dengan kartu host, titik status
+  terhubung, dan detail koneksi monospace (alamat server, user@host:port).
+  Ikon jadi kotak membulat, kartu/input/tombol/chip seragam membulat,
+  path folder monospace aksen teal, latar terminal navy yang sama.
+  Mode terang tetap ada dengan palet slate terang. Semua fungsi lama
+  dipertahankan.
+
 ## v0.1.6 — 2026-12-20
 
 - Terminal di dalam aplikasi: tombol terminal di app bar membuka shell

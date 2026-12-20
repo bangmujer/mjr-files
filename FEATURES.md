@@ -57,3 +57,5 @@
   dengan tiket sekali pakai; SFTP: shell SSH), konfirmasi sebelum
   mulai, tombol perintah siap pakai (status service, restore SSH,
   who, w, last, log audit, disk, memori, uptime), tombol Ctrl+C
+- UI ala Termius: navy + aksen teal, daftar Hosts dengan status
+  terhubung, detail koneksi monospace, mode terang dan gelap
