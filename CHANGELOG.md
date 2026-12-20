@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.1.8 — 2026-12-20
+
+- Multi akun: daftar Hosts sekarang bisa berisi banyak akun, campuran
+  Backend API dan SFTP, masing-masing dengan nama sendiri. Tombol
+  Akun baru untuk menambah, tahan kartu untuk atur ulang atau hapus.
+  Akun lama dari versi sebelumnya otomatis termigrasi jadi akun
+  pertama, tidak perlu pairing/isi ulang.
+
 ## v0.1.7 — 2026-12-20
 
 - UI ala Termius: tema navy gelap dengan permukaan slate dan aksen

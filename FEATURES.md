@@ -59,3 +59,5 @@
   who, w, last, log audit, disk, memori, uptime), tombol Ctrl+C
 - UI ala Termius: navy + aksen teal, daftar Hosts dengan status
   terhubung, detail koneksi monospace, mode terang dan gelap
+- Multi akun: banyak host Backend API/SFTP dengan nama sendiri,
+  tambah/atur/hapus dari daftar Hosts, migrasi otomatis dari akun lama
