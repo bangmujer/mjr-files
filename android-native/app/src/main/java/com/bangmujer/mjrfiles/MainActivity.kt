@@ -1,0 +1,1028 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
+package com.bangmujer.mjrfiles
+
+import android.content.Context
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import com.jcraft.jsch.ChannelExec
+import com.jcraft.jsch.ChannelSftp
+import com.jcraft.jsch.JSch
+import com.jcraft.jsch.Session
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.util.UUID
+
+data class HostProfile(
+    var id: String = UUID.randomUUID().toString(),
+    var name: String = "SFTP",
+    var type: String = "sftp",
+    var apiBase: String = "https://files.mjr-dev.my.id",
+    var apiToken: String = "",
+    var host: String = "",
+    var port: Int = 22,
+    var user: String = "root",
+    var password: String = "",
+    var privateKey: String = "",
+    var path: String = "/",
+) {
+    val isApi get() = type == "api"
+    val detail get() = if (isApi) apiBase.removePrefix("https://") else "$user@$host:$port"
+    fun toJson() = JSONObject().apply {
+        put("id", id); put("name", name); put("type", type); put("apiBase", apiBase)
+        put("apiToken", apiToken); put("host", host); put("port", port); put("user", user)
+        put("password", password); put("privateKey", privateKey); put("path", path)
+    }
+    companion object {
+        fun fromJson(o: JSONObject) = HostProfile(
+            o.optString("id", UUID.randomUUID().toString()), o.optString("name"),
+            o.optString("type", "sftp"), o.optString("apiBase"), o.optString("apiToken"),
+            o.optString("host"), o.optInt("port", 22), o.optString("user", "root"),
+            o.optString("password"), o.optString("privateKey"), o.optString("path", "/"))
+    }
+}
+
+data class Entry(val name: String, val path: String, val isDir: Boolean, val size: Long)
+
+class Store(context: Context) {
+    private val prefs = context.getSharedPreferences("mjr", Context.MODE_PRIVATE)
+    var profiles by mutableStateOf(loadProfiles())
+    var theme by mutableStateOf(prefs.getString("theme", "system") ?: "system")
+
+    private fun loadProfiles(): List<HostProfile> {
+        val raw = prefs.getString("profiles_v1", null) ?: return emptyList()
+        val arr = JSONArray(raw)
+        return List(arr.length()) { HostProfile.fromJson(arr.getJSONObject(it)) }
+    }
+    fun save() {
+        val arr = JSONArray()
+        profiles.forEach { arr.put(it.toJson()) }
+        prefs.edit().putString("profiles_v1", arr.toString()).apply()
+    }
+    fun upsert(p: HostProfile) {
+        profiles = if (profiles.any { it.id == p.id })
+            profiles.map { if (it.id == p.id) p else it } else profiles + p
+        save()
+    }
+    fun delete(p: HostProfile) { profiles = profiles.filter { it.id != p.id }; save() }
+    fun applyTheme(value: String) {
+        theme = value
+        prefs.edit().putString("theme", value).apply()
+    }
+}
+
+class Remote(val profile: HostProfile) {
+    private var session: Session? = null
+
+    private fun api(method: String, path: String, body: String? = null): String {
+        val conn = URL(profile.apiBase + path).openConnection() as HttpURLConnection
+        conn.requestMethod = method
+        conn.setRequestProperty("Authorization", "Bearer ${profile.apiToken}")
+        if (body != null) {
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.outputStream.write(body.toByteArray())
+        }
+        val code = conn.responseCode
+        val text = (if (code >= 400) conn.errorStream else conn.inputStream)
+            ?.bufferedReader()?.readText() ?: ""
+        if (code >= 400) throw Exception("HTTP $code $text")
+        return text
+    }
+
+    private fun connect(): Session {
+        session?.let { if (it.isConnected) return it }
+        val jsch = JSch()
+        if (profile.privateKey.isNotBlank()) {
+            jsch.addIdentity("mjr", profile.privateKey.toByteArray(), null, null)
+        }
+        val s = jsch.getSession(profile.user, profile.host, profile.port)
+        if (profile.password.isNotEmpty()) s.setPassword(profile.password)
+        s.setConfig("StrictHostKeyChecking", "no")
+        s.connect(15000)
+        session = s
+        return s
+    }
+
+    fun list(path: String): List<Entry> {
+        if (profile.isApi) {
+            val encoded = URLEncoder.encode(path, "UTF-8")
+            val json = JSONObject(api("GET", "/api/list?path=$encoded"))
+            val arr = json.optJSONArray("entries") ?: JSONArray()
+            return List(arr.length()) {
+                val o = arr.getJSONObject(it)
+                Entry(o.optString("name"), o.optString("path"),
+                    o.optBoolean("is_dir"), o.optLong("size"))
+            }
+        }
+        val channel = connect().openChannel("sftp") as ChannelSftp
+        channel.connect()
+        @Suppress("UNCHECKED_CAST")
+        val files = channel.ls(path) as java.util.Vector<ChannelSftp.LsEntry>
+        val result = files.filter { it.filename != "." && it.filename != ".." }.map {
+            Entry(it.filename,
+                if (path.endsWith("/")) path + it.filename else "$path/${it.filename}",
+                it.attrs.isDir, it.attrs.size)
+        }.sortedWith(compareBy({ !it.isDir }, { it.name.lowercase() }))
+        channel.disconnect()
+        return result
+    }
+
+    fun readText(entry: Entry): String {
+        if (profile.isApi) {
+            val encoded = URLEncoder.encode(entry.path, "UTF-8")
+            return JSONObject(api("GET", "/api/read?path=$encoded")).optString("content")
+        }
+        val channel = connect().openChannel("sftp") as ChannelSftp
+        channel.connect()
+        val text = channel.get(entry.path).bufferedReader().readText()
+        channel.disconnect()
+        return text
+    }
+
+    fun writeText(path: String, content: String) {
+        if (profile.isApi) {
+            api("PUT", "/api/write",
+                JSONObject().put("path", path).put("content", content).toString())
+            return
+        }
+        val channel = connect().openChannel("sftp") as ChannelSftp
+        channel.connect()
+        channel.put(content.byteInputStream(), path)
+        channel.disconnect()
+    }
+
+    fun mkdir(path: String) {
+        if (profile.isApi) api("POST", "/api/mkdir",
+            JSONObject().put("path", path).toString())
+        else run("mkdir -p ${quote(path)}")
+    }
+
+    fun createFile(path: String) {
+        if (profile.isApi) api("POST", "/api/create",
+            JSONObject().put("path", path).toString())
+        else run("touch ${quote(path)}")
+    }
+
+    fun delete(path: String) {
+        if (profile.isApi) {
+            val encoded = URLEncoder.encode(path, "UTF-8")
+            api("DELETE", "/api/delete?path=$encoded")
+        } else run("rm -rf ${quote(path)}")
+    }
+
+    fun run(command: String): String {
+        val channel = connect().openChannel("exec") as ChannelExec
+        channel.setCommand(command)
+        val input = channel.inputStream
+        val error = channel.errStream
+        channel.connect()
+        val output = input.bufferedReader().readText() + error.bufferedReader().readText()
+        val status = channel.exitStatus
+        channel.disconnect()
+        if (status != 0) throw Exception("Exit $status: $output")
+        return output
+    }
+
+    private fun quote(value: String) = "'" + value.replace("'", "'\\''") + "'"
+
+    companion object {
+        fun pair(base: String, code: String): String {
+            val conn = URL("$base/api/pair").openConnection() as HttpURLConnection
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.outputStream.write(JSONObject().put("code", code).toString().toByteArray())
+            if (conn.responseCode >= 400) throw Exception("Pairing gagal HTTP ${conn.responseCode}")
+            return JSONObject(conn.inputStream.bufferedReader().readText()).optString("token")
+        }
+    }
+}
+
+fun safetyColor(path: String): Color {
+    val name = path.substringAfterLast('/')
+    val red = listOf("/proc", "/sys", "/dev", "/run", "/usr/lib", "/lib", "/bin",
+        "/sbin", "/boot", "/etc", "/opt/hatch", "/var/log", "/var/lib")
+    if (red.any { path == it || path.startsWith("$it/") }) return Color(0xFFD64545)
+    val segments = path.split('/')
+    if (segments.any { it in setOf(".ssh", ".cloudflared", ".gnupg", ".aws", "hostkeys",
+            ".mjr-files", ".cache", "cache", "logs", "log", "sessions") })
+        return Color(0xFFD64545)
+    if (name.startsWith("id_") || name.endsWith(".key") || name.endsWith(".pem") ||
+        name.startsWith(".env") || "token" in name || "credential" in name ||
+        "secret" in name || name == "devices.json" || name == "sftp_key" ||
+        name.startsWith("sshd_config")) return Color(0xFFD64545)
+    if (name in setOf("MEMORY.md", "SOUL.md", "AGENTS.md", "USER.md", "IDENTITY.md",
+            "TOOLS.md", "pubspec.yaml", "restore-vm-ssh.sh") ||
+        segments.any { it in setOf("memory", "goals", "cron.d", ".config", ".github") } ||
+        name.endsWith(".service") || name.endsWith(".socket")) return Color(0xFFE0A800)
+    return Color(0xFF2E9E4F)
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            val store = remember { Store(this) }
+            val dark = when (store.theme) {
+                "light" -> false
+                "dark" -> true
+                else -> isSystemInDarkTheme()
+            }
+            MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
+                App(store)
+            }
+        }
+    }
+}
+
+sealed interface Screen {
+    data object Home : Screen
+    data class Browser(val profile: HostProfile, val path: String) : Screen
+    data class Editor(val profile: HostProfile, val entry: Entry) : Screen
+    data class Terminal(val profile: HostProfile) : Screen
+    data class Vps(val profile: HostProfile) : Screen
+}
+
+@Composable
+fun App(store: Store) {
+    var screen by remember { mutableStateOf<Screen>(Screen.Home) }
+    when (val s = screen) {
+        Screen.Home -> Home(store) { screen = it }
+        is Screen.Browser -> Browser(store, s.profile, s.path,
+            { screen = it }, { screen = Screen.Home })
+        is Screen.Editor -> Editor(s.profile, s.entry) {
+            screen = Screen.Browser(s.profile,
+                s.entry.path.substringBeforeLast('/', "/").ifEmpty { "/" })
+        }
+        is Screen.Terminal -> Terminal(s.profile) { screen = Screen.Home }
+        is Screen.Vps -> Vps(s.profile) { screen = Screen.Home }
+    }
+}
+
+@Composable
+fun Home(store: Store, go: (Screen) -> Unit) {
+    var tab by remember { mutableIntStateOf(2) }
+    val tabs = listOf(
+        "Metrics" to Icons.Default.Memory,
+        "Terminal" to Icons.Default.Terminal,
+        "SFTP" to Icons.Default.Folder,
+        "Container" to Icons.Default.Inventory2,
+        "More" to Icons.Default.MoreHoriz,
+    )
+    Scaffold(bottomBar = {
+        NavigationBar {
+            tabs.forEachIndexed { index, (label, icon) ->
+                NavigationBarItem(
+                    selected = tab == index,
+                    onClick = { tab = index },
+                    icon = { Icon(icon, label) },
+                    label = { Text(label) })
+            }
+        }
+    }) { padding ->
+        Box(Modifier.padding(padding)) {
+            when (tab) {
+                0 -> Metrics(store)
+                1 -> ProfileList(store, "Terminal") { go(Screen.Terminal(it)) }
+                2 -> Hosts(store, go)
+                3 -> ProfileList(store, "Container Server") { go(Screen.Vps(it)) }
+                else -> Settings(store)
+            }
+        }
+    }
+}
+
+@Composable
+fun ProfileRow(profile: HostProfile) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        val (icon, color) = when (profile.type) {
+            "api" -> Icons.Default.Cloud to Color(0xFF0A84FF)
+            "vps" -> Icons.Default.Dns to Color(0xFF30D158)
+            else -> Icons.Default.Folder to Color(0xFFFF9F0A)
+        }
+        Box(Modifier.size(42.dp).clip(RoundedCornerShape(10.dp)).background(color),
+            contentAlignment = Alignment.Center) {
+            Icon(icon, null, tint = Color.White)
+        }
+        Spacer(Modifier.width(12.dp))
+        Column {
+            Text(profile.name, style = MaterialTheme.typography.titleMedium)
+            Text(profile.detail, style = MaterialTheme.typography.bodySmall,
+                fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+fun ProfileList(store: Store, title: String, onClick: (HostProfile) -> Unit) {
+    Column(Modifier.fillMaxSize().padding(16.dp)) {
+        Text(title, style = MaterialTheme.typography.headlineLarge)
+        Spacer(Modifier.height(16.dp))
+        LazyColumn {
+            items(store.profiles.filter { !it.isApi }) { profile ->
+                Card(Modifier.fillMaxWidth().padding(bottom = 10.dp)
+                    .clickable { onClick(profile) }) {
+                    Box(Modifier.padding(16.dp)) { ProfileRow(profile) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun Hosts(store: Store, go: (Screen) -> Unit) {
+    var editing by remember { mutableStateOf<HostProfile?>(null) }
+    var adding by remember { mutableStateOf(false) }
+    Scaffold(floatingActionButton = {
+        ExtendedFloatingActionButton(onClick = { adding = true }) {
+            Icon(Icons.Default.Add, null); Text("Akun baru")
+        }
+    }) { padding ->
+        Column(Modifier.padding(padding).padding(16.dp)) {
+            Text("Hosts", style = MaterialTheme.typography.headlineLarge)
+            Text("${store.profiles.size} akun",
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(16.dp))
+            LazyColumn {
+                items(store.profiles) { profile ->
+                    Card(Modifier.fillMaxWidth().padding(bottom = 10.dp)
+                        .clickable { go(Screen.Browser(profile, profile.path)) }) {
+                        Row(Modifier.padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.weight(1f)) { ProfileRow(profile) }
+                            IconButton(onClick = { editing = profile }) {
+                                Icon(Icons.Default.Edit, "Atur ulang")
+                            }
+                            IconButton(onClick = { store.delete(profile) }) {
+                                Icon(Icons.Default.Delete, "Hapus")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (adding) ProfileEditor(null, { adding = false }) { store.upsert(it); adding = false }
+    editing?.let { profile ->
+        ProfileEditor(profile, { editing = null }) { store.upsert(it); editing = null }
+    }
+}
+
+@Composable
+fun ProfileEditor(initial: HostProfile?, dismiss: () -> Unit, save: (HostProfile) -> Unit) {
+    var draft by remember { mutableStateOf(initial?.copy() ?: HostProfile()) }
+    var pairCode by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text("Akun") },
+        text = {
+            LazyColumn {
+                item {
+                    Row {
+                        listOf("api" to "API", "sftp" to "SFTP", "vps" to "VPS")
+                            .forEach { (value, label) ->
+                                FilterChip(draft.type == value,
+                                    { draft = draft.copy(type = value) },
+                                    { Text(label) }, Modifier.padding(end = 6.dp))
+                            }
+                    }
+                    Field("Nama", draft.name) { draft = draft.copy(name = it) }
+                    if (draft.isApi) {
+                        Field("Alamat", draft.apiBase) { draft = draft.copy(apiBase = it) }
+                        Field("Kode pairing", pairCode) { pairCode = it }
+                        if (draft.apiToken.isNotEmpty()) Text("Sudah terhubung")
+                    } else {
+                        Field("Host", draft.host) { draft = draft.copy(host = it) }
+                        Field("Port", draft.port.toString()) {
+                            draft = draft.copy(port = it.toIntOrNull() ?: 22)
+                        }
+                        Field("User", draft.user) { draft = draft.copy(user = it) }
+                        Field("Password", draft.password) { draft = draft.copy(password = it) }
+                        Field("Folder awal", draft.path) { draft = draft.copy(path = it) }
+                        Field("Private key PEM", draft.privateKey, 5) {
+                            draft = draft.copy(privateKey = it)
+                        }
+                    }
+                    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                scope.launch {
+                    try {
+                        if (draft.isApi && pairCode.isNotEmpty()) {
+                            val token = withContext(Dispatchers.IO) {
+                                Remote.pair(draft.apiBase, pairCode)
+                            }
+                            draft = draft.copy(apiToken = token)
+                        }
+                        save(draft)
+                    } catch (e: Exception) { error = e.message }
+                }
+            }) { Text("Simpan") }
+        },
+        dismissButton = { TextButton(onClick = dismiss) { Text("Batal") } })
+}
+
+@Composable
+fun Field(label: String, value: String, lines: Int = 1, onChange: (String) -> Unit) {
+    OutlinedTextField(value, onChange, label = { Text(label) },
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        minLines = lines, singleLine = lines == 1)
+}
+
+@Composable
+fun Browser(store: Store, profile: HostProfile, path: String,
+            go: (Screen) -> Unit, back: () -> Unit) {
+    var entries by remember { mutableStateOf<List<Entry>>(emptyList()) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var showHidden by remember { mutableStateOf(true) }
+    var search by remember { mutableStateOf("") }
+    var newName by remember { mutableStateOf("") }
+    var creating by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    fun load() {
+        scope.launch {
+            try {
+                entries = withContext(Dispatchers.IO) { Remote(profile).list(path) }
+                error = null
+            } catch (e: Exception) { error = e.message }
+        }
+    }
+    LaunchedEffect(path) { load() }
+
+    Scaffold(topBar = {
+        TopAppBar(
+            title = { Text(path.substringAfterLast('/').ifEmpty { profile.name }) },
+            navigationIcon = {
+                IconButton(onClick = back) { Icon(Icons.Default.ArrowBack, "Kembali") }
+            },
+            actions = {
+                if (!profile.isApi) IconButton(onClick = { go(Screen.Vps(profile)) }) {
+                    Icon(Icons.Default.Dns, "Dashboard VPS")
+                }
+                IconButton(onClick = { go(Screen.Terminal(profile)) }) {
+                    Icon(Icons.Default.Terminal, "Terminal")
+                }
+                IconButton(onClick = { showHidden = !showHidden }) {
+                    Icon(if (showHidden) Icons.Default.Visibility
+                        else Icons.Default.VisibilityOff, "Tersembunyi")
+                }
+                IconButton(onClick = { creating = "dir" }) {
+                    Icon(Icons.Default.CreateNewFolder, "Folder baru")
+                }
+                IconButton(onClick = { creating = "file" }) {
+                    Icon(Icons.Default.NoteAdd, "File baru")
+                }
+            })
+    }) { padding ->
+        Column(Modifier.padding(padding).padding(horizontal = 16.dp)) {
+            Text(path, fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.primary)
+            OutlinedTextField(search, { search = it },
+                label = { Text("Cari nama file") },
+                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                singleLine = true)
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            LazyColumn {
+                items(entries.filter {
+                    (showHidden || !it.name.startsWith(".")) &&
+                        (search.isEmpty() || it.name.contains(search, true))
+                }) { entry ->
+                    Card(Modifier.fillMaxWidth().padding(bottom = 8.dp).clickable {
+                        if (entry.isDir) go(Screen.Browser(profile, entry.path))
+                        else go(Screen.Editor(profile, entry))
+                    }) {
+                        Row(Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Box {
+                                Icon(if (entry.isDir) Icons.Default.Folder
+                                    else Icons.Default.Description, null)
+                                Box(Modifier.size(9.dp).clip(CircleShape)
+                                    .background(safetyColor(entry.path))
+                                    .align(Alignment.BottomEnd))
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text(entry.name)
+                                Text(if (entry.isDir) "Folder" else "${entry.size} byte",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Spacer(Modifier.weight(1f))
+                            IconButton(onClick = {
+                                scope.launch {
+                                    try {
+                                        withContext(Dispatchers.IO) {
+                                            Remote(profile).delete(entry.path)
+                                        }
+                                        load()
+                                    } catch (e: Exception) { error = e.message }
+                                }
+                            }) { Icon(Icons.Default.Delete, "Hapus") }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    creating?.let { kind ->
+        AlertDialog(
+            onDismissRequest = { creating = null },
+            title = { Text(if (kind == "dir") "Folder baru" else "File baru") },
+            text = { Field("Nama", newName) { newName = it } },
+            confirmButton = {
+                Button(onClick = {
+                    val target = if (path.endsWith("/")) path + newName else "$path/$newName"
+                    creating = null; newName = ""
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                if (kind == "dir") Remote(profile).mkdir(target)
+                                else Remote(profile).createFile(target)
+                            }
+                            load()
+                        } catch (e: Exception) { error = e.message }
+                    }
+                }) { Text("Buat") }
+            },
+            dismissButton = {
+                TextButton(onClick = { creating = null }) { Text("Batal") }
+            })
+    }
+}
+
+@Composable
+fun Editor(profile: HostProfile, entry: Entry, back: () -> Unit) {
+    var text by remember { mutableStateOf("") }
+    var loaded by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(entry.path) {
+        try {
+            text = withContext(Dispatchers.IO) { Remote(profile).readText(entry) }
+            loaded = text
+        } catch (e: Exception) { error = e.message }
+    }
+    Scaffold(topBar = {
+        TopAppBar(
+            title = {
+                Column {
+                    Text(entry.name, maxLines = 1)
+                    Text(if (text != loaded) "Belum disimpan" else "Ready",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            navigationIcon = { TextButton(onClick = back) { Text("Done") } },
+            actions = {
+                TextButton(onClick = {
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                Remote(profile).writeText(entry.path, text)
+                            }
+                            loaded = text
+                        } catch (e: Exception) { error = e.message }
+                    }
+                }, enabled = text != loaded) { Text("Save") }
+            })
+    }) { padding ->
+        Column(Modifier.padding(padding)) {
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            Row(Modifier.weight(1f)) {
+                LazyColumn(Modifier.width(52.dp)
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .padding(top = 12.dp)) {
+                    items((1..maxOf(1, text.count { it == '\n' } + 1)).toList()) { line ->
+                        Text("$line", Modifier.fillMaxWidth().padding(end = 8.dp),
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                OutlinedTextField(text, { text = it },
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace))
+            }
+            Row(Modifier.horizontalScroll(rememberScrollState()).padding(6.dp)) {
+                listOf("|", "/", "~", "-", "_", ".", ":", ";", "$", "&", "*", "?",
+                    "=", "+", "<", ">", "(", ")", "[", "]", "{", "}", "'", "\"",
+                    "\\", "#", "@", "!").forEach { symbol ->
+                    OutlinedButton(onClick = { text += symbol },
+                        Modifier.padding(end = 4.dp)) { Text(symbol) }
+                }
+            }
+            Text("Ln ${text.count { it == '\n' } + 1} · UTF-8 · " +
+                if (text != loaded) "Belum disimpan" else "Tersimpan",
+                Modifier.padding(10.dp), style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+val quickCommands = listOf(
+    "Status service" to "systemctl --failed --no-pager",
+    "who" to "who", "w" to "w", "last" to "last -n 20",
+    "Disk" to "df -h", "Memori" to "free -h", "Uptime" to "uptime",
+    "Proses CPU" to "ps aux --sort=-%cpu | head -20",
+    "Port listen" to "ss -tlnp", "IP" to "ip -brief address",
+    "Log error" to "journalctl -p err -n 50 --no-pager",
+    "Isi home" to "ls -la ~", "Versi OS" to "cat /etc/os-release",
+    "Hostname" to "hostname; date", "clear" to "clear",
+)
+
+@Composable
+fun Terminal(profile: HostProfile, back: () -> Unit) {
+    var output by remember { mutableStateOf("Terminal ${profile.name}\n") }
+    var command by remember { mutableStateOf("") }
+    var running by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    fun run(cmd: String) {
+        if (cmd.isBlank()) return
+        running = true
+        output += "$ $cmd\n"
+        scope.launch {
+            try {
+                output += withContext(Dispatchers.IO) { Remote(profile).run(cmd) } + "\n"
+            } catch (e: Exception) { output += "${e.message}\n" }
+            running = false
+        }
+    }
+    Scaffold(topBar = {
+        TopAppBar(title = { Text("Terminal · ${profile.name}") },
+            navigationIcon = {
+                IconButton(onClick = back) { Icon(Icons.Default.ArrowBack, "Kembali") }
+            })
+    }) { padding ->
+        Column(Modifier.padding(padding)) {
+            Box(Modifier.weight(1f).fillMaxWidth().background(Color.Black)
+                .padding(12.dp)) {
+                LazyColumn {
+                    item {
+                        Text(output, color = Color.Green,
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+            Row(Modifier.horizontalScroll(rememberScrollState()).padding(8.dp)) {
+                quickCommands.forEach { (label, cmd) ->
+                    OutlinedButton(onClick = { run(cmd) },
+                        Modifier.padding(end = 6.dp)) { Text(label) }
+                }
+            }
+            Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(command, { command = it },
+                    label = { Text("Perintah") },
+                    modifier = Modifier.weight(1f), singleLine = true)
+                Spacer(Modifier.width(8.dp))
+                Button(onClick = { run(command); command = "" },
+                    enabled = !running) { Text("Jalankan") }
+            }
+        }
+    }
+}
+
+data class Stats(val os: String = "-", val uptime: String = "-",
+                 val cpu: Float? = null, val cores: String = "-",
+                 val mem: Float? = null, val memTotal: String = "-",
+                 val disk: Float? = null, val diskTotal: String = "-")
+
+fun fetchStats(profile: HostProfile): Stats {
+    val out = Remote(profile).run(
+        "echo \"OS=\$(. /etc/os-release 2>/dev/null; echo \$PRETTY_NAME)\"; " +
+        "echo \"UPTIME=\$(uptime -p)\"; " +
+        "echo \"CPU=\$(top -bn1 | awk '/^%Cpu/{printf \"%.0f\", 100-\$8}')\"; " +
+        "echo \"CORES=\$(nproc)\"; " +
+        "echo \"MEM=\$(free | awk '/^Mem:/{printf \"%.0f\", \$3/\$2*100}')\"; " +
+        "echo \"MEMTOTAL=\$(free -g | awk '/^Mem:/{print \$2\" GB\"}')\"; " +
+        "echo \"DISK=\$(df / | awk 'NR==2{gsub(\"%\",\"\",\$5); print \$5}')\"; " +
+        "echo \"DISKTOTAL=\$(df -h / | awk 'NR==2{print \$2}')\"")
+    val map = out.lines().mapNotNull {
+        val i = it.indexOf('=')
+        if (i > 0) it.substring(0, i) to it.substring(i + 1) else null
+    }.toMap()
+    return Stats(map["OS"] ?: "-", map["UPTIME"] ?: "-",
+        map["CPU"]?.toFloatOrNull(), map["CORES"] ?: "-",
+        map["MEM"]?.toFloatOrNull(), map["MEMTOTAL"] ?: "-",
+        map["DISK"]?.toFloatOrNull(), map["DISKTOTAL"] ?: "-")
+}
+
+@Composable
+fun Ring(label: String, value: Float?, sub: String) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.padding(8.dp)) {
+        Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.size(72.dp)) {
+            CircularProgressIndicator(
+                progress = { ((value ?: 0f) / 100f).coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxSize(), strokeWidth = 7.dp,
+                color = Color(0xFF30D158))
+            Text(value?.let { "${it.toInt()}%" } ?: "—", color = Color(0xFF30D158))
+        }
+        Text(sub, style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+fun Metrics(store: Store) {
+    Column(Modifier.fillMaxSize().padding(16.dp)) {
+        Text("Metrics", style = MaterialTheme.typography.headlineLarge)
+        Spacer(Modifier.height(16.dp))
+        LazyColumn {
+            items(store.profiles.filter { !it.isApi }) { profile ->
+                var stats by remember(profile.id) { mutableStateOf<Stats?>(null) }
+                var error by remember(profile.id) { mutableStateOf<String?>(null) }
+                var busy by remember(profile.id) { mutableStateOf(false) }
+                val scope = rememberCoroutineScope()
+                Card(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+                    Column(Modifier.padding(16.dp)) {
+                        ProfileRow(profile)
+                        Text(stats?.os ?: profile.detail,
+                            style = MaterialTheme.typography.bodySmall)
+                        stats?.uptime?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                        Row(Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceEvenly) {
+                            Ring("CPU", stats?.cpu, "${stats?.cores ?: "-"} Cores")
+                            Ring("Memory", stats?.mem, stats?.memTotal ?: "-")
+                            Ring("Disk", stats?.disk, stats?.diskTotal ?: "-")
+                        }
+                        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                        Button(onClick = {
+                            busy = true
+                            scope.launch {
+                                try {
+                                    stats = withContext(Dispatchers.IO) { fetchStats(profile) }
+                                    error = null
+                                } catch (e: Exception) { error = e.message }
+                                busy = false
+                            }
+                        }, enabled = !busy) {
+                            Text(if (busy) "Mengambil…" else "Ambil metrik")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun Vps(profile: HostProfile, back: () -> Unit) {
+    var stats by remember { mutableStateOf<Stats?>(null) }
+    var services by remember { mutableStateOf<List<String>>(emptyList()) }
+    var containers by remember { mutableStateOf<List<String>>(emptyList()) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var confirm by remember { mutableStateOf<Pair<String, String>?>(null) }
+    val scope = rememberCoroutineScope()
+
+    fun load() {
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    val remote = Remote(profile)
+                    Triple(fetchStats(profile),
+                        remote.run("systemctl list-units --type=service " +
+                            "--state=running --no-legend --plain | awk '{print \$1}' | head -60")
+                            .lines().filter { it.isNotBlank() },
+                        runCatching {
+                            remote.run("docker ps -a --format '{{.Names}}|{{.Status}}' | head -40")
+                                .lines().filter { it.isNotBlank() }
+                        }.getOrDefault(emptyList()))
+                }
+                stats = result.first; services = result.second
+                containers = result.third; error = null
+            } catch (e: Exception) { error = e.message }
+        }
+    }
+    LaunchedEffect(profile.id) { load() }
+
+    Scaffold(topBar = {
+        TopAppBar(title = { Text("Dashboard VPS") },
+            navigationIcon = {
+                IconButton(onClick = back) { Icon(Icons.Default.ArrowBack, "Kembali") }
+            },
+            actions = {
+                IconButton(onClick = { load() }) { Icon(Icons.Default.Refresh, "Muat ulang") }
+            })
+    }) { padding ->
+        LazyColumn(Modifier.padding(padding).padding(16.dp)) {
+            stats?.let { s ->
+                item {
+                    Card(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+                        Column(Modifier.padding(16.dp)) {
+                            Text(profile.name, style = MaterialTheme.typography.titleLarge)
+                            Text("OS: ${s.os}")
+                            Text("Uptime: ${s.uptime}")
+                            Text("CPU: ${s.cpu?.toInt() ?: "-"}% · Memory: " +
+                                "${s.mem?.toInt() ?: "-"}% · Disk: ${s.disk?.toInt() ?: "-"}%")
+                        }
+                    }
+                }
+            }
+            error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
+            item { Text("Service systemd", style = MaterialTheme.typography.titleMedium) }
+            items(services) { service ->
+                ListItem(
+                    headlineContent = { Text(service) },
+                    leadingContent = {
+                        Box(Modifier.size(9.dp).clip(CircleShape)
+                            .background(Color(0xFF30D158)))
+                    },
+                    trailingContent = {
+                        Row {
+                            IconButton(onClick = {
+                                confirm = "Restart $service?" to "systemctl restart $service"
+                            }) { Icon(Icons.Default.RestartAlt, "Restart") }
+                            IconButton(onClick = {
+                                confirm = "Stop $service?" to "systemctl stop $service"
+                            }) { Icon(Icons.Default.Stop, "Stop") }
+                        }
+                    })
+            }
+            item { Text("Container Docker", style = MaterialTheme.typography.titleMedium) }
+            if (containers.isEmpty()) {
+                item {
+                    Text("Tidak ada container atau Docker tidak terpasang.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            items(containers) { line ->
+                val name = line.substringBefore('|')
+                ListItem(
+                    headlineContent = { Text(line) },
+                    leadingContent = { Icon(Icons.Default.Inventory2, null) },
+                    trailingContent = {
+                        Row {
+                            IconButton(onClick = {
+                                confirm = "Restart $name?" to "docker restart $name"
+                            }) { Icon(Icons.Default.RestartAlt, "Restart") }
+                            IconButton(onClick = {
+                                confirm = "Stop $name?" to "docker stop $name"
+                            }) { Icon(Icons.Default.Stop, "Stop") }
+                            IconButton(onClick = {
+                                confirm = "Start $name?" to "docker start $name"
+                            }) { Icon(Icons.Default.PlayArrow, "Start") }
+                        }
+                    })
+            }
+        }
+    }
+    confirm?.let { (title, command) ->
+        AlertDialog(
+            onDismissRequest = { confirm = null },
+            title = { Text(title) },
+            text = { Text(command, fontFamily = FontFamily.Monospace) },
+            confirmButton = {
+                Button(onClick = {
+                    confirm = null
+                    scope.launch {
+                        runCatching {
+                            withContext(Dispatchers.IO) { Remote(profile).run(command) }
+                        }
+                        load()
+                    }
+                }) { Text("Jalankan") }
+            },
+            dismissButton = { TextButton(onClick = { confirm = null }) { Text("Batal") } })
+    }
+}
+
+@Composable
+fun Settings(store: Store) {
+    var page by remember { mutableStateOf<String?>(null) }
+    Column(Modifier.fillMaxSize().padding(16.dp)) {
+        Text("Setting", style = MaterialTheme.typography.headlineLarge)
+        Spacer(Modifier.height(16.dp))
+        when (page) {
+            null -> {
+                SettingRow(Icons.Default.Terminal, Color(0xFF0A84FF),
+                    "Terminal Settings", "${quickCommands.size} perintah siap pakai") {
+                    page = "terminal"
+                }
+                SettingRow(Icons.Default.Folder, Color(0xFFFF9F0A),
+                    "SFTP Settings", "${store.profiles.size} akun tersimpan") {
+                    page = "sftp"
+                }
+                SettingRow(Icons.Default.BarChart, Color(0xFFBF5AF2),
+                    "Metrics Settings", "CPU, memory, disk per server") {
+                    page = "metrics"
+                }
+                SettingRow(Icons.Default.Brightness6, Color(0xFF0A84FF),
+                    "Tema", "Sistem, terang, gelap") { page = "theme" }
+                SettingRow(Icons.Default.Shield, Color(0xFF30D158),
+                    "Legenda keamanan edit", "Hijau, kuning, merah") { page = "legend" }
+                SettingRow(Icons.Default.Info, Color.Gray,
+                    "MJR Files", "Native Kotlin") { page = "about" }
+            }
+            "terminal" -> {
+                BackRow { page = null }
+                LazyColumn {
+                    items(quickCommands) { (label, cmd) ->
+                        ListItem(headlineContent = { Text(label) },
+                            supportingContent = {
+                                Text(cmd, fontFamily = FontFamily.Monospace)
+                            })
+                    }
+                }
+            }
+            "sftp" -> {
+                BackRow { page = null }
+                LazyColumn {
+                    items(store.profiles) { profile ->
+                        Card(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                            Box(Modifier.padding(14.dp)) { ProfileRow(profile) }
+                        }
+                    }
+                }
+            }
+            "metrics" -> {
+                BackRow { page = null }
+                Text("Metrik diambil lewat SSH saat tombol Ambil metrik ditekan.")
+            }
+            "theme" -> {
+                BackRow { page = null }
+                Row {
+                    listOf("system" to "Sistem", "light" to "Terang", "dark" to "Gelap")
+                        .forEach { (value, label) ->
+                            FilterChip(store.theme == value, { store.applyTheme(value) },
+                                { Text(label) }, Modifier.padding(end = 6.dp))
+                        }
+                }
+            }
+            "legend" -> {
+                BackRow { page = null }
+                Text("Hijau: relatif aman diedit sebagai file kerja biasa, tetap " +
+                    "perhatikan isi proyeknya.\n\nKuning: boleh diubah, tetapi " +
+                    "sebaiknya lewat Muse, dengan backup dan verifikasi.\n\n" +
+                    "Merah: jangan edit/hapus manual. Ini state runtime, log, " +
+                    "cache sesi, kredensial, atau file sistem.")
+            }
+            else -> {
+                BackRow { page = null }
+                Text("MJR Files native Kotlin. File manager, terminal, dashboard VPS.")
+            }
+        }
+    }
+}
+
+@Composable
+fun BackRow(onClick: () -> Unit) {
+    TextButton(onClick = onClick) {
+        Icon(Icons.Default.ArrowBack, null); Text("Setting")
+    }
+}
+
+@Composable
+fun SettingRow(icon: androidx.compose.ui.graphics.vector.ImageVector, color: Color,
+               title: String, subtitle: String, onClick: () -> Unit) {
+    Card(Modifier.fillMaxWidth().padding(bottom = 10.dp).clickable { onClick() }) {
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(color),
+                contentAlignment = Alignment.Center) {
+                Icon(icon, null, tint = Color.White)
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Icon(Icons.Default.ChevronRight, null)
+        }
+    }
+}
