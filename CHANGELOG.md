@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.1.15 — 2026-12-20
+
+- Editor naik kelas: syntax highlighting (komentar, string, angka,
+  kata kunci), nomor baris dengan baris aktif disorot, status bar
+  Ln/Col + bahasa + UTF-8 + indikator tersimpan, baris simbol di
+  atas keyboard, undo/redo, ukuran font dan toggle wrap, loncat ke
+  baris, dan peringatan keluar saat belum disimpan.
+- Termasuk desain iOS native terang v0.1.14 (Desain B).
+
 ## v0.1.14 — 2026-12-20
 
 - Desain ulang UI/UX gaya iOS native terang (pilihan Desain B):
