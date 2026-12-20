@@ -65,6 +65,10 @@ abstract class FileSource {
   Future<List<FileEntry>> search(String query, String path);
   Future<List<ContentHit>> searchContent(String query, String path);
   Future<TerminalSession> openTerminal(int cols, int rows);
+
+  /// Jalankan perintah SSH sekali jalan (dashboard VPS).
+  Future<String> runCommand(String command) async =>
+      throw SourceException('Perintah jarak jauh hanya untuk akun SSH/VPS');
   void dispose() {}
 }
 
@@ -306,6 +310,12 @@ class SftpSource extends FileSource {
   String get label => 'SFTP';
   @override
   String get rootPath => _root;
+
+  @override
+  Future<String> runCommand(String command) async {
+    final bytes = await _client.run(command);
+    return utf8.decode(bytes, allowMalformed: true);
+  }
 
   static Future<SftpSource> connect({
     required String host,

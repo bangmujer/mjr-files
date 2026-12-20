@@ -44,6 +44,7 @@ class HostProfile {
   String fingerprint;
 
   bool get isApi => type == 'api';
+  bool get isVps => type == 'vps';
   bool get connected => isApi ? apiToken.isNotEmpty : host.isNotEmpty;
   String get detail => isApi
       ? apiBase.replaceFirst(RegExp(r'^https?://'), '')
@@ -250,6 +251,17 @@ class _ConnectScreenState extends State<ConnectScreen> {
             ),
             ListTile(
               leading: PastelIcon(
+                icon: Icons.dns_outlined,
+                color: const Color(0xFF34C759),
+              ),
+              title: const Text('VPS'),
+              subtitle: const Text(
+                'SSH port 22, file + terminal + dashboard + service/Docker',
+              ),
+              onTap: () => Navigator.pop(ctx, 'vps'),
+            ),
+            ListTile(
+              leading: PastelIcon(
                 icon: isApple ? CupertinoIcons.lock_shield_fill : Icons.shield,
                 color: TermiusColors.accent,
               ),
@@ -264,9 +276,16 @@ class _ConnectScreenState extends State<ConnectScreen> {
     if (type == null || !mounted) return;
     final profile = HostProfile(
       id: newProfileId(),
-      name: type == 'api' ? 'Backend API' : 'SFTP',
+      name: type == 'api'
+          ? 'Backend API'
+          : type == 'vps'
+          ? 'VPS'
+          : 'SFTP',
       type: type,
       apiBase: 'https://files.mjr-dev.my.id',
+      port: type == 'vps' ? 22 : 2222,
+      user: 'root',
+      path: type == 'vps' ? '/root' : '/',
     );
     await _edit(profile);
   }
@@ -408,17 +427,23 @@ class _ConnectScreenState extends State<ConnectScreen> {
               _ConnectionCard(
                 icon: profile.isApi
                     ? (isApple ? CupertinoIcons.cloud_fill : Icons.cloud)
+                    : profile.isVps
+                    ? Icons.dns_outlined
                     : (isApple
                           ? CupertinoIcons.lock_shield_fill
                           : Icons.shield),
                 color: profile.isApi
                     ? const Color(0xFF5B8DEF)
+                    : profile.isVps
+                    ? const Color(0xFF34C759)
                     : TermiusColors.accent,
                 title: profile.name,
                 detail: profile.connected
                     ? profile.detail
                     : (profile.isApi
                           ? 'https · pairing One-time PIN'
+                          : profile.isVps
+                          ? 'vps · ssh port 22 · dashboard'
                           : 'ssh · password / private key'),
                 connected: profile.connected,
                 subtitle: profile.connected

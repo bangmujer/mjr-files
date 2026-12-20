@@ -11,6 +11,7 @@ import 'package:share_plus/share_plus.dart';
 
 import 'file_source.dart';
 import 'terminal_screen.dart';
+import 'vps_screen.dart';
 import 'ui.dart';
 
 enum SortMode { name, date, size }
@@ -490,6 +491,17 @@ class _BrowserScreenState extends State<BrowserScreen> {
             ],
           ),
           actions: [
+            if (source is SftpSource)
+              IconButton(
+                tooltip: 'Dashboard VPS',
+                icon: const Icon(Icons.dns_outlined),
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) =>
+                        VpsScreen(source: source, title: widget.title),
+                  ),
+                ),
+              ),
             IconButton(
               tooltip: 'Bookmark',
               icon: Icon(

@@ -5,6 +5,7 @@ import 'connect_screen.dart';
 import 'file_source.dart';
 import 'terminal_screen.dart';
 import 'ui.dart';
+import 'vps_screen.dart';
 
 class AppTab {
   AppTab({required this.title, required this.icon, required this.child});
@@ -78,7 +79,7 @@ class _TabsScreenState extends State<TabsScreen> {
   Future<void> _newTab() async {
     final profiles = await loadProfiles();
     if (!mounted) return;
-    final picked = await showModalBottomSheet<(HostProfile, bool)>(
+    final picked = await showModalBottomSheet<(HostProfile, String)>(
       context: context,
       builder: (ctx) => SafeArea(
         child: ListView(
@@ -95,22 +96,29 @@ class _TabsScreenState extends State<TabsScreen> {
                 leading: const Icon(Icons.folder_outlined),
                 title: Text('${p.name} — Files'),
                 subtitle: Text(p.detail),
-                onTap: () => Navigator.pop(ctx, (p, false)),
+                onTap: () => Navigator.pop(ctx, (p, 'files')),
               ),
               ListTile(
                 leading: const Icon(Icons.terminal),
                 title: Text('${p.name} — Terminal'),
                 subtitle: Text(p.detail),
-                onTap: () => Navigator.pop(ctx, (p, true)),
+                onTap: () => Navigator.pop(ctx, (p, 'terminal')),
               ),
+              if (!p.isApi)
+                ListTile(
+                  leading: const Icon(Icons.dns_outlined),
+                  title: Text('${p.name} — Dashboard VPS'),
+                  subtitle: Text(p.detail),
+                  onTap: () => Navigator.pop(ctx, (p, 'vps')),
+                ),
             ],
           ],
         ),
       ),
     );
     if (picked == null || !mounted) return;
-    final (profile, terminal) = picked;
-    if (terminal) {
+    final (profile, kind) = picked;
+    if (kind == 'terminal') {
       final ok = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
@@ -138,15 +146,19 @@ class _TabsScreenState extends State<TabsScreen> {
       final source = await _connect(profile);
       if (!mounted || source == null) return;
       setState(() => _busy = false);
-      _addTab(
-        terminal
-            ? AppTab(
-                title: 'Terminal · ${profile.name}',
-                icon: Icons.terminal,
-                child: TerminalScreen(source: source),
-              )
-            : _filesTab(source, profile.name),
-      );
+      _addTab(switch (kind) {
+        'terminal' => AppTab(
+          title: 'Terminal · ${profile.name}',
+          icon: Icons.terminal,
+          child: TerminalScreen(source: source),
+        ),
+        'vps' => AppTab(
+          title: 'VPS · ${profile.name}',
+          icon: Icons.dns_outlined,
+          child: VpsScreen(source: source, title: profile.name),
+        ),
+        _ => _filesTab(source, profile.name),
+      });
     } catch (e) {
       if (!mounted) return;
       setState(() => _busy = false);
