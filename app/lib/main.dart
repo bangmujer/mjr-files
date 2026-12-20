@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-import 'src/connect_screen.dart';
+import 'src/home_screen.dart';
 import 'src/ui.dart';
 
 void main() {
@@ -17,8 +17,8 @@ class MjrFilesApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: appTheme(Brightness.light),
       darkTheme: appTheme(Brightness.dark),
-      themeMode: ThemeMode.light,
-      home: const ConnectScreen(),
+      themeMode: ThemeMode.dark,
+      home: const HomeScreen(),
     );
   }
 }
