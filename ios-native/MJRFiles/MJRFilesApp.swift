@@ -401,9 +401,29 @@ final class Remote {
     }
 
     func run(_ command: String) async throws -> String {
-        let client = try await connectSSH()
-        let buffer = try await client.executeCommand(command, mergeStreams: true)
-        return String(decoding: buffer.readableBytesView, as: UTF8.self)
+        // Bungkus supaya exit bukan nol tidak melempar error dan
+        // menelan output: output asli + baris [exit N] selalu kembali.
+        let wrapped = "{ " + command + "\n} 2>&1; echo \"[exit $?]\""
+        do {
+            let client = try await connectSSH()
+            let buffer = try await client.executeCommand(wrapped, mergeStreams: true)
+            return String(decoding: buffer.readableBytesView, as: UTF8.self)
+        } catch {
+            throw RemoteError.message(friendlyError(error))
+        }
+    }
+
+    func friendlyError(_ error: Error) -> String {
+        let text = String(describing: error)
+        if text.contains("NIOConnectionError") || text.contains("Connection refused")
+            || text.contains("timed out") || text.contains("Timeout") {
+            return "Tidak bisa terhubung ke \(profile.host):\(profile.port). "
+                + "Cek host dan port akun ini, lalu coba lagi."
+        }
+        if text.contains("Authentication") || text.contains("auth") {
+            return "Login ditolak server. Cek user, password, atau private key akun ini."
+        }
+        return error.localizedDescription
     }
 
     func shellQuote(_ value: String) -> String {

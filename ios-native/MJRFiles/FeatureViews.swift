@@ -249,6 +249,10 @@ struct TerminalView: View {
 
     func run(_ cmd: String) {
         guard !cmd.isEmpty else { return }
+        if cmd.trimmingCharacters(in: .whitespaces) == "clear" {
+            output = ""
+            return
+        }
         running = true
         output += "$ \(cmd)\n"
         Task.detached {

@@ -138,7 +138,10 @@ struct ProfileEditor: View {
                         TextField("Host", text: $draft.host)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
-                        TextField("Port", value: $draft.port, format: .number)
+                        TextField("Port", text: Binding(
+                            get: { String(draft.port) },
+                            set: { draft.port = Int($0.filter { $0.isNumber }) ?? 22 }))
+                            .keyboardType(.numberPad)
                             .keyboardType(.numberPad)
                         TextField("User", text: $draft.user)
                             .textInputAutocapitalization(.never)
