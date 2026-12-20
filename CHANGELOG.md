@@ -9,6 +9,10 @@
   terminal + perintah siap pakai, Metrics ring, dashboard
   VPS service systemd + Docker, Setting semua bisa diklik.
   Flutter lama tetap di repo sampai native terbukti di perangkat.
+- Perbaikan build iOS: SSH/SFTP memakai Citadel (SwiftNIO SSH,
+  mendukung iOS) menggantikan Shout yang hanya macOS dan tidak
+  punya versi 3.x; private key OpenSSH ed25519/RSA tanpa
+  passphrase, atau password.
 
 ## v0.1.20 — 2026-12-21
 
