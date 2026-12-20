@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.2.1 — 2026-12-21
+
+- Tekan lama folder/file: Download Folder (compress zip lalu
+  simpan lewat share sheet iOS / folder Downloads Android),
+  Compress tar.gz atau zip jadi arsip di folder yang sama,
+  Duplicate, dan Delete. Backend API dapat endpoint
+  POST /api/compress.
+
 ## v0.2.0 — 2026-12-21
 
 - Ditulis ulang native: iOS Swift/SwiftUI (Liquid Glass, SF Pro,
