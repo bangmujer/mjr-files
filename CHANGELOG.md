@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.3 — 2026-12-20
+
+- Editor: cari & ganti teks. Tombol cari di app bar editor membuka
+  panel cari dengan hitungan hasil, tombol sebelumnya/berikutnya,
+  saklar bedakan huruf besar/kecil, ganti satu, dan ganti semua
+  (replace all) dengan laporan jumlah yang diganti.
+
 ## v0.1.2 — 2026-12-20
 
 - Backend: kegagalan simpan/upload karena permission (EPERM/EACCES/

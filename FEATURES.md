@@ -17,6 +17,8 @@
 - Saklar file tersembunyi (dotfile) on/off lewat tombol mata di app bar
   atau menu, pilihan tersimpan di HP, berlaku di kedua jalur
 - Editor teks/kode monospace, simpan dengan deteksi konflik mtime
+- Cari & ganti teks di editor: hitungan hasil, sebelumnya/berikutnya,
+  saklar huruf besar/kecil, ganti satu, ganti semua (replace all)
 - Preview gambar dengan zoom
 - Buat file, buat folder, ganti nama
 - Hapus: API memindah ke folder trash di state dir server; SFTP permanen

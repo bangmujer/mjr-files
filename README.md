@@ -22,6 +22,7 @@ Oleh **Bodhi**.
 - Error simpan karena permission ditampilkan jelas (termasuk file inti
   Muse yang dilindungi runtime), tanpa file sementara tertinggal
 - Edit file teks/kode langsung, deteksi konflik bila file berubah di server
+- Cari & ganti teks di editor, termasuk ganti semua (replace all)
 - Preview gambar
 - Buat file/folder, ganti nama, hapus (API: masuk trash di server;
   SFTP: permanen), unggah, unduh/bagikan
