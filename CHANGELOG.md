@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.2.7 — 2026-12-21
+
+- Terminal didesain ulang: header status koneksi, tombol Salin
+  semua dan bersihkan, perintah cepat bentuk pil, prompt $ dan
+  tombol kirim. Isi terminal bisa dipilih (tekan lama) dan
+  disalin sebagian, di iOS dan Android.
+
 ## v0.2.6 — 2026-12-21
 
 - Perbaikan kartu akun tidak bisa diklik di iOS: gesture ketuk
