@@ -532,10 +532,10 @@ struct SettingsView: View {
                                    "CPU, memory, disk per server")
                     }
                     NavigationLink {
-                        List(store.profiles.filter { !$0.fingerprint.isEmpty }) {
+                        List(store.profiles.filter { !$0.fingerprint.isEmpty }) { profile in
                             VStack(alignment: .leading) {
-                                Text($0.name)
-                                Text($0.fingerprint).font(.caption.monospaced())
+                                Text(profile.name)
+                                Text(profile.fingerprint).font(.caption.monospaced())
                             }
                         }
                         .navigationTitle("Known Hosts")
