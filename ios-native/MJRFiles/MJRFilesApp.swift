@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import Citadel
 import Crypto
 import _CryptoExtras
@@ -328,6 +329,77 @@ final class Remote {
         return Data(buffer.readableBytesView)
     }
 
+    /// Cari nama file rekursif dari folder `root`.
+    func searchFiles(root: String, query: String) async throws -> [FileEntry] {
+        if profile.isApi {
+            let q = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
+            let r = root.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? root
+            let data = try await api("GET", "/api/search?path=\(r)&q=\(q)")
+            let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+            let items = json?["results"] as? [[String: Any]] ?? []
+            return items.map { item in
+                let itemPath = item["path"] as? String ?? ""
+                return FileEntry(
+                    name: (itemPath as NSString).lastPathComponent,
+                    path: itemPath,
+                    isDir: item["is_dir"] as? Bool ?? false,
+                    size: (item["size"] as? NSNumber)?.int64Value ?? 0)
+            }
+        }
+        let out = try await run(
+            "find \(shellQuote(root)) -iname \(shellQuote("*" + query + "*")) -printf '%y %s %p\\n' 2>/dev/null | head -200")
+        return parseFind(out)
+    }
+
+    /// Cari isi teks rekursif. Hasil: entry + potongan baris yang cocok.
+    func grepFiles(root: String, query: String) async throws -> [(FileEntry, String)] {
+        if profile.isApi {
+            let q = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
+            let r = root.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? root
+            let data = try await api("GET", "/api/grep?path=\(r)&q=\(q)")
+            let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+            let items = json?["results"] as? [[String: Any]] ?? []
+            return items.map { item in
+                let itemPath = item["path"] as? String ?? ""
+                let line = (item["line"] as? NSNumber)?.intValue ?? 0
+                let snippet = item["snippet"] as? String ?? ""
+                return (FileEntry(
+                    name: (itemPath as NSString).lastPathComponent,
+                    path: itemPath, isDir: false, size: 0),
+                    "Baris \(line): \(snippet)")
+            }
+        }
+        let out = try await run(
+            "grep -rInI -m 3 --exclude-dir=.git --exclude-dir=node_modules "
+            + shellQuote(query) + " " + shellQuote(root)
+            + " 2>/dev/null | head -200")
+        return out.split(separator: "\n").compactMap { raw in
+            let line = String(raw)
+            guard let first = line.firstIndex(of: ":") else { return nil }
+            let rest = line[line.index(after: first)...]
+            guard let second = rest.firstIndex(of: ":") else { return nil }
+            let itemPath = String(line[..<first])
+            let number = String(rest[..<second])
+            let snippet = String(rest[rest.index(after: second)...])
+                .trimmingCharacters(in: .whitespaces)
+            return (FileEntry(
+                name: (itemPath as NSString).lastPathComponent,
+                path: itemPath, isDir: false, size: 0),
+                "Baris \(number): \(snippet)")
+        }
+    }
+
+    func parseFind(_ out: String) -> [FileEntry] {
+        out.split(separator: "\n").compactMap { raw in
+            let parts = raw.split(separator: " ", maxSplits: 2).map(String.init)
+            guard parts.count == 3 else { return nil }
+            return FileEntry(
+                name: (parts[2] as NSString).lastPathComponent,
+                path: parts[2], isDir: parts[0] == "d",
+                size: Int64(parts[1]) ?? 0)
+        }
+    }
+
     func run(_ command: String) async throws -> String {
         let client = try await connectSSH()
         let buffer = try await client.executeCommand(command, mergeStreams: true)
@@ -381,7 +453,12 @@ struct MJRFilesApp: App {
     var body: some Scene {
         WindowGroup {
             RootView().environmentObject(store)
-                .preferredColorScheme(store.colorScheme)
+                .simultaneousGesture(TapGesture().onEnded {
+            UIApplication.shared.sendAction(
+                #selector(UIResponder.resignFirstResponder),
+                to: nil, from: nil, for: nil)
+        })
+        .preferredColorScheme(store.colorScheme)
         }
     }
 }

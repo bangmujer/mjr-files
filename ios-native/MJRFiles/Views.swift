@@ -203,6 +203,10 @@ struct BrowserView: View {
     @State var showLegend = false
     @State var showBookmarks = false
     @State var search = ""
+    @State var searchMode = 0
+    @State var searchResults: [FileEntry]?
+    @State var searchSnippets: [String: String] = [:]
+    @State var searching = false
     @State var shareURL: URL?
     @State var busyMessage: String?
 
@@ -221,14 +225,37 @@ struct BrowserView: View {
             if let error {
                 Text(error).foregroundStyle(.red)
             }
-            ForEach(visible) { entry in
-                row(entry)
+            if !search.isEmpty {
+                Picker("Mode cari", selection: $searchMode) {
+                    Text("Nama file").tag(0)
+                    Text("Isi teks").tag(1)
+                }
+                .pickerStyle(.segmented)
+                .listRowSeparator(.hidden)
+                Button(searching ? "Mencari…" : "Cari di folder ini dan subfoldernya") {
+                    runSearch()
+                }
+                .disabled(searching)
+            }
+            if let searchResults {
+                Section("Hasil pencarian (\(searchResults.count))") {
+                    ForEach(searchResults) { entry in
+                        row(entry, subtitle: searchSnippets[entry.path])
+                    }
+                }
+            } else {
+                ForEach(visible) { entry in
+                    row(entry)
+                }
             }
         }
+        .scrollDismissesKeyboard(.interactively)
         .navigationTitle((path as NSString).lastPathComponent.isEmpty
             ? profile.name : (path as NSString).lastPathComponent)
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $search, prompt: "Cari nama file")
+        .searchable(text: $search, prompt: "Cari nama atau isi teks")
+        .onSubmit(of: .search) { runSearch() }
+        .onChange(of: search) { if search.isEmpty { searchResults = nil } }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if !profile.isApi {
@@ -293,7 +320,7 @@ struct BrowserView: View {
     }
 
     @ViewBuilder
-    func row(_ entry: FileEntry) -> some View {
+    func row(_ entry: FileEntry, subtitle: String? = nil) -> some View {
         let bookmarked = store.bookmarks.contains {
             $0.scope == scope && $0.path == entry.path
         }
@@ -301,11 +328,11 @@ struct BrowserView: View {
             if entry.isDir {
                 NavigationLink {
                     BrowserView(profile: profile, path: entry.path)
-                } label: { label(entry, bookmarked) }
+                } label: { label(entry, bookmarked, subtitle) }
             } else {
                 NavigationLink {
                     EditorView(profile: profile, entry: entry)
-                } label: { label(entry, bookmarked) }
+                } label: { label(entry, bookmarked, subtitle) }
             }
         }
         .contextMenu {
@@ -328,7 +355,7 @@ struct BrowserView: View {
         }
     }
 
-    func label(_ entry: FileEntry, _ bookmarked: Bool) -> some View {
+    func label(_ entry: FileEntry, _ bookmarked: Bool, _ subtitle: String? = nil) -> some View {
         HStack(spacing: 12) {
             ZStack(alignment: .bottomTrailing) {
                 Image(systemName: entry.isDir ? "folder.fill" : "doc.text")
@@ -341,8 +368,8 @@ struct BrowserView: View {
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(entry.name)
-                Text(entry.isDir ? "Folder" : ByteCountFormatter.string(
-                    fromByteCount: entry.size, countStyle: .file))
+                Text(subtitle ?? (entry.isDir ? "Folder" : ByteCountFormatter.string(
+                    fromByteCount: entry.size, countStyle: .file)))
                     .font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
@@ -383,6 +410,27 @@ struct BrowserView: View {
                 try await remote.delete(entry.path)
                 load()
             } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    func runSearch() {
+        let query = search.trimmingCharacters(in: .whitespaces)
+        guard !query.isEmpty else { return }
+        searching = true
+        Task {
+            do {
+                if searchMode == 0 {
+                    searchResults = try await remote.searchFiles(root: path, query: query)
+                    searchSnippets = [:]
+                } else {
+                    let hits = try await remote.grepFiles(root: path, query: query)
+                    searchResults = hits.map { $0.0 }
+                    searchSnippets = Dictionary(
+                        hits.map { ($0.0.path, $0.1) },
+                        uniquingKeysWith: { first, _ in first })
+                }
+            } catch { self.error = error.localizedDescription }
+            searching = false
         }
     }
 
