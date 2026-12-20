@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.2.2 — 2026-12-21
+
+- iOS dibangun dengan Xcode 26 di runner macos-26 supaya tab bar
+  dan material kaca Liquid Glass iOS 26 asli muncul; build lama
+  memakai SDK iOS 18 sehingga tab bar tampil datar gaya lama.
+- Ikon aplikasi Logo 7 dipasang di iOS native; sebelumnya hilang
+  karena asset catalog tidak ikut terbawa saat pindah native.
+- Tab Metrics, Terminal, dan Container sekarang menampilkan
+  penjelasan saat belum ada akun, bukan layar kosong.
+
 ## v0.2.1 — 2026-12-21
 
 - Tekan lama folder/file: Download Folder (compress zip lalu
