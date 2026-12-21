@@ -462,6 +462,9 @@ struct TerminalView: View {
                         terminalModes: .init([.ECHO: 1]))
                 ) { inbound, outbound in
                     await MainActor.run { ptyWriter = outbound }
+                    var boot = ByteBufferAllocator().buffer(capacity: 32)
+                    boot.writeString("exec zsh -l\n")
+                    try? await outbound.write(boot)
                     for try await chunk in inbound {
                         let buffer: ByteBuffer
                         switch chunk {
