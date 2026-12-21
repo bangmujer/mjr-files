@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.3.3 — 2026-12-21
+
+- Daftar bind mount aktif dengan tombol Lepas, upload file dari HP
+  ke folder yang dibuka, preview gambar/PDF, diff dengan file lain
+  dari menu tekan lama, dan kredensial akun disimpan terenkripsi
+  (Keychain iOS, EncryptedSharedPreferences Android).
+
 ## v0.3.2 — 2026-12-21
 
 - Bind mount file dan folder read-only: tekan lama file/folder, Salin & Bind
