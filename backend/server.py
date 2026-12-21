@@ -276,6 +276,9 @@ class Handler(BaseHTTPRequestHandler):
                 ("POST", "/api/create"): self.handle_create,
                 ("POST", "/api/rename"): self.handle_rename,
                 ("POST", "/api/compress"): self.handle_compress,
+                ("POST", "/api/extract"): self.handle_extract,
+                ("POST", "/api/move"): self.handle_move,
+                ("POST", "/api/copy"): self.handle_copy,
                 ("GET", "/api/info"): lambda: self.handle_info(query),
                 ("POST", "/api/chmod"): self.handle_chmod,
                 ("POST", "/api/bindmount"): self.handle_bindmount,
@@ -489,6 +492,52 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     zf.write(target, target.name)
         self.send_json(200, {"path": rel_of(dest), "size": dest.stat().st_size})
+
+    def handle_extract(self):
+        import subprocess
+
+        data = self.read_json()
+        target = jail(data.get("path", ""))
+        if not target.is_file():
+            raise ApiError(404, "arsip tidak ditemukan")
+        parent = str(target.parent)
+        name = target.name.lower()
+        if name.endswith(".zip"):
+            cmd = ["unzip", "-o", str(target), "-d", parent]
+        elif name.endswith((".tar.gz", ".tgz")):
+            cmd = ["tar", "-xzf", str(target), "-C", parent]
+        elif name.endswith(".tar"):
+            cmd = ["tar", "-xf", str(target), "-C", parent]
+        else:
+            raise ApiError(400, "format arsip tidak didukung")
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        if result.returncode != 0:
+            raise ApiError(500, "ekstrak gagal: "
+                           + (result.stderr or result.stdout).strip()[:300])
+        self.send_json(200, {"path": parent})
+
+    def handle_move(self):
+        data = self.read_json()
+        src = jail(data.get("path", ""))
+        dest_dir = jail(data.get("dest", ""))
+        if not src.exists() or not dest_dir.is_dir():
+            raise ApiError(404, "sumber atau folder tujuan tidak ditemukan")
+        dest = dest_dir / src.name
+        shutil.move(str(src), str(dest))
+        self.send_json(200, {"path": str(dest)})
+
+    def handle_copy(self):
+        data = self.read_json()
+        src = jail(data.get("path", ""))
+        dest_dir = jail(data.get("dest", ""))
+        if not src.exists() or not dest_dir.is_dir():
+            raise ApiError(404, "sumber atau folder tujuan tidak ditemukan")
+        dest = dest_dir / src.name
+        if src.is_dir():
+            shutil.copytree(src, dest, symlinks=True)
+        else:
+            shutil.copy2(src, dest)
+        self.send_json(200, {"path": str(dest)})
 
     def handle_info(self, query):
         import grp
