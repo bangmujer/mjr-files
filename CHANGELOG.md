@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.3.1 — 2026-12-21
+
+- Diff sebelum simpan di editor: tombol Save menampilkan blok
+  perubahan merah/hijau dengan konteks, tiap blok bisa dicentang
+  untuk disimpan atau dibatalkan, ada Pilih semua/Batalkan semua.
+  Hanya blok tercentang yang ditulis ke server.
+
 ## v0.3.0 — 2026-12-21
 
 - Terminal memeriksa login dulu sebelum masuk: layar Memeriksa
