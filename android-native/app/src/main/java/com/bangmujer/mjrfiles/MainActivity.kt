@@ -49,7 +49,6 @@ data class BindmountTemplateStatus(
 
 object LocalTemplateStore {
     private const val PREFS_NAME = "mjr_safety_templates_v1"
-    private const val KEY_PATHS = "target_paths_json_like"
 
     fun dir(context: Context): File {
         val folder = File(context.filesDir, "safety_templates")
@@ -226,13 +225,19 @@ fun SafetyTemplatesSheet(
                                 onClick = {
                                     menuExpanded = false
                                     saveAllPaths()
+
+                                    val emptyPreset = SafetyBindmountPreset.entries.firstOrNull { preset ->
+                                        LocalTemplateStore.load(context, preset) != null &&
+                                            currentPath(preset).trim().isEmpty()
+                                    }
+                                    if (emptyPreset != null) {
+                                        error = "Path tujuan untuk ${emptyPreset.fileName} masih kosong."
+                                        return@DropdownMenuItem
+                                    }
+
                                     val payloads = SafetyBindmountPreset.entries.mapNotNull { preset ->
                                         val content = LocalTemplateStore.load(context, preset) ?: return@mapNotNull null
                                         val target = currentPath(preset).trim()
-                                        if (target.isEmpty()) {
-                                            error = "Path tujuan untuk ${preset.fileName} masih kosong."
-                                            return
-                                        }
                                         Triple(preset, target, content)
                                     }
                                     if (payloads.isEmpty()) {
