@@ -236,27 +236,7 @@ struct EditorView: View {
                 }
                 .padding(8)
             }
-            HStack(alignment: .top, spacing: 0) {
-                ScrollView {
-                    VStack(alignment: .trailing, spacing: 0) {
-                        ForEach(1...max(1, text.components(separatedBy: "\n").count),
-                                id: \.self) { line in
-                            Text("\(line)")
-                                .font(.system(size: fontSize, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                                .frame(height: fontSize * 1.35)
-                        }
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.top, 8)
-                }
-                .frame(width: 52)
-                .background(Color.secondary.opacity(0.08))
-                TextEditor(text: $text)
-                    .font(.system(size: fontSize, design: .monospaced))
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-            }
+            CodeEditorView(text: $text, fontSize: fontSize)
             symbolRow
             HStack {
                 Text("Ln \(lineCol.0), Col \(lineCol.1)")
@@ -281,6 +261,14 @@ struct EditorView: View {
                 Button(saving ? "Menyimpan…" : "Save") { showDiff = true }
                     .disabled(!dirty || saving)
                 Menu {
+                    Button("Pilih semua") {
+                        UIApplication.shared.sendAction(
+                            #selector(UIResponder.selectAll(_:)),
+                            to: nil, from: nil, for: nil)
+                    }
+                    Button("Salin semua") {
+                        UIPasteboard.general.string = text
+                    }
                     Button("Cari & ganti") { showFind.toggle() }
                     Toggle("Wrap baris", isOn: $wrap)
                     Button("Font +") { fontSize = min(22, fontSize + 1) }
@@ -996,6 +984,83 @@ struct SettingsView: View {
                 Text(title)
                 Text(subtitle).font(.caption).foregroundStyle(.secondary)
             }
+        }
+    }
+}
+
+
+struct CodeEditorView: UIViewRepresentable {
+    @Binding var text: String
+    let fontSize: CGFloat
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> UIView {
+        let container = UIView()
+        let gutter = UILabel()
+        gutter.numberOfLines = 0
+        gutter.textAlignment = .right
+        gutter.textColor = .secondaryLabel
+        gutter.backgroundColor = UIColor.secondarySystemBackground
+        gutter.font = .monospacedSystemFont(ofSize: fontSize, weight: .regular)
+        gutter.translatesAutoresizingMaskIntoConstraints = false
+        let editor = UITextView()
+        editor.delegate = context.coordinator
+        editor.font = .monospacedSystemFont(ofSize: fontSize, weight: .regular)
+        editor.autocorrectionType = .no
+        editor.autocapitalizationType = .none
+        editor.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(gutter)
+        container.addSubview(editor)
+        NSLayoutConstraint.activate([
+            gutter.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            gutter.topAnchor.constraint(equalTo: container.topAnchor),
+            gutter.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            gutter.widthAnchor.constraint(equalToConstant: 52),
+            editor.leadingAnchor.constraint(equalTo: gutter.trailingAnchor),
+            editor.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            editor.topAnchor.constraint(equalTo: container.topAnchor),
+            editor.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+        ])
+        context.coordinator.gutter = gutter
+        context.coordinator.editor = editor
+        editor.text = text
+        context.coordinator.refreshGutter()
+        return container
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        guard let editor = context.coordinator.editor else { return }
+        if editor.text != text { editor.text = text }
+        editor.font = .monospacedSystemFont(ofSize: fontSize, weight: .regular)
+        context.coordinator.gutter?.font =
+            .monospacedSystemFont(ofSize: fontSize, weight: .regular)
+        context.coordinator.refreshGutter()
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var parent: CodeEditorView
+        weak var gutter: UILabel?
+        weak var editor: UITextView?
+
+        init(_ parent: CodeEditorView) { self.parent = parent }
+
+        func textViewDidChange(_ textView: UITextView) {
+            parent.text = textView.text
+            refreshGutter()
+        }
+
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            refreshGutter()
+        }
+
+        func refreshGutter() {
+            guard let editor, let gutter else { return }
+            let lineHeight = editor.font?.lineHeight ?? 18
+            let first = max(1, Int(editor.contentOffset.y / lineHeight) + 1)
+            let visible = Int(editor.bounds.height / lineHeight) + 2
+            gutter.text = (first..<(first + visible))
+                .map(String.init).joined(separator: "\n")
         }
     }
 }
