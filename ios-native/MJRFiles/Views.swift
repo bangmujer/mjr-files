@@ -254,6 +254,25 @@ struct ProfileEditor: View {
 
 // MARK: - Safety Templates Sheet
 
+private enum BrowseTarget: Identifiable {
+    case preset(SafetyBindmountPreset)
+    case custom(String)
+
+    var id: String {
+        switch self {
+        case .preset(let p): return "preset:\(p.rawValue)"
+        case .custom(let id): return "custom:\(id)"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .preset(let p): return p.title
+        case .custom: return "File Bebas"
+        }
+    }
+}
+
 struct SafetyTemplatesSheet: View {
     let remote: Remote
     let onDone: (String) -> Void
@@ -261,40 +280,54 @@ struct SafetyTemplatesSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var items: [BindmountTemplateStatus] = []
     @State private var customPaths: [String: String] = [:]
+    @State private var customFiles: [CustomTemplateItem] = []
+    @State private var pathChecks: [String: SafetyPathCheckResult] = [:]
     @State private var localFlags: [String: Bool] = [:]
     @State private var remountAfterPush = true
     @State private var showImporter = false
+    @State private var showCustomImporter = false
     @State private var busy = false
     @State private var error: String?
+
+    @State private var browseTarget: BrowseTarget?
+    @State private var browsePath = "/"
+    @State private var browseEntries: [FileEntry] = []
+    @State private var browseLoading = false
+    @State private var browseError: String?
 
     var body: some View {
         NavigationStack {
             List {
                 if let error {
-                    Section {
-                        Text(error).foregroundStyle(.red).font(.footnote)
-                    }
+                    Section { Text(error).foregroundStyle(.red).font(.footnote) }
                 }
 
-                Section {
-                    Button {
-                        showImporter = true
-                    } label: {
-                        Label("Import Semua .md dari Files", systemImage: "square.and.arrow.down")
+                Section("Preset Safety Bindmount") {
+                    Button { showImporter = true } label: {
+                        Label("Import Preset .md dari Files", systemImage: "square.and.arrow.down")
                     }
-                    Button("Simpan Semua Path") {
+                    Button("Simpan Semua Path Preset") {
                         saveAllPaths()
-                        onDone("Semua path tujuan template disimpan.")
+                        onDone("Semua path preset disimpan.")
+                    }
+                    .disabled(busy)
+                    Button("Cek Semua Path Preset") {
+                        checkAllPaths { results in
+                            let bad = results.filter { $0.value.state != .ok }
+                            error = bad.isEmpty ? nil : "Ada path bermasalah: \(bad.keys.joined(separator: ", "))"
+                        }
                     }
                     .disabled(busy)
                     Toggle("Remount setelah push", isOn: $remountAfterPush)
                 } footer: {
-                    Text("Nama file: model_refusal_response.md, cyber_system.md, cyber_refute.md. Atur path semua preset lalu Push Cache & Apply All.")
+                    Text("Preset: model_refusal_response.md, cyber_system.md, cyber_refute.md. Untuk file apa saja, pakai bagian File Bebas di bawah.")
                 }
 
                 ForEach(SafetyBindmountPreset.allCases, id: \.rawValue) { preset in
                     let status = items.first(where: { $0.key == preset.rawValue })
                     let hasLocal = localFlags[preset.rawValue] ?? false
+                    let check = pathChecks[preset.rawValue]
+
                     Section(preset.title) {
                         HStack {
                             Text(status?.mounted == true ? "Mounted · active.json" : "Belum ter-mount")
@@ -311,15 +344,23 @@ struct SafetyTemplatesSheet: View {
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
 
+                        if let check, check.state != .unknown {
+                            Text(check.detail)
+                                .font(.caption)
+                                .foregroundStyle(check.state == .ok ? .green : .red)
+                        }
+
                         HStack {
-                            Button("Timpa") {
-                                pushPreset(preset, status: status)
-                            }
-                            .buttonStyle(.bordered)
-                            .disabled(busy || !hasLocal)
-
+                            Button("ls") { openBrowser(target: .preset(preset), startPath: currentPath(for: preset, fallback: status)) }
+                                .buttonStyle(.bordered)
+                                .disabled(busy)
+                            Button("Cek") { verifyPreset(preset, status: status) }
+                                .buttonStyle(.bordered)
+                                .disabled(busy)
+                            Button("Timpa") { pushPreset(preset, status: status) }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(busy || !hasLocal)
                             Spacer()
-
                             Button("Revert") {
                                 runAction("Revert \(preset.rawValue) selesai.") {
                                     _ = try await remote.revertBindmountTemplates(presets: [preset])
@@ -329,17 +370,63 @@ struct SafetyTemplatesSheet: View {
                         }
                     }
                 }
+
+                Section("File Bebas (Apa Saja)") {
+                    Button { showCustomImporter = true } label: {
+                        Label("Import File Apa Saja dari Files", systemImage: "doc.badge.plus")
+                    }
+                    if !customFiles.isEmpty {
+                        Button("Push Semua File Bebas") {
+                            pushAllCustomFiles()
+                        }
+                        .disabled(busy)
+                    }
+                }
+
+                ForEach(customFiles) { item in
+                    let checkKey = "custom:\(item.id)"
+                    let check = pathChecks[checkKey]
+                    Section(item.fileName) {
+                        TextField("Path tujuan di VM (bebas)", text: bindingCustomPath(for: item.id))
+                            .font(.caption.monospaced())
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+
+                        Toggle("Bind mount setelah timpa", isOn: bindingCustomRemount(for: item.id))
+                            .font(.caption)
+
+                        if let check, check.state != .unknown {
+                            Text(check.detail)
+                                .font(.caption)
+                                .foregroundStyle(check.state == .ok ? .green : .red)
+                        }
+
+                        HStack {
+                            Button("ls") { openBrowser(target: .custom(item.id), startPath: item.targetPath) }
+                                .buttonStyle(.bordered)
+                                .disabled(busy)
+                            Button("Cek") { verifyCustom(item) }
+                                .buttonStyle(.bordered)
+                                .disabled(busy)
+                            Button("Timpa") { pushCustom(item) }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(busy)
+                            Spacer()
+                            Button("Hapus", role: .destructive) {
+                                LocalTemplateStore.deleteCustomItem(item)
+                                customFiles = LocalTemplateStore.savedCustomItems()
+                            }
+                            .disabled(busy)
+                        }
+                    }
+                }
             }
             .navigationTitle("Safety Templates")
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Tutup") { dismiss() }
-                }
+                ToolbarItem(placement: .cancellationAction) { Button("Tutup") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Menu("Apply") {
-                        Button("Push Cache & Apply All") {
-                            pushAndApplyAll()
-                        }
+                        Button("Push Cache & Apply All") { pushAndApplyAll() }
                         Button("Apply All (Server)") {
                             runAction("Semua template safety di-apply & remount.") {
                                 _ = try await remote.applyBindmountTemplates(remount: true)
@@ -349,32 +436,89 @@ struct SafetyTemplatesSheet: View {
                     .disabled(busy)
                 }
             }
-            .fileImporter(
-                isPresented: $showImporter,
-                allowedContentTypes: [.item],
-                allowsMultipleSelection: true
-            ) { result in
+            .fileImporter(isPresented: $showImporter, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
                 if case .success(let urls) = result {
                     do {
                         let imported = try LocalTemplateStore.importFiles(urls)
                         refreshLocalState()
-                        error = nil
-                        if imported.isEmpty {
-                            error = "Tidak ada file dengan nama preset yang cocok."
-                        } else {
-                            onDone("Diimpor: \(imported.map(\.title).joined(separator: ", "))")
+                        error = imported.isEmpty ? "Tidak ada file dengan nama preset yang cocok." : nil
+                        if !imported.isEmpty { onDone("Diimpor: \(imported.map(\.title).joined(separator: ", "))") }
+                    } catch { self.error = error.localizedDescription }
+                }
+            }
+            .fileImporter(isPresented: $showCustomImporter, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+                if case .success(let urls) = result {
+                    do {
+                        let added = try LocalTemplateStore.importCustomFiles(urls)
+                        customFiles = LocalTemplateStore.savedCustomItems()
+                        error = added.isEmpty ? "Tidak ada file yang berhasil diimpor." : nil
+                        if !added.isEmpty { onDone("Diimpor \(added.count) file bebas.") }
+                    } catch { self.error = error.localizedDescription }
+                }
+            }
+            .sheet(item: $browseTarget) { target in
+                NavigationStack {
+                    List {
+                        Section("Direktori aktif") {
+                            Text(browsePath).font(.caption.monospaced())
+                            if browsePath != "/" {
+                                Button(".. (Naik)") { loadBrowser(parentDirPath(of: browsePath)) }
+                            }
+                            Button("Set ke Folder Ini (\(target.title))") {
+                                let name: String
+                                switch target {
+                                case .preset(let p): name = p.title
+                                case .custom(let id): name = customFiles.first(where: { $0.id == id })?.fileName ?? "file"
+                                }
+                                let joined = browsePath == "/" ? "/\(name)" : "\(browsePath)/\(name)"
+                                applyPickedPath(joined, to: target)
+                                browseTarget = nil
+                            }
                         }
-                    } catch {
-                        self.error = error.localizedDescription
+                        if let browseError {
+                            Section { Text(browseError).foregroundStyle(.red).font(.caption) }
+                        }
+                        Section("Isi direktori") {
+                            if browseLoading { ProgressView() }
+                            ForEach(browseEntries) { entry in
+                                Button {
+                                    if entry.isDir {
+                                        loadBrowser(entry.path)
+                                    } else {
+                                        applyPickedPath(entry.path, to: target)
+                                        browseTarget = nil
+                                    }
+                                } label: {
+                                    Label(entry.name, systemImage: entry.isDir ? "folder.fill" : "doc.text")
+                                        .font(.body.monospaced())
+                                }
+                            }
+                        }
                     }
+                    .navigationTitle("Pilih · \(target.title)")
                 }
             }
             .overlay {
-                if busy && items.isEmpty { ProgressView() }
+                if busy && items.isEmpty && customFiles.isEmpty { ProgressView() }
             }
             .task {
                 refreshLocalState()
                 await refreshRemote()
+            }
+        }
+    }
+
+    private func applyPickedPath(_ path: String, to target: BrowseTarget) {
+        switch target {
+        case .preset(let preset):
+            customPaths[preset.rawValue] = path
+            LocalTemplateStore.saveTargetPath(path, for: preset)
+            pathChecks[preset.rawValue] = SafetyPathCheckResult(state: .ok, detail: "Dipilih via ls")
+        case .custom(let id):
+            if let idx = customFiles.firstIndex(where: { $0.id == id }) {
+                customFiles[idx].targetPath = path
+                LocalTemplateStore.saveCustomItems(customFiles)
+                pathChecks["custom:\(id)"] = SafetyPathCheckResult(state: .ok, detail: "Dipilih via ls")
             }
         }
     }
@@ -388,25 +532,50 @@ struct SafetyTemplatesSheet: View {
     private func bindingPath(for preset: SafetyBindmountPreset, fallback: BindmountTemplateStatus?) -> Binding<String> {
         Binding(
             get: { currentPath(for: preset, fallback: fallback) },
-            set: { customPaths[preset.rawValue] = $0 }
+            set: {
+                customPaths[preset.rawValue] = $0
+                pathChecks.removeValue(forKey: preset.rawValue)
+            }
+        )
+    }
+
+    private func bindingCustomPath(for id: String) -> Binding<String> {
+        Binding(
+            get: { customFiles.first(where: { $0.id == id })?.targetPath ?? "" },
+            set: { newValue in
+                if let idx = customFiles.firstIndex(where: { $0.id == id }) {
+                    customFiles[idx].targetPath = newValue
+                    LocalTemplateStore.saveCustomItems(customFiles)
+                    pathChecks.removeValue(forKey: "custom:\(id)")
+                }
+            }
+        )
+    }
+
+    private func bindingCustomRemount(for id: String) -> Binding<Bool> {
+        Binding(
+            get: { customFiles.first(where: { $0.id == id })?.remountAfterPush ?? false },
+            set: { newValue in
+                if let idx = customFiles.firstIndex(where: { $0.id == id }) {
+                    customFiles[idx].remountAfterPush = newValue
+                    LocalTemplateStore.saveCustomItems(customFiles)
+                }
+            }
         )
     }
 
     private func saveAllPaths() {
         for preset in SafetyBindmountPreset.allCases {
             let status = items.first(where: { $0.key == preset.rawValue })
-            let target = currentPath(for: preset, fallback: status)
-            LocalTemplateStore.saveTargetPath(target, for: preset)
+            LocalTemplateStore.saveTargetPath(currentPath(for: preset, fallback: status), for: preset)
         }
+        LocalTemplateStore.saveCustomItems(customFiles)
     }
 
     private func refreshLocalState() {
         customPaths = LocalTemplateStore.savedTargetPaths()
-        var flags: [String: Bool] = [:]
-        for p in SafetyBindmountPreset.allCases {
-            flags[p.rawValue] = LocalTemplateStore.hasLocal(p)
-        }
-        localFlags = flags
+        customFiles = LocalTemplateStore.savedCustomItems()
+        localFlags = Dictionary(uniqueKeysWithValues: SafetyBindmountPreset.allCases.map { ($0.rawValue, LocalTemplateStore.hasLocal($0)) })
     }
 
     private func refreshRemote() async {
@@ -415,26 +584,152 @@ struct SafetyTemplatesSheet: View {
         do {
             items = try await remote.fetchBindmountTemplates()
             error = nil
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func checkPath(_ path: String) async -> SafetyPathCheckResult {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("/") else {
+            return SafetyPathCheckResult(state: .invalid, detail: "Path harus diawali '/'")
+        }
+        let parent = parentDirPath(of: trimmed)
+        let base = (trimmed as NSString).lastPathComponent
+        do {
+            let entries = try await remote.list(parent)
+            if let match = entries.first(where: { $0.name == base }) {
+                if match.isDir {
+                    return SafetyPathCheckResult(state: .invalid, detail: "Target adalah folder, bukan file")
+                }
+                return SafetyPathCheckResult(state: .ok, detail: "File ada di \(parent) (akan ditimpa)")
+            }
+            return SafetyPathCheckResult(state: .ok, detail: "Folder \(parent) valid (file baru)")
         } catch {
-            self.error = error.localizedDescription
+            return SafetyPathCheckResult(state: .missingParent, detail: "Folder \(parent) gagal diakses: \(error.localizedDescription)")
+        }
+    }
+
+    private func verifyPreset(_ preset: SafetyBindmountPreset, status: BindmountTemplateStatus?) {
+        let target = currentPath(for: preset, fallback: status)
+        busy = true
+        Task {
+            defer { busy = false }
+            pathChecks[preset.rawValue] = await checkPath(target)
+        }
+    }
+
+    private func verifyCustom(_ item: CustomTemplateItem) {
+        busy = true
+        Task {
+            defer { busy = false }
+            pathChecks["custom:\(item.id)"] = await checkPath(item.targetPath)
+        }
+    }
+
+    private func checkAllPaths(completion: @escaping ([String: SafetyPathCheckResult]) -> Void) {
+        busy = true
+        Task {
+            defer { busy = false }
+            var out: [String: SafetyPathCheckResult] = [:]
+            for preset in SafetyBindmountPreset.allCases {
+                let status = items.first(where: { $0.key == preset.rawValue })
+                out[preset.rawValue] = await checkPath(currentPath(for: preset, fallback: status))
+            }
+            pathChecks = out
+            completion(out)
+        }
+    }
+
+    private func openBrowser(target: BrowseTarget, startPath: String) {
+        let start = startPath.hasPrefix("/") ? parentDirPath(of: startPath) : "/"
+        browseTarget = target
+        loadBrowser(start)
+    }
+
+    private func loadBrowser(_ dirPath: String) {
+        browsePath = dirPath
+        browseError = nil
+        browseLoading = true
+        Task {
+            defer { browseLoading = false }
+            do {
+                let list = try await remote.list(dirPath)
+                browseEntries = list.sorted {
+                    if $0.isDir != $1.isDir { return $0.isDir && !$1.isDir }
+                    return $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+                }
+            } catch {
+                browseError = error.localizedDescription
+                browseEntries = []
+            }
         }
     }
 
     private func pushPreset(_ preset: SafetyBindmountPreset, status: BindmountTemplateStatus?) {
         let target = currentPath(for: preset, fallback: status).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !target.isEmpty else {
-            error = "Path tujuan untuk \(preset.title) masih kosong."
-            return
+        guard !target.isEmpty else { error = "Path tujuan untuk \(preset.title) masih kosong."; return }
+        guard let content = LocalTemplateStore.load(preset) else { error = "Cache lokal \(preset.title) belum ada."; return }
+        busy = true
+        Task {
+            let res = await checkPath(target)
+            pathChecks[preset.rawValue] = res
+            busy = false
+            guard res.state == .ok else {
+                error = "Path \(preset.title) belum valid: \(res.detail)"
+                return
+            }
+            LocalTemplateStore.saveTargetPath(target, for: preset)
+            runAction("Menimpa \(preset.title) ke \(target) selesai.") {
+                try await remote.writeText(target, content)
+                if remountAfterPush { _ = try await remote.applyBindmountTemplates(presets: [preset], remount: true) }
+            }
         }
-        guard let content = LocalTemplateStore.load(preset) else {
-            error = "Cache lokal \(preset.title) belum ada. Import dulu dari Files."
-            return
+    }
+
+    private func pushCustom(_ item: CustomTemplateItem) {
+        let target = item.targetPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty else { error = "Path tujuan untuk \(item.fileName) masih kosong."; return }
+        guard let data = LocalTemplateStore.loadCustomData(item) else { error = "Cache lokal \(item.fileName) hilang."; return }
+        busy = true
+        Task {
+            let res = await checkPath(target)
+            pathChecks["custom:\(item.id)"] = res
+            busy = false
+            guard res.state == .ok else {
+                error = "Path \(item.fileName) belum valid: \(res.detail)"
+                return
+            }
+            LocalTemplateStore.saveCustomItems(customFiles)
+            runAction("Menimpa \(item.fileName) ke \(target) selesai.") {
+                try await remote.upload(data, to: target)
+                if item.remountAfterPush { _ = try await remote.bindMount(target) }
+            }
         }
-        LocalTemplateStore.saveTargetPath(target, for: preset)
-        runAction("Menimpa \(preset.title) ke \(target) selesai.") {
-            try await remote.writeText(target, content)
-            if remountAfterPush {
-                _ = try await remote.applyBindmountTemplates(presets: [preset], remount: true)
+    }
+
+    private func pushAllCustomFiles() {
+        guard !customFiles.isEmpty else { error = "Belum ada file bebas yang diimpor."; return }
+        busy = true
+        Task {
+            var payloads: [(CustomTemplateItem, String, Data)] = []
+            var checks: [String: SafetyPathCheckResult] = [:]
+            for item in customFiles {
+                let target = item.targetPath.trimmingCharacters(in: .whitespacesAndNewlines)
+                let res = await checkPath(target)
+                checks["custom:\(item.id)"] = res
+                guard res.state == .ok, let data = LocalTemplateStore.loadCustomData(item) else { continue }
+                payloads.append((item, target, data))
+            }
+            pathChecks.merge(checks) { _, new in new }
+            busy = false
+            if payloads.count != customFiles.count {
+                error = "Ada file bebas dengan path belum valid. Cek hasil Cek / ls dulu."
+                return
+            }
+            runAction("Push \(payloads.count) file bebas selesai.") {
+                for (item, target, data) in payloads {
+                    try await remote.upload(data, to: target)
+                    if item.remountAfterPush { _ = try await remote.bindMount(target) }
+                }
             }
         }
     }
@@ -446,22 +741,19 @@ struct SafetyTemplatesSheet: View {
             guard let content = LocalTemplateStore.load(preset) else { continue }
             let status = items.first(where: { $0.key == preset.rawValue })
             let target = currentPath(for: preset, fallback: status).trimmingCharacters(in: .whitespacesAndNewlines)
-            if target.isEmpty {
-                error = "Path tujuan untuk \(preset.title) masih kosong."
-                return
-            }
+            if target.isEmpty { error = "Path tujuan untuk \(preset.title) masih kosong."; return }
             payloads.append((preset, target, content))
         }
-        guard !payloads.isEmpty else {
-            error = "Belum ada cache lokal yang diimpor."
-            return
-        }
-        runAction("Push \(payloads.count) template & apply selesai.") {
-            for (_, target, content) in payloads {
-                try await remote.writeText(target, content)
+        guard !payloads.isEmpty else { error = "Belum ada cache lokal yang diimpor."; return }
+        checkAllPaths { results in
+            let bad = payloads.filter { results[$0.0.key]?.state != .ok }
+            if !bad.isEmpty {
+                error = "Cek gagal untuk: \(bad.map(\.0.title).joined(separator: ", ")). Benarkan path atau pakai ls dulu."
+                return
             }
-            if remountAfterPush {
-                _ = try await remote.applyBindmountTemplates(presets: payloads.map(\.0), remount: true)
+            runAction("Push \(payloads.count) template & apply selesai.") {
+                for (_, target, content) in payloads { try await remote.writeText(target, content) }
+                if remountAfterPush { _ = try await remote.applyBindmountTemplates(presets: payloads.map(\.0), remount: true) }
             }
         }
     }
@@ -474,9 +766,7 @@ struct SafetyTemplatesSheet: View {
                 try await block()
                 await refreshRemote()
                 onDone(message)
-            } catch {
-                self.error = error.localizedDescription
-            }
+            } catch { self.error = error.localizedDescription }
         }
     }
 }
