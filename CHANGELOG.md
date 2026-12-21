@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.2.8 — 2026-12-21
+
+- Menu tekan lama folder/file bertambah: Salin Path, Get Info
+  (path, tipe, ukuran, permission, owner, waktu diubah, bisa
+  disalin), Permission untuk chmod mode oktal, dan Select untuk
+  memilih banyak item lalu Compress atau Hapus sekaligus.
+  Backend API dapat endpoint GET /api/info dan POST /api/chmod.
+
 ## v0.2.7 — 2026-12-21
 
 - Terminal didesain ulang: header status koneksi, tombol Salin
