@@ -74,6 +74,65 @@ struct BindmountTemplateStatus: Identifiable {
     let mounted: Bool
 }
 
+enum LocalTemplateStore {
+    static let allowedNames: [String: SafetyBindmountPreset] = [
+        "model_refusal_response.md": .modelRefusalResponse,
+        "cyber_system.md": .cyberSystem,
+        "cyber_refute.md": .cyberRefute,
+    ]
+
+    private static let pathPrefsKey = "safety_template_target_paths_v1"
+
+    static func dir() throws -> URL {
+        let base = try FileManager.default.url(
+            for: .applicationSupportDirectory, in: .userDomainMask,
+            appropriateFor: nil, create: true)
+        let folder = base.appendingPathComponent("SafetyTemplates", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
+    static func importFiles(_ urls: [URL]) throws -> [SafetyBindmountPreset] {
+        let destDir = try dir()
+        var imported: [SafetyBindmountPreset] = []
+        for url in urls {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            let name = url.lastPathComponent.lowercased()
+            guard let preset = allowedNames[name] else { continue }
+            let data = try Data(contentsOf: url)
+            try data.write(to: destDir.appendingPathComponent(name), options: .atomic)
+            imported.append(preset)
+        }
+        return imported
+    }
+
+    static func load(_ preset: SafetyBindmountPreset) -> String? {
+        guard let folder = try? dir() else { return nil }
+        let file = folder.appendingPathComponent(preset.title.lowercased())
+        return try? String(contentsOf: file, encoding: .utf8)
+    }
+
+    static func hasLocal(_ preset: SafetyBindmountPreset) -> Bool {
+        load(preset) != nil
+    }
+
+    static func savedTargetPaths() -> [String: String] {
+        UserDefaults.standard.dictionary(forKey: pathPrefsKey) as? [String: String] ?? [:]
+    }
+
+    static func saveTargetPath(_ path: String, for preset: SafetyBindmountPreset) {
+        var map = savedTargetPaths()
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            map.removeValue(forKey: preset.rawValue)
+        } else {
+            map[preset.rawValue] = trimmed
+        }
+        UserDefaults.standard.set(map, forKey: pathPrefsKey)
+    }
+}
+
 enum Keychain {
     static func write(_ key: String, _ data: Data) {
         let query: [String: Any] = [
