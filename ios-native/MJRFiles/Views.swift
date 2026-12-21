@@ -280,6 +280,8 @@ struct BrowserView: View {
     @State var chmodTarget: FileEntry?
     @State var chmodText = "755"
     @State var selecting = false
+    @State var bindMountTarget: FileEntry?
+    @State var bindMessage: String?
     @State var selected: Set<String> = []
 
     var remote: Remote { Remote(profile: profile) }
@@ -386,6 +388,22 @@ struct BrowserView: View {
             Button("Batal", role: .cancel) {}
         }
         .sheet(isPresented: $showLegend) { LegendView() }
+        .alert("Salin & Bind Mount", isPresented: Binding(
+            get: { bindMountTarget != nil },
+            set: { if !$0 { bindMountTarget = nil } })) {
+            Button("Batal", role: .cancel) { bindMountTarget = nil }
+            Button("Pasang") {
+                if let target = bindMountTarget { bindMount(target) }
+                bindMountTarget = nil
+            }
+        } message: {
+            Text("Folder \(bindMountTarget?.path ?? "") disalin ke workspace persisten lalu dipasang menimpa path aslinya, jadi bisa diedit lewat path asli. Sifatnya sementara, hilang saat VM ter-replace, salinan edit tetap ada di home. Lepas dengan menu Lepas Bind Mount. Folder konfigurasi internal dan binary runtime ditolak server.")
+        }
+        .alert("Bind Mount", isPresented: Binding(
+            get: { bindMessage != nil },
+            set: { if !$0 { bindMessage = nil } })) {
+            Button("OK") { bindMessage = nil }
+        } message: { Text(bindMessage ?? "") }
         .alert("Get Info", isPresented: Binding(
             get: { infoText != nil },
             set: { if !$0 { infoText = nil } })) {
@@ -506,6 +524,14 @@ struct BrowserView: View {
                 selecting = true
                 selected.insert(entry.path)
             } label: { Label("Select", systemImage: "checkmark.circle") }
+            if entry.isDir {
+                Button {
+                    bindMountTarget = entry
+                } label: { Label("Salin & Bind Mount", systemImage: "link.badge.plus") }
+                Button {
+                    unbind(entry)
+                } label: { Label("Lepas Bind Mount", systemImage: "link.badge.minus") }
+            }
             Button {
                 renameText = entry.name
                 renameTarget = entry
@@ -593,6 +619,29 @@ struct BrowserView: View {
                 }
             } catch { self.error = error.localizedDescription }
             searching = false
+        }
+    }
+
+    func bindMount(_ entry: FileEntry) {
+        busyMessage = "Menyalin & memasang bind mount…"
+        Task {
+            do {
+                bindMessage = try await remote.bindMount(entry.path)
+                load()
+            } catch { self.error = error.localizedDescription }
+            busyMessage = nil
+        }
+    }
+
+    func unbind(_ entry: FileEntry) {
+        busyMessage = "Melepas bind mount…"
+        Task {
+            do {
+                try await remote.unbind(entry.path)
+                bindMessage = "Bind mount \(entry.path) dilepas, kembali ke folder asli."
+                load()
+            } catch { self.error = error.localizedDescription }
+            busyMessage = nil
         }
     }
 

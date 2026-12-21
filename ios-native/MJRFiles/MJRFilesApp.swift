@@ -435,6 +435,31 @@ final class Remote {
         _ = try await run("chmod \(mode) \(shellQuote(path))")
     }
 
+    func bindMount(_ path: String) async throws -> String {
+        if profile.isApi {
+            let body = try JSONSerialization.data(withJSONObject: ["path": path])
+            let data = try await api("POST", "/api/bindmount", body: body)
+            let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+            return "Terpasang. Salinan persisten: \(json["copy"] as? String ?? "-")"
+        }
+        let copy = "$HOME/workspace/bindmount/"
+            + path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                .replacingOccurrences(of: "/", with: "_")
+        return try await run(
+            "mkdir -p \"$(dirname \(copy))\" && "
+            + "[ -d \(copy) ] || cp -a \(shellQuote(path)) \(copy); "
+            + "mount --bind \(copy) \(shellQuote(path)) && echo Terpasang: \(copy)")
+    }
+
+    func unbind(_ path: String) async throws {
+        if profile.isApi {
+            let body = try JSONSerialization.data(withJSONObject: ["path": path])
+            _ = try await api("POST", "/api/unbind", body: body)
+            return
+        }
+        _ = try await run("umount \(shellQuote(path))")
+    }
+
     func run(_ command: String) async throws -> String {
         // Bungkus supaya exit bukan nol tidak melempar error dan
         // menelan output: output asli + baris [exit N] selalu kembali.
