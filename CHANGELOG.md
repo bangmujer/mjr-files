@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.3.6 — 2026-12-22
+
+- Lepas Bind Mount idempotent: path yang sudah tidak ter-mount
+  dibersihkan catatannya dan dibalas sukses, bukan HTTP 500.
+- Audit aturan merah server: /opt/hatch-private dipastikan masuk
+  daftar tolak bind mount backend.
+
 ## v0.3.5 — 2026-12-21
 
 - Terminal interaktif penuh PTY: sesi shell persisten, cd bertahan,
