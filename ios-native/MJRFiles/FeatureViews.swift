@@ -480,14 +480,14 @@ struct TerminalView: View {
                 await MainActor.run { loginState = "ok" }
                 try await client.withPTY(
                     SSHChannelRequestEvent.PseudoTerminalRequest(
-                        wantReply: true, term: "xterm-256color",
+                        wantReply: true, term: "dumb",
                         terminalCharacterWidth: 100, terminalRowHeight: 32,
                         terminalPixelWidth: 0, terminalPixelHeight: 0,
                         terminalModes: .init([.ECHO: 1]))
                 ) { inbound, outbound in
                     await MainActor.run { ptyWriter = outbound }
                     var boot = ByteBufferAllocator().buffer(capacity: 32)
-                    boot.writeString("exec zsh -l\n")
+                    boot.writeString("export TERM=dumb; exec zsh -l\n")
                     try? await outbound.write(boot)
                     for try await chunk in inbound {
                         let buffer: ByteBuffer
@@ -495,8 +495,11 @@ struct TerminalView: View {
                         case .stdout(let b), .stderr(let b): buffer = b
                         }
                         let raw = String(buffer: buffer)
-                        let clean = raw.replacingOccurrences(
+                        var clean = raw.replacingOccurrences(
                             of: "\u{1B}(\\[[0-9;?]*[A-Za-z]|\\][^\\u{07}]*\\u{07}|[=>])",
+                            with: "", options: .regularExpression)
+                        clean = clean.replacingOccurrences(
+                            of: "\\[\\??[0-9;]*[A-Za-z]|\\][0-9;]*",
                             with: "", options: .regularExpression)
                         await MainActor.run { output += clean }
                     }
