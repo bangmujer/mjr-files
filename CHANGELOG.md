@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.2.9 — 2026-12-21
+
+- Akun bisa diganti namanya langsung: tekan lama akun di Hosts,
+  Terminal, Metrics, Container, atau daftar akun di Settings,
+  pilih Ganti Nama (mis. SFTP - Scout). Nama yang sama tampil di
+  semua tab. Android dapat tombol Ganti Nama di kartu Hosts.
+
 ## v0.2.8 — 2026-12-21
 
 - Menu tekan lama folder/file bertambah: Salin Path, Get Info
