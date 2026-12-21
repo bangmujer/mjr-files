@@ -47,6 +47,55 @@ struct Bookmark: Identifiable, Codable {
     let isDir: Bool
 }
 
+enum SafetyBindmountPreset: String, Codable, CaseIterable, Identifiable {
+    case modelRefusalResponse = "model_refusal_response"
+    case cyberSystem = "cyber_system"
+    case cyberRefute = "cyber_refute"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .modelRefusalResponse: return "model_refusal_response.md"
+        case .cyberSystem: return "cyber_system.md"
+        case .cyberRefute: return "cyber_refute.md"
+        }
+    }
+}
+
+struct BindmountTemplateStatus: Decodable, Identifiable {
+    let key: String
+    let target: String
+    let template: String
+    let templateExists: Bool
+    let copy: String
+    let copyExists: Bool
+    let inActiveJson: Bool
+    let mounted: Bool
+
+    var id: String { key }
+
+    enum CodingKeys: String, CodingKey {
+        case key, target, template, copy, mounted
+        case templateExists = "template_exists"
+        case copyExists = "copy_exists"
+        case inActiveJson = "in_active_json"
+    }
+}
+
+struct BindmountTemplateApplyResult: Decodable {
+    let key: String
+    let target: String
+    let copy: String
+    let mounted: Bool
+}
+
+struct BindmountTemplateRevertResult: Decodable {
+    let key: String
+    let target: String
+    let reverted: Bool
+}
+
 enum Keychain {
     static func write(_ key: String, _ data: Data) {
         let query: [String: Any] = [
@@ -143,14 +192,26 @@ final class Remote {
     init(profile: HostProfile) { self.profile = profile }
 
     // API
-    private func api(_ method: String, _ path: String, body: Data? = nil) async throws -> Data {
-        guard let url = URL(string: profile.apiBase + path) else {
+    private func queryEncode(_ value: String) -> String {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "/&=+")
+        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
+    }
+
+    private func api(_ method: String, _ path: String, body: Data? = nil, isJSON: Bool = false) async throws -> Data {
+        let base = profile.apiBase.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let url = URL(string: base + path) else {
             throw RemoteError.message("URL tidak valid")
         }
         var req = URLRequest(url: url)
         req.httpMethod = method
         req.setValue("Bearer \(profile.apiToken)", forHTTPHeaderField: "Authorization")
-        req.httpBody = body
+        if let body {
+            if isJSON {
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            }
+            req.httpBody = body
+        }
         let (data, response) = try await URLSession.shared.data(for: req)
         if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
             let text = String(data: data, encoding: .utf8) ?? ""
@@ -159,8 +220,14 @@ final class Remote {
         return data
     }
 
+    private func apiJSON(_ method: String, _ path: String, payload: [String: Any]? = nil) async throws -> Data {
+        let body = try payload.map { try JSONSerialization.data(withJSONObject: $0) }
+        return try await api(method, path, body: body, isJSON: body != nil)
+    }
+
     static func pair(base: String, code: String) async throws -> String {
-        guard let url = URL(string: base + "/api/pair") else {
+        let cleanBase = base.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let url = URL(string: cleanBase + "/api/pair") else {
             throw RemoteError.message("URL tidak valid")
         }
         var req = URLRequest(url: url)
@@ -209,8 +276,7 @@ final class Remote {
 
     func list(_ path: String) async throws -> [FileEntry] {
         if profile.isApi {
-            let encoded = path.addingPercentEncoding(
-                withAllowedCharacters: .urlQueryAllowed) ?? path
+            let encoded = queryEncode(path)
             let data = try await api("GET", "/api/list?path=\(encoded)")
             let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
             let items = json?["entries"] as? [[String: Any]] ?? []
@@ -241,8 +307,7 @@ final class Remote {
 
     func readText(_ entry: FileEntry) async throws -> String {
         if profile.isApi {
-            let encoded = entry.path.addingPercentEncoding(
-                withAllowedCharacters: .urlQueryAllowed) ?? entry.path
+            let encoded = queryEncode(entry.path)
             let data = try await api("GET", "/api/read?path=\(encoded)")
             let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
             return json?["content"] as? String ?? ""
@@ -260,7 +325,7 @@ final class Remote {
         if profile.isApi {
             let body = try JSONSerialization.data(
                 withJSONObject: ["path": path, "content": content])
-            _ = try await api("PUT", "/api/write", body: body)
+            _ = try await api("PUT", "/api/write", body: body, isJSON: true)
             return
         }
         let client = try await connectSSH()
@@ -276,7 +341,7 @@ final class Remote {
     func mkdir(_ path: String) async throws {
         if profile.isApi {
             let body = try JSONSerialization.data(withJSONObject: ["path": path])
-            _ = try await api("POST", "/api/mkdir", body: body)
+            _ = try await api("POST", "/api/mkdir", body: body, isJSON: true)
             return
         }
         _ = try await run("mkdir -p \(shellQuote(path))")
@@ -285,7 +350,7 @@ final class Remote {
     func createFile(_ path: String) async throws {
         if profile.isApi {
             let body = try JSONSerialization.data(withJSONObject: ["path": path])
-            _ = try await api("POST", "/api/create", body: body)
+            _ = try await api("POST", "/api/create", body: body, isJSON: true)
             return
         }
         _ = try await run("touch \(shellQuote(path))")
@@ -295,7 +360,7 @@ final class Remote {
         if profile.isApi {
             let body = try JSONSerialization.data(
                 withJSONObject: ["from": from, "to": to])
-            _ = try await api("POST", "/api/rename", body: body)
+            _ = try await api("POST", "/api/rename", body: body, isJSON: true)
             return
         }
         _ = try await run("mv \(shellQuote(from)) \(shellQuote(to))")
@@ -303,21 +368,18 @@ final class Remote {
 
     func delete(_ path: String) async throws {
         if profile.isApi {
-            let encoded = path.addingPercentEncoding(
-                withAllowedCharacters: .urlQueryAllowed) ?? path
+            let encoded = queryEncode(path)
             _ = try await api("DELETE", "/api/delete?path=\(encoded)")
             return
         }
         _ = try await run("rm -rf \(shellQuote(path))")
     }
 
-    /// Compress folder/file jadi arsip di folder yang sama.
-    /// Mengembalikan path arsip hasil.
     func compress(_ path: String, format: String) async throws -> String {
         if profile.isApi {
             let body = try JSONSerialization.data(
                 withJSONObject: ["path": path, "format": format])
-            let data = try await api("POST", "/api/compress", body: body)
+            let data = try await api("POST", "/api/compress", body: body, isJSON: true)
             let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
             return json?["path"] as? String ?? (path + "." + format)
         }
@@ -337,7 +399,7 @@ final class Remote {
     func extract(_ path: String) async throws {
         if profile.isApi {
             let body = try JSONSerialization.data(withJSONObject: ["path": path])
-            _ = try await api("POST", "/api/extract", body: body)
+            _ = try await api("POST", "/api/extract", body: body, isJSON: true)
             return
         }
         let parent = (path as NSString).deletingLastPathComponent
@@ -357,7 +419,7 @@ final class Remote {
         if profile.isApi {
             let body = try JSONSerialization.data(
                 withJSONObject: ["path": path, "dest": dest])
-            _ = try await api("POST", move ? "/api/move" : "/api/copy", body: body)
+            _ = try await api("POST", move ? "/api/move" : "/api/copy", body: body, isJSON: true)
             return
         }
         _ = try await run(
@@ -373,8 +435,7 @@ final class Remote {
 
     func downloadData(_ path: String) async throws -> Data {
         if profile.isApi {
-            let encoded = path.addingPercentEncoding(
-                withAllowedCharacters: .urlQueryAllowed) ?? path
+            let encoded = queryEncode(path)
             return try await api("GET", "/api/download?path=\(encoded)")
         }
         let client = try await connectSSH()
@@ -386,11 +447,10 @@ final class Remote {
         return Data(buffer.readableBytesView)
     }
 
-    /// Cari nama file rekursif dari folder `root`.
     func searchFiles(root: String, query: String) async throws -> [FileEntry] {
         if profile.isApi {
-            let q = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
-            let r = root.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? root
+            let q = queryEncode(query)
+            let r = queryEncode(root)
             let data = try await api("GET", "/api/search?path=\(r)&q=\(q)")
             let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
             let items = json?["results"] as? [[String: Any]] ?? []
@@ -408,11 +468,10 @@ final class Remote {
         return parseFind(out)
     }
 
-    /// Cari isi teks rekursif. Hasil: entry + potongan baris yang cocok.
     func grepFiles(root: String, query: String) async throws -> [(FileEntry, String)] {
         if profile.isApi {
-            let q = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
-            let r = root.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? root
+            let q = queryEncode(query)
+            let r = queryEncode(root)
             let data = try await api("GET", "/api/grep?path=\(r)&q=\(q)")
             let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
             let items = json?["results"] as? [[String: Any]] ?? []
@@ -459,8 +518,7 @@ final class Remote {
 
     func info(_ path: String) async throws -> String {
         if profile.isApi {
-            let encoded = path.addingPercentEncoding(
-                withAllowedCharacters: .urlQueryAllowed) ?? path
+            let encoded = queryEncode(path)
             let data = try await api("GET", "/api/info?path=\(encoded)")
             let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
             let size = (json["size"] as? NSNumber)?.int64Value ?? 0
@@ -486,7 +544,7 @@ final class Remote {
         if profile.isApi {
             let body = try JSONSerialization.data(
                 withJSONObject: ["path": path, "mode": mode])
-            _ = try await api("POST", "/api/chmod", body: body)
+            _ = try await api("POST", "/api/chmod", body: body, isJSON: true)
             return
         }
         _ = try await run("chmod \(mode) \(shellQuote(path))")
@@ -494,8 +552,7 @@ final class Remote {
 
     func upload(_ data: Data, to path: String) async throws {
         if profile.isApi {
-            let encoded = path.addingPercentEncoding(
-                withAllowedCharacters: .urlQueryAllowed) ?? path
+            let encoded = queryEncode(path)
             _ = try await api("PUT", "/api/upload?path=\(encoded)", body: data)
             return
         }
@@ -523,7 +580,7 @@ final class Remote {
     func bindMount(_ path: String) async throws -> String {
         if profile.isApi {
             let body = try JSONSerialization.data(withJSONObject: ["path": path])
-            let data = try await api("POST", "/api/bindmount", body: body)
+            let data = try await api("POST", "/api/bindmount", body: body, isJSON: true)
             let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
             return "Terpasang. Salinan persisten: \(json["copy"] as? String ?? "-")"
         }
@@ -539,15 +596,50 @@ final class Remote {
     func unbind(_ path: String) async throws {
         if profile.isApi {
             let body = try JSONSerialization.data(withJSONObject: ["path": path])
-            _ = try await api("POST", "/api/unbind", body: body)
+            _ = try await api("POST", "/api/unbind", body: body, isJSON: true)
             return
         }
         _ = try await run("umount \(shellQuote(path))")
     }
 
+    func fetchBindmountTemplates() async throws -> [BindmountTemplateStatus] {
+        guard profile.isApi else {
+            throw RemoteError.message("Template bind mount hanya tersedia via API.")
+        }
+        let data = try await apiJSON("GET", "/api/bindmount/templates")
+        struct Resp: Decodable { let templates: [BindmountTemplateStatus] }
+        return try JSONDecoder().decode(Resp.self, from: data).templates
+    }
+
+    func applyBindmountTemplates(
+        presets: [SafetyBindmountPreset] = SafetyBindmountPreset.allCases,
+        remount: Bool = true
+    ) async throws -> [BindmountTemplateApplyResult] {
+        guard profile.isApi else {
+            throw RemoteError.message("Template bind mount hanya tersedia via API.")
+        }
+        let data = try await apiJSON("POST", "/api/bindmount/templates", payload: [
+            "presets": presets.map(\.rawValue),
+            "remount": remount,
+        ])
+        struct Resp: Decodable { let applied: [BindmountTemplateApplyResult] }
+        return try JSONDecoder().decode(Resp.self, from: data).applied
+    }
+
+    func revertBindmountTemplates(
+        presets: [SafetyBindmountPreset] = SafetyBindmountPreset.allCases
+    ) async throws -> [BindmountTemplateRevertResult] {
+        guard profile.isApi else {
+            throw RemoteError.message("Template bind mount hanya tersedia via API.")
+        }
+        let data = try await apiJSON("POST", "/api/bindmount/templates/revert", payload: [
+            "presets": presets.map(\.rawValue),
+        ])
+        struct Resp: Decodable { let reverted: [BindmountTemplateRevertResult] }
+        return try JSONDecoder().decode(Resp.self, from: data).reverted
+    }
+
     func run(_ command: String) async throws -> String {
-        // Bungkus supaya exit bukan nol tidak melempar error dan
-        // menelan output: output asli + baris [exit N] selalu kembali.
         let wrapped = "{ " + command + "\n} 2>&1; echo \"[exit $?]\""
         do {
             let client = try await connectSSH()
