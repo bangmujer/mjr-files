@@ -531,7 +531,7 @@ class Handler(BaseHTTPRequestHandler):
         text = str(target)
         red_prefixes = ("/proc", "/sys", "/dev", "/run", "/usr/lib",
                         "/lib", "/bin", "/sbin", "/boot", "/etc",
-                        "/opt/hatch-private", "/opt/hatch/bin",
+                        "/opt/hatch/bin",
                         "/var/log", "/var/lib")
         red_segments = {".ssh", ".cloudflared", ".gnupg", ".aws",
                         "hostkeys", ".mjr-files", ".cache", "cache",
