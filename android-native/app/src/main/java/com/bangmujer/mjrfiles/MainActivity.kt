@@ -1111,7 +1111,31 @@ fun Terminal(profile: HostProfile, back: () -> Unit) {
     var output by remember { mutableStateOf("Terminal ${profile.name}\n") }
     var command by remember { mutableStateOf("") }
     var running by remember { mutableStateOf(false) }
+    var loginState by remember { mutableStateOf("checking") }
+    var loginError by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
+    fun checkLogin() {
+        loginState = "checking"
+        loginError = ""
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    Remote(profile).run("echo MJR-LOGIN-OK; id -un; hostname")
+                }
+                if (result.contains("MJR-LOGIN-OK")) {
+                    output = result + "\n"
+                    loginState = "ok"
+                } else {
+                    loginError = "Server menjawab tapi login tidak terkonfirmasi.\n" + result
+                    loginState = "failed"
+                }
+            } catch (e: Exception) {
+                loginError = e.message ?: "Login gagal"
+                loginState = "failed"
+            }
+        }
+    }
+    LaunchedEffect(profile) { checkLogin() }
     fun run(cmd: String) {
         if (cmd.trim() == "clear") { output = ""; return }
         if (cmd.isBlank()) return
@@ -1139,6 +1163,37 @@ fun Terminal(profile: HostProfile, back: () -> Unit) {
                 }
             })
     }) { padding ->
+        if (loginState == "checking") {
+            Column(Modifier.padding(padding).fillMaxSize().padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center) {
+                CircularProgressIndicator()
+                Spacer(Modifier.height(14.dp))
+                Text("Memeriksa login…", style = MaterialTheme.typography.titleMedium)
+                Text(profile.detail, fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.bodySmall)
+                Text("Menghubungi server dan memeriksa auth public key/password.",
+                    style = MaterialTheme.typography.bodySmall)
+            }
+            return@Scaffold
+        }
+        if (loginState == "failed") {
+            Column(Modifier.padding(padding).fillMaxSize().padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center) {
+                Text("Login gagal", style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.error)
+                Text(profile.detail, fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.bodySmall)
+                SelectionContainer {
+                    Text(loginError, fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                Spacer(Modifier.height(14.dp))
+                Button(onClick = { checkLogin() }) { Text("Coba lagi") }
+            }
+            return@Scaffold
+        }
         Column(Modifier.padding(padding)) {
             Box(Modifier.weight(1f).fillMaxWidth().background(Color.Black)
                 .padding(12.dp)) {
