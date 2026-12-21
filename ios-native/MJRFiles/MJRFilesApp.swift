@@ -48,7 +48,7 @@ struct Bookmark: Identifiable, Codable {
 }
 
 @MainActor
-enum Keychain {
+nonisolated enum Keychain {
     static func write(_ key: String, _ data: Data) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -470,7 +470,7 @@ final class Remote {
             _ = try await api("PUT", "/api/upload?path=\(encoded)", body: data)
             return
         }
-        let client = try await ssh()
+        let client = try await connectSSH()
         let sftp = try await client.openSFTP()
         let file = try await sftp.openFile(
             filePath: path, flags: [.write, .create, .truncate])
