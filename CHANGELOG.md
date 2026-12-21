@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.3.7 — 2026-12-22
+
+- Tekan lama file: Download File ke HP dan Kirim ke akun lain
+  (pilih akun tujuan + folder, mis. VPS /root) di iOS.
+
 ## v0.3.6 — 2026-12-22
 
 - Lepas Bind Mount idempotent: path yang sudah tidak ter-mount
