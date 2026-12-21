@@ -48,8 +48,8 @@ struct Bookmark: Identifiable, Codable {
 }
 
 @MainActor
-nonisolated enum Keychain {
-    static func write(_ key: String, _ data: Data) {
+enum Keychain {
+    nonisolated static func write(_ key: String, _ data: Data) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrAccount as String: key]
@@ -61,7 +61,7 @@ nonisolated enum Keychain {
         SecItemAdd(add as CFDictionary, nil)
     }
 
-    static func read(_ key: String) -> Data? {
+    nonisolated static func read(_ key: String) -> Data? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrAccount as String: key,
