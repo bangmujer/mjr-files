@@ -529,9 +529,16 @@ class Handler(BaseHTTPRequestHandler):
     def _bind_allowed(self, target):
         import os
         text = str(target)
-        denied = ("/opt/hatch-private", "/opt/hatch/bin")
-        if any(text == d or text.startswith(d + "/") for d in denied):
-            raise ApiError(403, "folder ini tidak boleh di-bind mount")
+        red_prefixes = ("/proc", "/sys", "/dev", "/run", "/usr/lib",
+                        "/lib", "/bin", "/sbin", "/boot", "/etc",
+                        "/opt/hatch-private", "/opt/hatch/bin",
+                        "/var/log", "/var/lib")
+        red_segments = {".ssh", ".cloudflared", ".gnupg", ".aws",
+                        "hostkeys", ".mjr-files", ".cache", "cache",
+                        "logs", "log", "sessions"}
+        if any(text == d or text.startswith(d + "/") for d in red_prefixes) \
+                or red_segments.intersection(target.parts):
+            raise ApiError(403, "ikon merah: folder ini tidak boleh di-bind mount")
         if not target.is_dir():
             raise ApiError(400, "hanya folder yang bisa di-bind mount")
         return text
