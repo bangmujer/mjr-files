@@ -53,6 +53,7 @@ enum SafetyBindmountPreset: String, CaseIterable, Identifiable {
     case cyberRefute = "cyber_refute"
 
     var id: String { rawValue }
+    var key: String { rawValue }
     var title: String {
         switch self {
         case .modelRefusalResponse: return "model_refusal_response.md"
@@ -678,10 +679,12 @@ final class Remote {
         }
         let client = try await connectSSH()
         let sftp = try await client.openSFTP()
-        let file = try await sftp.openFile(
-            filePath: path, flags: [.write, .create, .truncate])
-        try await file.write(ByteBuffer(bytes: [UInt8](data)))
-        try await file.close()
+        try await sftp.withFile(
+            filePath: path, flags: [.write, .create, .truncate]
+        ) { file in
+            try await file.write(ByteBuffer(bytes: [UInt8](data)))
+        }
+        try? await sftp.close()
     }
 
     func bindMounts() async throws -> [String] {
@@ -710,7 +713,7 @@ final class Remote {
         return try await run(
             "mkdir -p \"$(dirname \(shellQuote(copy)))\" && "
             + "[ -e \(shellQuote(copy)) ] || cp -a \(shellQuote(path)) \(shellQuote(copy)); "
-            + "mount --bind \(shellQuote(copy)) \(shellQuote(path)) && echo Terpasang: \(shellQuote(copy))")
+            + "mount --bind \(shellQuote(copy)) \(shellQuote(path)) && echo Terpasang: \(copy)")
     }
 
     func unbind(_ path: String) async throws {
