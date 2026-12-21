@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import UIKit
 
 struct RootView: View {
@@ -282,6 +283,13 @@ struct BrowserView: View {
     @State var selecting = false
     @State var bindMountTarget: FileEntry?
     @State var bindMessage: String?
+    @State var showImporter = false
+    @State var bindPaths: Set<String> = []
+    @State var showBindList = false
+    @State var diffEntry: FileEntry?
+    @State var diffPath = ""
+    @State var diffText: String?
+    @State var previewEntry: FileEntry?
     @State var selected: Set<String> = []
 
     var remote: Remote { Remote(profile: profile) }
@@ -373,6 +381,10 @@ struct BrowserView: View {
                             name: (path as NSString).lastPathComponent,
                             path: path, isDir: true, size: 0))
                     }
+                    Button("Upload dari HP") { showImporter = true }
+                    Button("Bind mount aktif (\(bindPaths.count))") {
+                        showBindList = true
+                    }
                     Button("Muat ulang") { load() }
                 } label: { Image(systemName: "ellipsis.circle") }
             }
@@ -394,6 +406,57 @@ struct BrowserView: View {
             Button("Batal", role: .cancel) {}
         }
         .sheet(isPresented: $showLegend) { LegendView() }
+        .fileImporter(isPresented: $showImporter,
+                      allowedContentTypes: [.item]) { result in
+            if case .success(let url) = result {
+                upload(url)
+            }
+        }
+        .sheet(isPresented: $showBindList) {
+            NavigationStack {
+                List {
+                    if bindPaths.isEmpty {
+                        Text("Tidak ada bind mount aktif.")
+                    }
+                    ForEach(Array(bindPaths).sorted(), id: \.self) { item in
+                        HStack {
+                            Image(systemName: "link")
+                            Text(item).font(.caption.monospaced())
+                            Spacer()
+                            Button("Lepas") {
+                                unbind(FileEntry(name: item, path: item,
+                                                 isDir: true, size: 0))
+                                showBindList = false
+                            }
+                        }
+                    }
+                }
+                .navigationTitle("Bind mount aktif")
+            }
+        }
+        .sheet(item: $previewEntry) { entry in
+            PreviewView(profile: profile, entry: entry)
+        }
+        .alert("Diff dengan file lain", isPresented: Binding(
+            get: { diffEntry != nil },
+            set: { if !$0 { diffEntry = nil } })) {
+            TextField("Path file pembanding", text: $diffPath)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+            Button("Batal", role: .cancel) { diffEntry = nil }
+            Button("Bandingkan") {
+                if let entry = diffEntry { runDiff(entry, other: diffPath) }
+                diffEntry = nil
+            }
+        } message: {
+            Text("File ini: \(diffEntry?.path ?? "")")
+        }
+        .alert("Hasil diff", isPresented: Binding(
+            get: { diffText != nil },
+            set: { if !$0 { diffText = nil } })) {
+            Button("Salin") { UIPasteboard.general.string = diffText }
+            Button("Tutup", role: .cancel) { diffText = nil }
+        } message: { Text(diffText ?? "") }
     }
 
     var withBindInfoAlerts: some View {
@@ -546,6 +609,15 @@ struct BrowserView: View {
                     unbind(entry)
                 } label: { Label("Lepas Bind Mount", systemImage: "link.badge.minus") }
             }
+            if !entry.isDir {
+                Button {
+                    previewEntry = entry
+                } label: { Label("Preview", systemImage: "eye") }
+                Button {
+                    diffPath = ""
+                    diffEntry = entry
+                } label: { Label("Diff dengan file lain", systemImage: "arrow.left.arrow.right") }
+            }
             Button {
                 renameText = entry.name
                 renameTarget = entry
@@ -581,11 +653,52 @@ struct BrowserView: View {
         }
     }
 
+    func upload(_ url: URL) {
+        busyMessage = "Mengunggah \(url.lastPathComponent)…"
+        Task {
+            do {
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                let data = try Data(contentsOf: url)
+                let target = path.hasSuffix("/")
+                    ? path + url.lastPathComponent
+                    : path + "/" + url.lastPathComponent
+                try await remote.upload(data, to: target)
+                load()
+            } catch { self.error = error.localizedDescription }
+            busyMessage = nil
+        }
+    }
+
+    func runDiff(_ entry: FileEntry, other: String) {
+        busyMessage = "Membandingkan…"
+        Task {
+            do {
+                let a = try await remote.readText(entry)
+                let b = try await remote.readText(FileEntry(
+                    name: (other as NSString).lastPathComponent,
+                    path: other, isDir: false, size: 0))
+                let hunks = DiffEngine.hunks(old: a, new: b)
+                if hunks.isEmpty {
+                    diffText = "Tidak ada perbedaan."
+                } else {
+                    diffText = hunks.map { hunk in
+                        (hunk.oldLines.map { "- " + $0 }
+                         + hunk.newLines.map { "+ " + $0 })
+                            .joined(separator: "\n")
+                    }.joined(separator: "\n---\n")
+                }
+            } catch { self.error = error.localizedDescription }
+            busyMessage = nil
+        }
+    }
+
     func load() {
         loading = true
         Task {
             do {
                 entries = try await remote.list(path)
+                bindPaths = Set((try? await remote.bindMounts()) ?? [])
                 error = nil
             } catch {
                 self.error = error.localizedDescription
@@ -842,4 +955,48 @@ struct ShareSheet: UIViewControllerRepresentable {
         UIActivityViewController(activityItems: [url], applicationActivities: nil)
     }
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
+
+struct PreviewView: View {
+    let profile: HostProfile
+    let entry: FileEntry
+    @State var image: UIImage?
+    @State var pdfURL: URL?
+    @State var error: String?
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let image {
+                    ScrollView([.horizontal, .vertical]) {
+                        Image(uiImage: image).resizable().scaledToFit()
+                    }
+                } else if let pdfURL {
+                    ShareLink(item: pdfURL) {
+                        Label("Buka / bagikan PDF", systemImage: "doc.richtext")
+                    }
+                } else if let error {
+                    Text(error).foregroundStyle(.red).padding()
+                } else {
+                    ProgressView("Memuat preview…")
+                }
+            }
+            .navigationTitle(entry.name)
+            .task {
+                do {
+                    let data = try await Remote(profile: profile)
+                        .downloadData(entry.path)
+                    if let loaded = UIImage(data: data) {
+                        image = loaded
+                    } else {
+                        let url = FileManager.default.temporaryDirectory
+                            .appendingPathComponent(entry.name)
+                        try data.write(to: url)
+                        pdfURL = url
+                    }
+                } catch { self.error = error.localizedDescription }
+            }
+        }
+    }
 }

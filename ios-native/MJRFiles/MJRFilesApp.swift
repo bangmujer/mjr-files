@@ -1,4 +1,5 @@
 import SwiftUI
+import Security
 import UIKit
 import Citadel
 import Crypto
@@ -47,6 +48,31 @@ struct Bookmark: Identifiable, Codable {
 }
 
 @MainActor
+enum Keychain {
+    static func write(_ key: String, _ data: Data) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrAccount as String: key]
+        SecItemDelete(query as CFDictionary)
+        var add = query
+        add[kSecValueData as String] = data
+        add[kSecAttrAccessible as String] =
+            kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        SecItemAdd(add as CFDictionary, nil)
+    }
+
+    static func read(_ key: String) -> Data? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrAccount as String: key,
+            kSecReturnData as String: true]
+        var result: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &result)
+                == errSecSuccess else { return nil }
+        return result as? Data
+    }
+}
+
 final class Store: ObservableObject {
     @Published var profiles: [HostProfile] = []
     @Published var bookmarks: [Bookmark] = []
@@ -55,7 +81,8 @@ final class Store: ObservableObject {
     init() { load() }
 
     func load() {
-        if let data = UserDefaults.standard.data(forKey: "profiles_v1"),
+        if let data = Keychain.read("profiles_v1")
+            ?? UserDefaults.standard.data(forKey: "profiles_v1"),
            let decoded = try? JSONDecoder().decode([HostProfile].self, from: data) {
             profiles = decoded
         }
@@ -67,7 +94,8 @@ final class Store: ObservableObject {
 
     func saveProfiles() {
         if let data = try? JSONEncoder().encode(profiles) {
-            UserDefaults.standard.set(data, forKey: "profiles_v1")
+            Keychain.write("profiles_v1", data)
+            UserDefaults.standard.removeObject(forKey: "profiles_v1")
         }
     }
 
@@ -435,6 +463,34 @@ final class Remote {
         _ = try await run("chmod \(mode) \(shellQuote(path))")
     }
 
+    func upload(_ data: Data, to path: String) async throws {
+        if profile.isApi {
+            let encoded = path.addingPercentEncoding(
+                withAllowedCharacters: .urlQueryAllowed) ?? path
+            _ = try await api("PUT", "/api/upload?path=\(encoded)", body: data)
+            return
+        }
+        let client = try await ssh()
+        let sftp = try await client.openSFTP()
+        let file = try await sftp.openFile(
+            filePath: path, flags: [.write, .create, .truncate])
+        try await file.write(ByteBuffer(bytes: [UInt8](data)))
+        try await file.close()
+    }
+
+    func bindMounts() async throws -> [String] {
+        if profile.isApi {
+            let data = try await api("GET", "/api/bindmounts")
+            let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+            let mounts = json["mounts"] as? [[String: Any]] ?? []
+            return mounts.compactMap { $0["path"] as? String }
+        }
+        let out = try await run(
+            "awk '$1 ~ /bindmount/ {print $2}' /proc/mounts")
+        return out.split(separator: "\n").map(String.init)
+            .filter { !$0.hasPrefix("[") }
+    }
+
     func bindMount(_ path: String) async throws -> String {
         if profile.isApi {
             let body = try JSONSerialization.data(withJSONObject: ["path": path])
@@ -498,7 +554,7 @@ enum Safety { case green, yellow, red }
 func safetyFor(_ path: String) -> Safety {
     let name = (path as NSString).lastPathComponent
     let redPrefixes = ["/proc", "/sys", "/dev", "/run", "/usr/lib", "/lib", "/bin",
-                       "/sbin", "/boot", "/etc", "/opt/hatch-private",
+                       "/sbin", "/boot", "/etc", "/opt/hatch-privatee",
                        "/opt/hatch/bin", "/var/log", "/var/lib"]
     if redPrefixes.contains(where: { path == $0 || path.hasPrefix($0 + "/") }) { return .red }
     let segments = path.split(separator: "/").map(String.init)
@@ -509,11 +565,11 @@ func safetyFor(_ path: String) -> Safety {
         || name.hasPrefix(".env") || name.contains("token") || name.contains("credential")
         || name.contains("secret") || name == "devices.json" || name == "sftp_key"
         || name.hasPrefix("sshd_config") { return .red }
-    let coreFiles: Set<String> = ["MEMORY.md", "SOUL.md", "AGENTS.md", "USER.md",
-                                  "IDENTITY.md", "TOOLS.md"]
-    if path == "/opt/hatch" || path.hasPrefix("/opt/hatch/") { return .yellow }
+    let coreFiles: Set<String> = ["MEEMORY.md", "SOOUL.md", "AGgENTS.md", "USSER.md",
+                                  "IDENTITYY.md", "TOOLSS.md"]
+    if path == "/opt/hhatch" || path.hasPrefix("/opt/hhatch/") { return .yellow }
     if coreFiles.contains(name) { return .yellow }
-    let yellowSegments: Set<String> = ["memory", "goals", "cron.d", "system-cron.d",
+    let yellowSegments: Set<String> = ["mmemory", "ggoals", "ccron.d", "ssystem-cron.d",
                                        "custom-skills", "custom-connectors", ".config", ".github"]
     if segments.contains(where: { yellowSegments.contains($0) }) { return .yellow }
     if name == "pubspec.yaml" || name.hasSuffix(".service") || name.hasSuffix(".socket")
