@@ -292,6 +292,9 @@ struct BrowserView: View {
     @State var previewEntry: FileEntry?
     @State var sendEntry: FileEntry?
     @State var sendPath = "/root"
+    @State var moveEntry: FileEntry?
+    @State var moveDest = "/root"
+    @State var moveIsMove = true
     @State var selected: Set<String> = []
 
     var remote: Remote { Remote(profile: profile) }
@@ -473,6 +476,21 @@ struct BrowserView: View {
                 .navigationTitle("Kirim \(entry.name)")
             }
         }
+        .alert(moveIsMove ? "Pindah ke folder" : "Salin ke folder",
+               isPresented: Binding(
+                get: { moveEntry != nil },
+                set: { if !$0 { moveEntry = nil } })) {
+            TextField("Folder tujuan", text: $moveDest)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+            Button("Batal", role: .cancel) { moveEntry = nil }
+            Button(moveIsMove ? "Pindah" : "Salin") {
+                if let entry = moveEntry {
+                    moveCopy(entry, dest: moveDest, move: moveIsMove)
+                }
+                moveEntry = nil
+            }
+        } message: { Text(moveEntry?.path ?? "") }
         .alert("Hasil diff", isPresented: Binding(
             get: { diffText != nil },
             set: { if !$0 { diffText = nil } })) {
@@ -632,6 +650,24 @@ struct BrowserView: View {
                 } label: { Label("Lepas Bind Mount", systemImage: "link.badge.minus") }
             }
             if !entry.isDir {
+                if entry.name.lowercased().hasSuffix(".zip")
+                    || entry.name.lowercased().hasSuffix(".tar.gz")
+                    || entry.name.lowercased().hasSuffix(".tgz")
+                    || entry.name.lowercased().hasSuffix(".tar") {
+                    Button {
+                        extract(entry)
+                    } label: { Label("Ekstrak di sini", systemImage: "archivebox") }
+                }
+                Button {
+                    moveDest = path
+                    moveIsMove = true
+                    moveEntry = entry
+                } label: { Label("Pindah ke folder…", systemImage: "folder.badge.plus") }
+                Button {
+                    moveDest = path
+                    moveIsMove = false
+                    moveEntry = entry
+                } label: { Label("Salin ke folder…", systemImage: "doc.on.doc") }
                 Button {
                     downloadFile(entry)
                 } label: { Label("Download File", systemImage: "arrow.down.circle") }
@@ -889,6 +925,26 @@ struct BrowserView: View {
     }
 
     /// Compress folder jadi zip lalu buka share sheet buat simpan ke Files.
+    func extract(_ entry: FileEntry) {
+        busyMessage = "Mengekstrak \(entry.name)…"
+        Task {
+            do { try await remote.extract(entry.path); load() }
+            catch { self.error = error.localizedDescription }
+            busyMessage = nil
+        }
+    }
+
+    func moveCopy(_ entry: FileEntry, dest: String, move: Bool) {
+        busyMessage = move ? "Memindahkan…" : "Menyalin…"
+        Task {
+            do {
+                try await remote.moveCopy(entry.path, to: dest, move: move)
+                load()
+            } catch { self.error = error.localizedDescription }
+            busyMessage = nil
+        }
+    }
+
     func downloadFile(_ entry: FileEntry) {
         busyMessage = "Mengunduh \(entry.name)…"
         Task {

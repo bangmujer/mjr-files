@@ -368,13 +368,49 @@ struct TerminalListView: View {
                 } else {
                     List(store.profiles.filter { !$0.isApi }) { profile in
                         NavigationLink {
-                            TerminalView(profile: profile)
+                            TerminalSessionsView(profile: profile)
                         } label: { ProfileRow(profile: profile) }
                         .renameAccount(profile)
                     }
                 }
             }
             .navigationTitle("Terminal")
+        }
+    }
+}
+
+struct TerminalSessionsView: View {
+    let profile: HostProfile
+    @State var sessions = [1]
+    @State var active = 1
+    @State var nextId = 2
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                ForEach(sessions, id: \.self) { id in
+                    Button("Sesi \(id)") { active = id }
+                        .font(.caption.bold())
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(active == id
+                            ? Color.accentColor.opacity(0.2)
+                            : Color.secondary.opacity(0.12), in: Capsule())
+                }
+                Button {
+                    sessions.append(nextId)
+                    active = nextId
+                    nextId += 1
+                } label: { Image(systemName: "plus.circle.fill") }
+                Spacer()
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            ForEach(sessions, id: \.self) { id in
+                if id == active {
+                    TerminalView(profile: profile)
+                }
+            }
         }
     }
 }
@@ -1047,7 +1083,34 @@ struct CodeEditorView: UIViewRepresentable {
 
         func textViewDidChange(_ textView: UITextView) {
             parent.text = textView.text
+            highlight(textView)
             refreshGutter()
+        }
+
+        func highlight(_ textView: UITextView) {
+            guard textView.text.count < 200_000 else { return }
+            let selected = textView.selectedRange
+            let attributed = NSMutableAttributedString(
+                string: textView.text,
+                attributes: [.font: textView.font as Any,
+                             .foregroundColor: UIColor.label])
+            let patterns: [(String, UIColor)] = [
+                ("\\b(func|class|struct|enum|import|return|if|else|for|while|def|function|const|let|var|public|private|static|async|await|try|catch|throw|throws|guard|switch|case|break|continue|in|of|new|self|nil|true|false|None|True|False)\\b", .systemPurple),
+                ("\"[^\"\\n]*\"|'[^'\\n]*'", .systemOrange),
+                ("//[^\\n]*|#[^\\n]*", .systemGreen),
+                ("\\b[0-9]+(\\.[0-9]+)?\\b", .systemBlue)
+            ]
+            for (pattern, color) in patterns {
+                guard let regex = try? NSRegularExpression(pattern: pattern)
+                else { continue }
+                let range = NSRange(location: 0, length: attributed.length)
+                for match in regex.matches(in: textView.text, range: range) {
+                    attributed.addAttribute(
+                        .foregroundColor, value: color, range: match.range)
+                }
+            }
+            textView.attributedText = attributed
+            textView.selectedRange = selected
         }
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
