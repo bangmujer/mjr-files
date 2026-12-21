@@ -531,7 +531,7 @@ class Handler(BaseHTTPRequestHandler):
         text = str(target)
         red_prefixes = ("/proc", "/sys", "/dev", "/run", "/usr/lib",
                         "/lib", "/bin", "/sbin", "/boot", "/etc",
-                        "/opt/hatch/bin",
+                        "/opt/hatch-private", "/opt/hatch/bin",
                         "/var/log", "/var/lib")
         red_segments = {".ssh", ".cloudflared", ".gnupg", ".aws",
                         "hostkeys", ".mjr-files", ".cache", "cache",
@@ -589,10 +589,20 @@ class Handler(BaseHTTPRequestHandler):
         data = self.read_json()
         target = jail(data.get("path", ""))
         text = self._bind_allowed(target)
-        result = subprocess.run(["umount", text],
-                                capture_output=True, text=True)
-        if result.returncode != 0:
-            raise ApiError(500, "umount gagal: " + (result.stderr or result.stdout).strip())
+        mounted = False
+        try:
+            for line in Path("/proc/mounts").read_text().splitlines():
+                parts = line.split()
+                if len(parts) >= 2 and parts[1] == text:
+                    mounted = True
+        except OSError:
+            pass
+        if mounted:
+            result = subprocess.run(["umount", text],
+                                    capture_output=True, text=True)
+            if result.returncode != 0:
+                raise ApiError(500, "umount gagal: "
+                               + (result.stderr or result.stdout).strip())
         self._record_bind(text, "", False)
         self.send_json(200, {"path": text})
 
