@@ -539,8 +539,8 @@ class Handler(BaseHTTPRequestHandler):
         if any(text == d or text.startswith(d + "/") for d in red_prefixes) \
                 or red_segments.intersection(target.parts):
             raise ApiError(403, "ikon merah: folder ini tidak boleh di-bind mount")
-        if not target.is_dir():
-            raise ApiError(400, "hanya folder yang bisa di-bind mount")
+        if not target.exists():
+            raise ApiError(404, "target bind mount tidak ditemukan")
         return text
 
     def handle_bindmount(self):
@@ -555,7 +555,10 @@ class Handler(BaseHTTPRequestHandler):
         copy_dir = home / "workspace" / "bindmount" / text.strip("/").replace("/", "_")
         if not copy_dir.exists():
             copy_dir.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(target, copy_dir, symlinks=True)
+            if target.is_dir():
+                shutil.copytree(target, copy_dir, symlinks=True)
+            else:
+                shutil.copy2(target, copy_dir)
         result = subprocess.run(
             ["mount", "--bind", str(copy_dir), text],
             capture_output=True, text=True)
