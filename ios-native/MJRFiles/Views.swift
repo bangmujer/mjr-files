@@ -260,6 +260,10 @@ struct SafetyTemplatesSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var items: [BindmountTemplateStatus] = []
+    @State private var customPaths: [String: String] = [:]
+    @State private var localFlags: [String: Bool] = [:]
+    @State private var remountAfterPush = true
+    @State private var showImporter = false
     @State private var busy = false
     @State private var error: String?
 
@@ -267,20 +271,57 @@ struct SafetyTemplatesSheet: View {
         NavigationStack {
             List {
                 if let error {
-                    Text(error).foregroundStyle(.red).font(.footnote)
+                    Section {
+                        Text(error).foregroundStyle(.red).font(.footnote)
+                    }
                 }
-                ForEach(items) { item in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.key).font(.headline)
-                            Text(item.mounted ? "Mounted · active.json" : "Belum ter-mount")
+
+                Section {
+                    Button {
+                        showImporter = true
+                    } label: {
+                        Label("Import Semua .md dari Files", systemImage: "square.and.arrow.down")
+                    }
+                    Button("Simpan Semua Path") {
+                        saveAllPaths()
+                        onDone("Semua path tujuan template disimpan.")
+                    }
+                    .disabled(busy)
+                    Toggle("Remount setelah push", isOn: $remountAfterPush)
+                } footer: {
+                    Text("Nama file: model_refusal_response.md, cyber_system.md, cyber_refute.md. Atur path semua preset lalu Push Cache & Apply All.")
+                }
+
+                ForEach(SafetyBindmountPreset.allCases, id: \.rawValue) { preset in
+                    let status = items.first(where: { $0.key == preset.rawValue })
+                    let hasLocal = localFlags[preset.rawValue] ?? false
+                    Section(preset.title) {
+                        HStack {
+                            Text(status?.mounted == true ? "Mounted · active.json" : "Belum ter-mount")
                                 .font(.caption)
-                                .foregroundStyle(item.mounted ? .green : .secondary)
+                                .foregroundStyle(status?.mounted == true ? .green : .secondary)
+                            Spacer()
+                            Text(hasLocal ? "Cache lokal: Ada" : "Cache lokal: Kosong")
+                                .font(.caption)
+                                .foregroundStyle(hasLocal ? .blue : .secondary)
                         }
-                        Spacer()
-                        if let preset = SafetyBindmountPreset(rawValue: item.key) {
+
+                        TextField("Path tujuan di VM", text: bindingPath(for: preset, fallback: status))
+                            .font(.caption.monospaced())
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+
+                        HStack {
+                            Button("Timpa") {
+                                pushPreset(preset, status: status)
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(busy || !hasLocal)
+
+                            Spacer()
+
                             Button("Revert") {
-                                runAction("Revert \(item.key) selesai.") {
+                                runAction("Revert \(preset.rawValue) selesai.") {
                                     _ = try await remote.revertBindmountTemplates(presets: [preset])
                                 }
                             }
@@ -295,22 +336,80 @@ struct SafetyTemplatesSheet: View {
                     Button("Tutup") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Apply All") {
-                        runAction("Semua template safety di-apply & remount.") {
-                            _ = try await remote.applyBindmountTemplates(remount: true)
+                    Menu("Apply") {
+                        Button("Push Cache & Apply All") {
+                            pushAndApplyAll()
+                        }
+                        Button("Apply All (Server)") {
+                            runAction("Semua template safety di-apply & remount.") {
+                                _ = try await remote.applyBindmountTemplates(remount: true)
+                            }
                         }
                     }
                     .disabled(busy)
                 }
             }
+            .fileImporter(
+                isPresented: $showImporter,
+                allowedContentTypes: [.item],
+                allowsMultipleSelection: true
+            ) { result in
+                if case .success(let urls) = result {
+                    do {
+                        let imported = try LocalTemplateStore.importFiles(urls)
+                        refreshLocalState()
+                        error = nil
+                        if imported.isEmpty {
+                            error = "Tidak ada file dengan nama preset yang cocok."
+                        } else {
+                            onDone("Diimpor: \(imported.map(\.title).joined(separator: ", "))")
+                        }
+                    } catch {
+                        self.error = error.localizedDescription
+                    }
+                }
+            }
             .overlay {
                 if busy && items.isEmpty { ProgressView() }
             }
-            .task { await refresh() }
+            .task {
+                refreshLocalState()
+                await refreshRemote()
+            }
         }
     }
 
-    private func refresh() async {
+    private func currentPath(for preset: SafetyBindmountPreset, fallback: BindmountTemplateStatus?) -> String {
+        if let saved = customPaths[preset.rawValue], !saved.isEmpty { return saved }
+        if let copy = fallback?.copy, !copy.isEmpty { return copy }
+        return fallback?.target ?? ""
+    }
+
+    private func bindingPath(for preset: SafetyBindmountPreset, fallback: BindmountTemplateStatus?) -> Binding<String> {
+        Binding(
+            get: { currentPath(for: preset, fallback: fallback) },
+            set: { customPaths[preset.rawValue] = $0 }
+        )
+    }
+
+    private func saveAllPaths() {
+        for preset in SafetyBindmountPreset.allCases {
+            let status = items.first(where: { $0.key == preset.rawValue })
+            let target = currentPath(for: preset, fallback: status)
+            LocalTemplateStore.saveTargetPath(target, for: preset)
+        }
+    }
+
+    private func refreshLocalState() {
+        customPaths = LocalTemplateStore.savedTargetPaths()
+        var flags: [String: Bool] = [:]
+        for p in SafetyBindmountPreset.allCases {
+            flags[p.rawValue] = LocalTemplateStore.hasLocal(p)
+        }
+        localFlags = flags
+    }
+
+    private func refreshRemote() async {
         busy = true
         defer { busy = false }
         do {
@@ -321,13 +420,59 @@ struct SafetyTemplatesSheet: View {
         }
     }
 
+    private func pushPreset(_ preset: SafetyBindmountPreset, status: BindmountTemplateStatus?) {
+        let target = currentPath(for: preset, fallback: status).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty else {
+            error = "Path tujuan untuk \(preset.title) masih kosong."
+            return
+        }
+        guard let content = LocalTemplateStore.load(preset) else {
+            error = "Cache lokal \(preset.title) belum ada. Import dulu dari Files."
+            return
+        }
+        LocalTemplateStore.saveTargetPath(target, for: preset)
+        runAction("Menimpa \(preset.title) ke \(target) selesai.") {
+            try await remote.writeText(target, content)
+            if remountAfterPush {
+                _ = try await remote.applyBindmountTemplates(presets: [preset], remount: true)
+            }
+        }
+    }
+
+    private func pushAndApplyAll() {
+        saveAllPaths()
+        var payloads: [(SafetyBindmountPreset, String, String)] = []
+        for preset in SafetyBindmountPreset.allCases {
+            guard let content = LocalTemplateStore.load(preset) else { continue }
+            let status = items.first(where: { $0.key == preset.rawValue })
+            let target = currentPath(for: preset, fallback: status).trimmingCharacters(in: .whitespacesAndNewlines)
+            if target.isEmpty {
+                error = "Path tujuan untuk \(preset.title) masih kosong."
+                return
+            }
+            payloads.append((preset, target, content))
+        }
+        guard !payloads.isEmpty else {
+            error = "Belum ada cache lokal yang diimpor."
+            return
+        }
+        runAction("Push \(payloads.count) template & apply selesai.") {
+            for (_, target, content) in payloads {
+                try await remote.writeText(target, content)
+            }
+            if remountAfterPush {
+                _ = try await remote.applyBindmountTemplates(presets: payloads.map(\.0), remount: true)
+            }
+        }
+    }
+
     private func runAction(_ message: String, _ block: @escaping () async throws -> Void) {
         busy = true
         Task {
             defer { busy = false }
             do {
                 try await block()
-                await refresh()
+                await refreshRemote()
                 onDone(message)
             } catch {
                 self.error = error.localizedDescription
