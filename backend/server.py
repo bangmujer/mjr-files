@@ -276,6 +276,8 @@ class Handler(BaseHTTPRequestHandler):
                 ("POST", "/api/create"): self.handle_create,
                 ("POST", "/api/rename"): self.handle_rename,
                 ("POST", "/api/compress"): self.handle_compress,
+                ("GET", "/api/info"): lambda: self.handle_info(query),
+                ("POST", "/api/chmod"): self.handle_chmod,
                 ("DELETE", "/api/delete"): lambda: self.handle_delete(query),
                 ("POST", "/api/terminal/ticket"):
                     self.handle_terminal_ticket,
@@ -484,6 +486,42 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     zf.write(target, target.name)
         self.send_json(200, {"path": rel_of(dest), "size": dest.stat().st_size})
+
+    def handle_info(self, query):
+        import grp
+        import pwd
+        import stat as statmod
+
+        target = jail(unquote(query.get("path", "")))
+        if not target.exists():
+            raise ApiError(404, "tidak ditemukan")
+        st = target.stat()
+        try:
+            owner = pwd.getpwuid(st.st_uid).pw_name
+        except KeyError:
+            owner = str(st.st_uid)
+        try:
+            group = grp.getgrgid(st.st_gid).gr_name
+        except KeyError:
+            group = str(st.st_gid)
+        self.send_json(200, {
+            "path": rel_of(target), "name": target.name,
+            "is_dir": target.is_dir(), "size": st.st_size,
+            "mode": oct(statmod.S_IMODE(st.st_mode))[2:].zfill(3),
+            "mode_text": statmod.filemode(st.st_mode),
+            "owner": owner, "group": group,
+            "modified": int(st.st_mtime)})
+
+    def handle_chmod(self):
+        data = self.read_json()
+        target = jail(data.get("path", ""))
+        mode = str(data.get("mode", "")).strip()
+        if not target.exists():
+            raise ApiError(404, "tidak ditemukan")
+        if len(mode) != 3 or any(c not in "01234567" for c in mode):
+            raise ApiError(400, "mode harus 3 digit oktal, mis. 755")
+        target.chmod(int(mode, 8))
+        self.send_json(200, {"path": rel_of(target), "mode": mode})
 
     def handle_delete(self, query):
         target = jail(unquote(query.get("path", "")))
