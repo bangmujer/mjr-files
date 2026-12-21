@@ -382,7 +382,7 @@ class Remote(val profile: HostProfile) {
 fun safetyColor(path: String): Color {
     val name = path.substringAfterLast('/')
     val red = listOf("/proc", "/sys", "/dev", "/run", "/usr/lib", "/lib", "/bin",
-        "/sbin", "/boot", "/etc", "/opt/hatch", "/var/log", "/var/lib")
+        "/sbin", "/boot", "/etc", "/opt/hatch-private", "/opt/hatch/bin", "/var/log", "/var/lib")
     if (red.any { path == it || path.startsWith("$it/") }) return Color(0xFFD64545)
     val segments = path.split('/')
     if (segments.any { it in setOf(".ssh", ".cloudflared", ".gnupg", ".aws", "hostkeys",
@@ -392,6 +392,8 @@ fun safetyColor(path: String): Color {
         name.startsWith(".env") || "token" in name || "credential" in name ||
         "secret" in name || name == "devices.json" || name == "sftp_key" ||
         name.startsWith("sshd_config")) return Color(0xFFD64545)
+    if (path == "/opt/hatch" || path.startsWith("/opt/hatch/"))
+        return Color(0xFFE0A800)
     if (name in setOf("MEMORY.md", "SOUL.md", "AGENTS.md", "USER.md", "IDENTITY.md",
             "TOOLS.md", "pubspec.yaml", "restore-vm-ssh.sh") ||
         segments.any { it in setOf("memory", "goals", "cron.d", ".config", ".github") } ||
@@ -929,7 +931,7 @@ fun Browser(store: Store, profile: HostProfile, path: String,
                         selected = selected + entry.path
                         menuEntry = null
                     }) { Text("Select") }
-                    if (entry.isDir) {
+                    if (entry.isDir && safetyColor(entry.path) != Color(0xFFD64545)) {
                         TextButton(onClick = {
                             bindEntry = entry
                             menuEntry = null
