@@ -6,7 +6,7 @@
   Mount menyalin folder ke workspace persisten lalu memasangnya
   menimpa path asli supaya bisa diedit; Lepas Bind Mount melepasnya
   kembali ke asli. Sifatnya sementara, hilang saat VM ter-replace.
-  Folder konfigurasi internal dan binary runtime ditolak. Backend
+  Aturan ikon: yang merah tidak bisa di-bind, kuning dan hijau bisa. Folder teks /opt/hatch jadi kuning, hatch-private dan bin tetap merah. Backend
   API dapat endpoint bindmount/unbind/bindmounts.
 
 ## v0.3.1 — 2026-12-21
