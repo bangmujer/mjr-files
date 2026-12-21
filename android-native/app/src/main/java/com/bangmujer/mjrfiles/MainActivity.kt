@@ -231,6 +231,28 @@ class Remote(val profile: HostProfile) {
         run("chmod $mode ${quote(path)}")
     }
 
+    fun bindMount(path: String): String {
+        if (profile.isApi) {
+            val json = JSONObject(api("POST", "/api/bindmount",
+                JSONObject().put("path", path).toString()))
+            return "Terpasang. Salinan persisten: ${json.optString("copy")}"
+        }
+        val copy = "\$HOME/workspace/bindmount/" +
+            path.trim('/').replace('/', '_')
+        return run("mkdir -p \"\$(dirname $copy)\" && " +
+            "[ -d $copy ] || cp -a ${quote(path)} $copy; " +
+            "mount --bind $copy ${quote(path)} && echo Terpasang: $copy")
+    }
+
+    fun unbind(path: String) {
+        if (profile.isApi) {
+            api("POST", "/api/unbind",
+                JSONObject().put("path", path).toString())
+            return
+        }
+        run("umount ${quote(path)}")
+    }
+
     fun rename(from: String, to: String) {
         if (profile.isApi) {
             api("POST", "/api/rename",
@@ -651,6 +673,8 @@ fun Browser(store: Store, profile: HostProfile, path: String,
     var chmodEntry by remember { mutableStateOf<Entry?>(null) }
     var chmodText by remember { mutableStateOf("755") }
     var selecting by remember { mutableStateOf(false) }
+    var bindEntry by remember { mutableStateOf<Entry?>(null) }
+    var bindMessage by remember { mutableStateOf<String?>(null) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
     var busy by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -905,6 +929,26 @@ fun Browser(store: Store, profile: HostProfile, path: String,
                         selected = selected + entry.path
                         menuEntry = null
                     }) { Text("Select") }
+                    if (entry.isDir) {
+                        TextButton(onClick = {
+                            bindEntry = entry
+                            menuEntry = null
+                        }) { Text("Salin & Bind Mount") }
+                        TextButton(onClick = {
+                            menuEntry = null
+                            busy = "Melepas bind mount…"
+                            scope.launch {
+                                try {
+                                    withContext(Dispatchers.IO) {
+                                        Remote(profile).unbind(entry.path)
+                                    }
+                                    bindMessage = "Bind mount ${entry.path} dilepas."
+                                    load()
+                                } catch (e: Exception) { error = e.message }
+                                busy = null
+                            }
+                        }) { Text("Lepas Bind Mount") }
+                    }
                     TextButton(onClick = {
                         renameText = entry.name
                         renameEntry = entry
@@ -918,6 +962,41 @@ fun Browser(store: Store, profile: HostProfile, path: String,
             confirmButton = {},
             dismissButton = {
                 TextButton(onClick = { menuEntry = null }) { Text("Batal") }
+            })
+    }
+    bindEntry?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { bindEntry = null },
+            title = { Text("Salin & Bind Mount") },
+            text = {
+                Text("Folder ${entry.path} disalin ke workspace persisten lalu dipasang menimpa path aslinya, jadi bisa diedit lewat path asli. Sifatnya sementara, hilang saat VM ter-replace, salinan edit tetap ada di home. Lepas dengan menu Lepas Bind Mount. Folder konfigurasi internal dan binary runtime ditolak server.")
+            },
+            confirmButton = {
+                Button(onClick = {
+                    bindEntry = null
+                    busy = "Menyalin & memasang bind mount…"
+                    scope.launch {
+                        try {
+                            bindMessage = withContext(Dispatchers.IO) {
+                                Remote(profile).bindMount(entry.path)
+                            }
+                            load()
+                        } catch (e: Exception) { error = e.message }
+                        busy = null
+                    }
+                }) { Text("Pasang") }
+            },
+            dismissButton = {
+                TextButton(onClick = { bindEntry = null }) { Text("Batal") }
+            })
+    }
+    bindMessage?.let { text ->
+        AlertDialog(
+            onDismissRequest = { bindMessage = null },
+            title = { Text("Bind Mount") },
+            text = { Text(text) },
+            confirmButton = {
+                Button(onClick = { bindMessage = null }) { Text("OK") }
             })
     }
     infoText?.let { text ->
