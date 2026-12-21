@@ -82,7 +82,20 @@ data class HostProfile(
 data class Entry(val name: String, val path: String, val isDir: Boolean, val size: Long)
 
 class Store(context: Context) {
-    private val prefs = context.getSharedPreferences("mjr", Context.MODE_PRIVATE)
+    private val prefs = try {
+        androidx.security.crypto.EncryptedSharedPreferences.create(
+            context, "mjr-secure",
+            androidx.security.crypto.MasterKey.Builder(context)
+                .setKeyScheme(
+                    androidx.security.crypto.MasterKey.KeyScheme.AES256_GCM)
+                .build(),
+            androidx.security.crypto.EncryptedSharedPreferences
+                .PrefKeyEncryptionScheme.AES256_SIV,
+            androidx.security.crypto.EncryptedSharedPreferences
+                .PrefValueEncryptionScheme.AES256_GCM)
+    } catch (e: Exception) {
+        context.getSharedPreferences("mjr", Context.MODE_PRIVATE)
+    }
     var profiles by mutableStateOf(loadProfiles())
     var theme by mutableStateOf(prefs.getString("theme", "system") ?: "system")
 
@@ -229,6 +242,37 @@ class Remote(val profile: HostProfile) {
             return
         }
         run("chmod $mode ${quote(path)}")
+    }
+
+    fun upload(data: ByteArray, path: String) {
+        if (profile.isApi) {
+            val encoded = URLEncoder.encode(path, "UTF-8")
+            val conn = URL("${profile.apiBase}/api/upload?path=$encoded")
+                .openConnection() as HttpURLConnection
+            conn.requestMethod = "PUT"
+            conn.doOutput = true
+            conn.setRequestProperty("Authorization", "Bearer ${profile.apiToken}")
+            conn.outputStream.write(data)
+            if (conn.responseCode >= 400)
+                throw Exception("Upload gagal HTTP ${conn.responseCode}")
+            return
+        }
+        val channel = connect().openChannel("sftp") as ChannelSftp
+        channel.connect()
+        channel.put(data.inputStream(), path)
+        channel.disconnect()
+    }
+
+    fun bindMounts(): List<String> {
+        if (profile.isApi) {
+            val json = JSONObject(api("GET", "/api/bindmounts"))
+            val arr = json.optJSONArray("mounts") ?: return emptyList()
+            return (0 until arr.length()).map {
+                arr.getJSONObject(it).optString("path")
+            }
+        }
+        return run("awk '\$1 ~ /bindmount/ {print \$2}' /proc/mounts")
+            .lines().filter { it.isNotBlank() && !it.startsWith("[") }
     }
 
     fun bindMount(path: String): String {
@@ -689,7 +733,39 @@ fun Browser(store: Store, profile: HostProfile, path: String,
             } catch (e: Exception) { error = e.message }
         }
     }
-    LaunchedEffect(path) { load() }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var bindPaths by remember { mutableStateOf<List<String>>(emptyList()) }
+    var showBindList by remember { mutableStateOf(false) }
+    val uploadLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            busy = "Mengunggah…"
+            scope.launch {
+                try {
+                    val name = uri.lastPathSegment?.substringAfterLast('/')
+                        ?: "upload.bin"
+                    val data = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)
+                            ?.readBytes() ?: ByteArray(0)
+                    }
+                    val target = if (path.endsWith("/")) path + name
+                        else "$path/$name"
+                    withContext(Dispatchers.IO) {
+                        Remote(profile).upload(data, target)
+                    }
+                    load()
+                } catch (e: Exception) { error = e.message }
+                busy = null
+            }
+        }
+    }
+    LaunchedEffect(path) {
+        load()
+        bindPaths = withContext(Dispatchers.IO) {
+            runCatching { Remote(profile).bindMounts() }.getOrDefault(emptyList())
+        }
+    }
 
     Scaffold(topBar = {
         TopAppBar(
@@ -713,6 +789,12 @@ fun Browser(store: Store, profile: HostProfile, path: String,
                 }
                 IconButton(onClick = { creating = "file" }) {
                     Icon(Icons.Default.NoteAdd, "File baru")
+                }
+                IconButton(onClick = { uploadLauncher.launch("*/*") }) {
+                    Icon(Icons.Default.Upload, "Upload dari HP")
+                }
+                IconButton(onClick = { showBindList = true }) {
+                    Icon(Icons.Default.Link, "Bind mount aktif")
                 }
             })
     }) { padding ->
@@ -964,6 +1046,40 @@ fun Browser(store: Store, profile: HostProfile, path: String,
             confirmButton = {},
             dismissButton = {
                 TextButton(onClick = { menuEntry = null }) { Text("Batal") }
+            })
+    }
+    if (showBindList) {
+        AlertDialog(
+            onDismissRequest = { showBindList = false },
+            title = { Text("Bind mount aktif (${bindPaths.size})") },
+            text = {
+                Column {
+                    if (bindPaths.isEmpty()) Text("Tidak ada bind mount aktif.")
+                    bindPaths.forEach { item ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(item, Modifier.weight(1f),
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = {
+                                showBindList = false
+                                busy = "Melepas bind mount…"
+                                scope.launch {
+                                    try {
+                                        withContext(Dispatchers.IO) {
+                                            Remote(profile).unbind(item)
+                                        }
+                                        bindPaths = bindPaths - item
+                                        load()
+                                    } catch (e: Exception) { error = e.message }
+                                    busy = null
+                                }
+                            }) { Text("Lepas") }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { showBindList = false }) { Text("Tutup") }
             })
     }
     bindEntry?.let { entry ->
