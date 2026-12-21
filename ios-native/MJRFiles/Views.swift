@@ -524,7 +524,7 @@ struct BrowserView: View {
                 selecting = true
                 selected.insert(entry.path)
             } label: { Label("Select", systemImage: "checkmark.circle") }
-            if entry.isDir && safetyFor(entry.path) != .red {
+            if safetyFor(entry.path) != .red {
                 Button {
                     bindMountTarget = entry
                 } label: { Label("Salin & Bind Mount", systemImage: "link.badge.plus") }

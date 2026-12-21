@@ -447,7 +447,7 @@ final class Remote {
                 .replacingOccurrences(of: "/", with: "_")
         return try await run(
             "mkdir -p \"$(dirname \(copy))\" && "
-            + "[ -d \(copy) ] || cp -a \(shellQuote(path)) \(copy); "
+            + "[ -e \(copy) ] || cp -a \(shellQuote(path)) \(copy); "
             + "mount --bind \(copy) \(shellQuote(path)) && echo Terpasang: \(copy)")
     }
 
