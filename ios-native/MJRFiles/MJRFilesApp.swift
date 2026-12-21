@@ -498,7 +498,8 @@ enum Safety { case green, yellow, red }
 func safetyFor(_ path: String) -> Safety {
     let name = (path as NSString).lastPathComponent
     let redPrefixes = ["/proc", "/sys", "/dev", "/run", "/usr/lib", "/lib", "/bin",
-                       "/sbin", "/boot", "/etc", "/opt/hatch", "/var/log", "/var/lib"]
+                       "/sbin", "/boot", "/etc", "/opt/hatch-private",
+                       "/opt/hatch/bin", "/var/log", "/var/lib"]
     if redPrefixes.contains(where: { path == $0 || path.hasPrefix($0 + "/") }) { return .red }
     let segments = path.split(separator: "/").map(String.init)
     let redSegments: Set<String> = [".ssh", ".cloudflared", ".gnupg", ".aws", "hostkeys",
@@ -510,6 +511,7 @@ func safetyFor(_ path: String) -> Safety {
         || name.hasPrefix("sshd_config") { return .red }
     let coreFiles: Set<String> = ["MEMORY.md", "SOUL.md", "AGENTS.md", "USER.md",
                                   "IDENTITY.md", "TOOLS.md"]
+    if path == "/opt/hatch" || path.hasPrefix("/opt/hatch/") { return .yellow }
     if coreFiles.contains(name) { return .yellow }
     let yellowSegments: Set<String> = ["memory", "goals", "cron.d", "system-cron.d",
                                        "custom-skills", "custom-connectors", ".config", ".github"]
