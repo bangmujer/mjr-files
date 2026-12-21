@@ -205,8 +205,80 @@ struct TerminalView: View {
     @State var command = ""
     @State var running = false
     @State var copied = false
+    @State var loginState = "checking"
+    @State var loginError = ""
 
     var body: some View {
+        Group {
+            if loginState == "checking" {
+                VStack(spacing: 14) {
+                    ProgressView()
+                    Text("Memeriksa login…")
+                        .font(.headline)
+                    Text(profile.detail)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                    Text("Menghubungi server dan memeriksa auth public key/password.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if loginState == "failed" {
+                VStack(spacing: 14) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.largeTitle)
+                        .foregroundStyle(.red)
+                    Text("Login gagal")
+                        .font(.headline)
+                    Text(profile.detail)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                    Text(loginError)
+                        .font(.caption.monospaced())
+                        .textSelection(.enabled)
+                        .multilineTextAlignment(.center)
+                    Button("Coba lagi") { checkLogin() }
+                        .buttonStyle(.borderedProminent)
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                terminalBody
+            }
+        }
+        .navigationTitle("Terminal · \(profile.name)")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { checkLogin() }
+    }
+
+    func checkLogin() {
+        loginState = "checking"
+        loginError = ""
+        Task.detached {
+            do {
+                let result = try await Remote(profile: profile)
+                    .run("echo MJR-LOGIN-OK; id -un; hostname")
+                await MainActor.run {
+                    if result.contains("MJR-LOGIN-OK") {
+                        output = result + "\n"
+                        loginState = "ok"
+                    } else {
+                        loginError = "Server menjawab tapi login tidak terkonfirmasi.\n" + result
+                        loginState = "failed"
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    loginError = error.localizedDescription
+                    loginState = "failed"
+                }
+            }
+        }
+    }
+
+    var terminalBody: some View {
         VStack(spacing: 0) {
             // Header status ala NeoServer
             HStack(spacing: 8) {
@@ -297,8 +369,6 @@ struct TerminalView: View {
             .padding(.vertical, 10)
             .background(.bar)
         }
-        .navigationTitle("Terminal · \(profile.name)")
-        .navigationBarTitleDisplayMode(.inline)
     }
 
     func run(_ cmd: String) {
