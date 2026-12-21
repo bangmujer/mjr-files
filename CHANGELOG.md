@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.3.2 — 2026-12-21
+
+- Bind mount folder read-only: tekan lama folder, Salin & Bind
+  Mount menyalin folder ke workspace persisten lalu memasangnya
+  menimpa path asli supaya bisa diedit; Lepas Bind Mount melepasnya
+  kembali ke asli. Sifatnya sementara, hilang saat VM ter-replace.
+  Folder konfigurasi internal dan binary runtime ditolak. Backend
+  API dapat endpoint bindmount/unbind/bindmounts.
+
 ## v0.3.1 — 2026-12-21
 
 - Diff sebelum simpan di editor: tombol Save menampilkan blok
