@@ -240,7 +240,7 @@ class Remote(val profile: HostProfile) {
         val copy = "\$HOME/workspace/bindmount/" +
             path.trim('/').replace('/', '_')
         return run("mkdir -p \"\$(dirname $copy)\" && " +
-            "[ -d $copy ] || cp -a ${quote(path)} $copy; " +
+            "[ -e $copy ] || cp -a ${quote(path)} $copy; " +
             "mount --bind $copy ${quote(path)} && echo Terpasang: $copy")
     }
 
@@ -931,7 +931,7 @@ fun Browser(store: Store, profile: HostProfile, path: String,
                         selected = selected + entry.path
                         menuEntry = null
                     }) { Text("Select") }
-                    if (entry.isDir && safetyColor(entry.path) != Color(0xFFD64545)) {
+                    if (safetyColor(entry.path) != Color(0xFFD64545)) {
                         TextButton(onClick = {
                             bindEntry = entry
                             menuEntry = null
