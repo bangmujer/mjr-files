@@ -543,6 +543,22 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(404, "target bind mount tidak ditemukan")
         return text
 
+    def _record_bind(self, path, copy, add):
+        import json
+        import os
+
+        home = Path(os.environ.get("HOME", "/home/hatch"))
+        state = home / "workspace" / "bindmount" / "active.json"
+        state.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            items = json.loads(state.read_text())
+        except Exception:
+            items = []
+        items = [i for i in items if i.get("path") != path]
+        if add:
+            items.append({"path": path, "copy": copy})
+        state.write_text(json.dumps(items, indent=2))
+
     def handle_bindmount(self):
         import os
         import shutil
@@ -564,6 +580,7 @@ class Handler(BaseHTTPRequestHandler):
             capture_output=True, text=True)
         if result.returncode != 0:
             raise ApiError(500, "mount gagal: " + (result.stderr or result.stdout).strip())
+        self._record_bind(text, str(copy_dir), True)
         self.send_json(200, {"path": text, "copy": str(copy_dir)})
 
     def handle_unbind(self):
@@ -576,6 +593,7 @@ class Handler(BaseHTTPRequestHandler):
                                 capture_output=True, text=True)
         if result.returncode != 0:
             raise ApiError(500, "umount gagal: " + (result.stderr or result.stdout).strip())
+        self._record_bind(text, "", False)
         self.send_json(200, {"path": text})
 
     def handle_bindmounts(self):
