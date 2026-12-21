@@ -294,7 +294,9 @@ struct BrowserView: View {
         }
     }
 
-    var body: some View {
+    var body: some View { withChmodRenameAlerts }
+
+    var browserList: some View {
         List {
             if selecting {
                 Section {
@@ -377,6 +379,10 @@ struct BrowserView: View {
         }
         .refreshable { load() }
         .task { load() }
+    }
+
+    var withCreationAlerts: some View {
+        browserList
         .alert("Folder baru", isPresented: $creatingDir) {
             TextField("Nama", text: $newName)
             Button("Buat") { create(dir: true) }
@@ -388,6 +394,10 @@ struct BrowserView: View {
             Button("Batal", role: .cancel) {}
         }
         .sheet(isPresented: $showLegend) { LegendView() }
+    }
+
+    var withBindInfoAlerts: some View {
+        withCreationAlerts
         .alert("Salin & Bind Mount", isPresented: Binding(
             get: { bindMountTarget != nil },
             set: { if !$0 { bindMountTarget = nil } })) {
@@ -412,6 +422,10 @@ struct BrowserView: View {
         } message: {
             Text(infoText ?? "")
         }
+    }
+
+    var withChmodRenameAlerts: some View {
+        withBindInfoAlerts
         .alert("Permission (chmod)", isPresented: Binding(
             get: { chmodTarget != nil },
             set: { if !$0 { chmodTarget = nil } })) {
