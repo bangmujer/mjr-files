@@ -498,6 +498,8 @@ fun ProfileList(store: Store, title: String, onClick: (HostProfile) -> Unit) {
 fun Hosts(store: Store, go: (Screen) -> Unit) {
     var editing by remember { mutableStateOf<HostProfile?>(null) }
     var adding by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf<HostProfile?>(null) }
+    var renameName by remember { mutableStateOf("") }
     Scaffold(floatingActionButton = {
         ExtendedFloatingActionButton(onClick = { adding = true }) {
             Icon(Icons.Default.Add, null); Text("Akun baru")
@@ -515,6 +517,12 @@ fun Hosts(store: Store, go: (Screen) -> Unit) {
                         Row(Modifier.padding(16.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.weight(1f)) { ProfileRow(profile) }
+                            IconButton(onClick = {
+                                renameName = profile.name
+                                renaming = profile
+                            }) {
+                                Icon(Icons.Default.DriveFileRenameOutline, "Ganti Nama")
+                            }
                             IconButton(onClick = { editing = profile }) {
                                 Icon(Icons.Default.Edit, "Atur ulang")
                             }
@@ -530,6 +538,30 @@ fun Hosts(store: Store, go: (Screen) -> Unit) {
     if (adding) ProfileEditor(null, { adding = false }) { store.upsert(it); adding = false }
     editing?.let { profile ->
         ProfileEditor(profile, { editing = null }) { store.upsert(it); editing = null }
+    }
+    renaming?.let { profile ->
+        AlertDialog(
+            onDismissRequest = { renaming = null },
+            title = { Text("Ganti Nama Akun") },
+            text = {
+                Column {
+                    Field("Nama", renameName) { renameName = it }
+                    Text("Contoh: SFTP - Scout, Backend - Vex. Nama tampil di Hosts, Terminal, Metrics, dan Container.",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val name = renameName.trim()
+                    if (name.isNotEmpty()) {
+                        store.upsert(profile.copy(name = name))
+                    }
+                    renaming = null
+                }) { Text("Simpan") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renaming = null }) { Text("Batal") }
+            })
     }
 }
 
