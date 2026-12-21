@@ -208,6 +208,29 @@ class Remote(val profile: HostProfile) {
         } else run("rm -rf ${quote(path)}")
     }
 
+    fun info(path: String): String {
+        if (profile.isApi) {
+            val encoded = URLEncoder.encode(path, "UTF-8")
+            val json = JSONObject(api("GET", "/api/info?path=$encoded"))
+            return "Path: ${json.optString("path", path)}\n" +
+                "Tipe: ${if (json.optBoolean("is_dir")) "Folder" else "File"}\n" +
+                "Ukuran: ${json.optLong("size")} byte\n" +
+                "Permission: ${json.optString("mode")} (${json.optString("mode_text")})\n" +
+                "Owner: ${json.optString("owner")}:${json.optString("group")}"
+        }
+        return run("stat -c 'Path: %n\nTipe: %F\nUkuran: %s byte\n" +
+            "Permission: %a (%A)\nOwner: %U:%G\nDiubah: %y' ${quote(path)}")
+    }
+
+    fun chmod(path: String, mode: String) {
+        if (profile.isApi) {
+            api("POST", "/api/chmod",
+                JSONObject().put("path", path).put("mode", mode).toString())
+            return
+        }
+        run("chmod $mode ${quote(path)}")
+    }
+
     fun rename(from: String, to: String) {
         if (profile.isApi) {
             api("POST", "/api/rename",
@@ -547,7 +570,44 @@ fun ProfileEditor(initial: HostProfile?, dismiss: () -> Unit, save: (HostProfile
                             draft = draft.copy(privateKey = it)
                         }
                     }
-                    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    if (selecting) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("${selected.size} dipilih")
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = {
+                        val targets = selected.toList()
+                        selecting = false; selected = emptySet()
+                        busy = "Mengompres…"
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                targets.forEach {
+                                    runCatching { Remote(profile).compress(it, "tar.gz") }
+                                }
+                            }
+                            busy = null; load()
+                        }
+                    }, enabled = selected.isNotEmpty()) { Text("Compress") }
+                    TextButton(onClick = {
+                        val targets = selected.toList()
+                        selecting = false; selected = emptySet()
+                        busy = "Menghapus…"
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                targets.forEach {
+                                    runCatching { Remote(profile).delete(it) }
+                                }
+                            }
+                            busy = null; load()
+                        }
+                    }, enabled = selected.isNotEmpty()) {
+                        Text("Hapus", color = MaterialTheme.colorScheme.error)
+                    }
+                    TextButton(onClick = {
+                        selecting = false; selected = emptySet()
+                    }) { Text("Selesai") }
+                }
+            }
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
             }
         },
@@ -592,6 +652,11 @@ fun Browser(store: Store, profile: HostProfile, path: String,
     var menuEntry by remember { mutableStateOf<Entry?>(null) }
     var renameEntry by remember { mutableStateOf<Entry?>(null) }
     var renameText by remember { mutableStateOf("") }
+    var infoText by remember { mutableStateOf<String?>(null) }
+    var chmodEntry by remember { mutableStateOf<Entry?>(null) }
+    var chmodText by remember { mutableStateOf("755") }
+    var selecting by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
     var busy by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
@@ -684,7 +749,12 @@ fun Browser(store: Store, profile: HostProfile, path: String,
                     Card(Modifier.fillMaxWidth().padding(bottom = 8.dp)
                         .combinedClickable(
                             onClick = {
-                                if (entry.isDir) go(Screen.Browser(profile, entry.path))
+                                if (selecting) {
+                                    selected = if (entry.path in selected)
+                                        selected - entry.path
+                                    else selected + entry.path
+                                } else if (entry.isDir)
+                                    go(Screen.Browser(profile, entry.path))
                                 else go(Screen.Editor(profile, entry))
                             },
                             onLongClick = { menuEntry = entry })) {
@@ -778,6 +848,31 @@ fun Browser(store: Store, profile: HostProfile, path: String,
                     TextButton(onClick = {
                         act("Menduplikat…") { Remote(profile).duplicate(entry.path) }
                     }) { Text("Duplicate") }
+                    val clipboard = LocalClipboardManager.current
+                    TextButton(onClick = {
+                        clipboard.setText(AnnotatedString(entry.path))
+                        menuEntry = null
+                    }) { Text("Salin Path") }
+                    TextButton(onClick = {
+                        menuEntry = null
+                        scope.launch {
+                            try {
+                                infoText = withContext(Dispatchers.IO) {
+                                    Remote(profile).info(entry.path)
+                                }
+                            } catch (e: Exception) { error = e.message }
+                        }
+                    }) { Text("Get Info") }
+                    TextButton(onClick = {
+                        chmodText = if (entry.isDir) "755" else "644"
+                        chmodEntry = entry
+                        menuEntry = null
+                    }) { Text("Permission") }
+                    TextButton(onClick = {
+                        selecting = true
+                        selected = selected + entry.path
+                        menuEntry = null
+                    }) { Text("Select") }
                     TextButton(onClick = {
                         renameText = entry.name
                         renameEntry = entry
@@ -791,6 +886,54 @@ fun Browser(store: Store, profile: HostProfile, path: String,
             confirmButton = {},
             dismissButton = {
                 TextButton(onClick = { menuEntry = null }) { Text("Batal") }
+            })
+    }
+    infoText?.let { text ->
+        val clipboard = LocalClipboardManager.current
+        AlertDialog(
+            onDismissRequest = { infoText = null },
+            title = { Text("Get Info") },
+            text = { SelectionContainer { Text(text) } },
+            confirmButton = {
+                Button(onClick = {
+                    clipboard.setText(AnnotatedString(text))
+                    infoText = null
+                }) { Text("Salin") }
+            },
+            dismissButton = {
+                TextButton(onClick = { infoText = null }) { Text("Tutup") }
+            })
+    }
+    chmodEntry?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { chmodEntry = null },
+            title = { Text("Permission (chmod)") },
+            text = {
+                Column {
+                    Text(entry.path, style = MaterialTheme.typography.bodySmall)
+                    OutlinedTextField(chmodText, { chmodText = it },
+                        label = { Text("Mode oktal, mis. 755") },
+                        singleLine = true)
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val mode = chmodText.trim()
+                    chmodEntry = null
+                    if (mode.length == 3 && mode.all { it in '0'..'7' }) {
+                        scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    Remote(profile).chmod(entry.path, mode)
+                                }
+                                load()
+                            } catch (e: Exception) { error = e.message }
+                        }
+                    } else error = "Mode harus 3 digit oktal, mis. 755"
+                }) { Text("Terapkan") }
+            },
+            dismissButton = {
+                TextButton(onClick = { chmodEntry = null }) { Text("Batal") }
             })
     }
     renameEntry?.let { entry ->
