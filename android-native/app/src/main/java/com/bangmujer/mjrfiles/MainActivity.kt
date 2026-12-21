@@ -140,6 +140,8 @@ class Remote(val profile: HostProfile) {
         return text
     }
 
+    fun openSession(): Session = connect()
+
     private fun connect(): Session {
         session?.let { if (it.isConnected) return it }
         val jsch = JSch()
@@ -1452,40 +1454,55 @@ fun Terminal(profile: HostProfile, back: () -> Unit) {
     var running by remember { mutableStateOf(false) }
     var loginState by remember { mutableStateOf("checking") }
     var loginError by remember { mutableStateOf("") }
+    var ptyOut by remember { mutableStateOf<java.io.OutputStream?>(null) }
     val scope = rememberCoroutineScope()
     fun checkLogin() {
         loginState = "checking"
         loginError = ""
         scope.launch {
             try {
-                val result = withContext(Dispatchers.IO) {
-                    Remote(profile).run("echo MJR-LOGIN-OK; id -un; hostname")
-                }
-                if (result.contains("MJR-LOGIN-OK")) {
-                    output = result + "\n"
+                withContext(Dispatchers.IO) {
+                    val session = Remote(profile).openSession()
+                    val channel = session.openChannel("shell")
+                        as com.jcraft.jsch.ChannelShell
+                    channel.setPtyType("xterm-256color", 100, 32, 0, 0)
+                    val input = channel.inputStream
+                    val out = channel.outputStream
+                    channel.connect()
+                    ptyOut = out
+                    out.write("exec zsh -l\n".toByteArray()); out.flush()
                     loginState = "ok"
-                } else {
-                    loginError = "Server menjawab tapi login tidak terkonfirmasi.\n" + result
-                    loginState = "failed"
+                    val buffer = ByteArray(4096)
+                    while (channel.isConnected) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        val raw = String(buffer, 0, read)
+                        val clean = raw.replace(
+                            Regex("\u001B\\[[0-9;?]*[A-Za-z]"), "")
+                        output += clean
+                    }
+                    output += "\n[sesi terminal berakhir]\n"
+                    ptyOut = null
                 }
             } catch (e: Exception) {
-                loginError = e.message ?: "Login gagal"
-                loginState = "failed"
+                if (loginState == "checking") {
+                    loginError = e.message ?: "Login gagal"
+                    loginState = "failed"
+                } else output += "\n${e.message}\n"
             }
+        }
+    }
+    fun sendPTY(text: String) {
+        val out = ptyOut ?: return
+        scope.launch(Dispatchers.IO) {
+            runCatching { out.write(text.toByteArray()); out.flush() }
         }
     }
     LaunchedEffect(profile) { checkLogin() }
     fun run(cmd: String) {
         if (cmd.trim() == "clear") { output = ""; return }
         if (cmd.isBlank()) return
-        running = true
-        output += "$ $cmd\n"
-        scope.launch {
-            try {
-                output += withContext(Dispatchers.IO) { Remote(profile).run(cmd) } + "\n"
-            } catch (e: Exception) { output += "${e.message}\n" }
-            running = false
-        }
+        sendPTY(cmd + "\n")
     }
     Scaffold(topBar = {
         TopAppBar(title = { Text("Terminal · ${profile.name}") },
