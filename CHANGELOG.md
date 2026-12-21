@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.3.9 — 2026-12-22
+
+- Terminal bersih total: TERM dumb dan sisa urutan ANSI yatim
+  dibuang, tidak ada lagi [?2004h dan sejenisnya.
+
 ## v0.3.8 — 2026-12-22
 
 - Ekstrak arsip zip/tar.gz/tar di tempat, Pindah/Salin ke folder
