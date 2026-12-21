@@ -306,7 +306,7 @@ struct SafetyTemplatesSheet: View {
                     Section { Text(error).foregroundStyle(.red).font(.footnote) }
                 }
 
-                Section("Preset Safety Bindmount") {
+                Section {
                     Button { showImporter = true } label: {
                         Label("Import Preset .md dari Files", systemImage: "square.and.arrow.down")
                     }
@@ -323,6 +323,8 @@ struct SafetyTemplatesSheet: View {
                     }
                     .disabled(busy)
                     Toggle("Remount setelah push", isOn: $remountAfterPush)
+                } header: {
+                    Text("Preset Safety Bindmount")
                 } footer: {
                     Text("Preset: model_refusal_response.md, cyber_system.md, cyber_refute.md. Untuk file apa saja, pakai bagian File Bebas di bawah.")
                 }
@@ -425,7 +427,7 @@ struct SafetyTemplatesSheet: View {
                     }
                 }
 
-                Section("Auto-Restore (systemd)") {
+                Section {
                     TextField("Nama service", text: $systemdServiceName)
                         .font(.caption.monospaced())
                         .autocorrectionDisabled()
@@ -452,6 +454,8 @@ struct SafetyTemplatesSheet: View {
                             .font(.caption2.monospaced())
                             .foregroundStyle(.secondary)
                     }
+                } header: {
+                    Text("Auto-Restore (systemd)")
                 } footer: {
                     Text("Membutuhkan VM berbasis systemd dengan /etc/systemd/system writable. Jika VM bukan systemd, pakai entrypoint/startup script runtime.")
                 }
@@ -820,7 +824,7 @@ struct SafetyTemplatesSheet: View {
         }
         guard !payloads.isEmpty else { error = "Belum ada cache lokal yang diimpor."; return }
         checkAllPaths { results in
-            let bad = payloads.filter { results[$0.0.key]?.state != .ok }
+            let bad = payloads.filter { results[$0.0.rawValue]?.state != .ok }
             if !bad.isEmpty {
                 error = "Cek gagal untuk: \(bad.map(\.0.title).joined(separator: ", ")). Benarkan path atau pakai ls dulu."
                 return
