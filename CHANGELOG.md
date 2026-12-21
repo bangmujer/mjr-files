@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.3.4 — 2026-12-21
+
+- Bind mount tercatat persisten dan dipasang ulang otomatis
+  sesudah VM ter-replace/reboot lewat restore script; Lepas Bind
+  Mount menghapus catatannya jadi tidak dipasang lagi.
+
 ## v0.3.3 — 2026-12-21
 
 - Daftar bind mount aktif dengan tombol Lepas, upload file dari HP
