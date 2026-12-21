@@ -15,7 +15,6 @@ struct DiffHunk: Identifiable {
 }
 
 enum DiffEngine {
-    // Hasil: daftar blok perubahan. apply memilih blok mana yang dipakai.
     static func hunks(old: String, new: String) -> [DiffHunk] {
         let a = old.components(separatedBy: "\n")
         let b = new.components(separatedBy: "\n")
@@ -23,7 +22,6 @@ enum DiffEngine {
             return [DiffHunk(id: 0, oldLines: a, newLines: b,
                              contextBefore: nil, contextAfter: nil)]
         }
-        // LCS
         var dp = Array(repeating: Array(repeating: 0, count: b.count + 1),
                        count: a.count + 1)
         if a.count > 0 && b.count > 0 {
@@ -424,7 +422,6 @@ struct TerminalView: View {
     @State var loginState = "checking"
     @State var loginError = ""
     @State var ptyWriter: TTYStdinWriter?
-    @State var ptyStarted = false
 
     var body: some View {
         Group {
@@ -532,7 +529,6 @@ struct TerminalView: View {
 
     var terminalBody: some View {
         VStack(spacing: 0) {
-            // Header status ala NeoServer
             HStack(spacing: 8) {
                 Circle().fill(running ? .orange : .green)
                     .frame(width: 9, height: 9)
@@ -1026,7 +1022,6 @@ struct SettingsView: View {
         }
     }
 }
-
 
 struct CodeEditorView: UIViewRepresentable {
     @Binding var text: String
