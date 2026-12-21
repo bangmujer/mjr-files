@@ -460,7 +460,7 @@ struct TerminalView: View {
                         }
                         let raw = String(buffer: buffer)
                         let clean = raw.replacingOccurrences(
-                            of: "\\u{1B}\\[[0-9;?]*[A-Za-z]",
+                            of: "\u{1B}(\\[[0-9;?]*[A-Za-z]|\\][^\\u{07}]*\\u{07}|[=>])",
                             with: "", options: .regularExpression)
                         await MainActor.run { output += clean }
                     }
