@@ -1029,10 +1029,82 @@ fun Browser(store: Store, profile: HostProfile, path: String,
     }
 }
 
+data class DiffHunk(val id: Int, val oldLines: List<String>,
+                    val newLines: List<String>,
+                    val before: String?, val after: String?)
+
+object DiffEngine {
+    private fun ops(a: List<String>, b: List<String>): List<Pair<String, String>> {
+        val dp = Array(a.size + 1) { IntArray(b.size + 1) }
+        for (i in a.size - 1 downTo 0) for (j in b.size - 1 downTo 0) {
+            dp[i][j] = if (a[i] == b[j]) dp[i + 1][j + 1] + 1
+            else maxOf(dp[i + 1][j], dp[i][j + 1])
+        }
+        val out = mutableListOf<Pair<String, String>>()
+        var i = 0; var j = 0
+        while (i < a.size && j < b.size) {
+            when {
+                a[i] == b[j] -> { out.add(" " to a[i]); i++; j++ }
+                dp[i + 1][j] >= dp[i][j + 1] -> { out.add("-" to a[i]); i++ }
+                else -> { out.add("+" to b[j]); j++ }
+            }
+        }
+        while (i < a.size) { out.add("-" to a[i]); i++ }
+        while (j < b.size) { out.add("+" to b[j]); j++ }
+        return out
+    }
+
+    fun hunks(old: String, new: String): List<DiffHunk> {
+        val a = old.split("\n"); val b = new.split("\n")
+        if (a.size > 1500 || b.size > 1500)
+            return listOf(DiffHunk(0, a, b, null, null))
+        val ops = ops(a, b)
+        val result = mutableListOf<DiffHunk>()
+        var idx = 0
+        while (idx < ops.size) {
+            if (ops[idx].first == " ") { idx++; continue }
+            val before = if (idx > 0) ops[idx - 1].second else null
+            val oldLines = mutableListOf<String>()
+            val newLines = mutableListOf<String>()
+            while (idx < ops.size && ops[idx].first != " ") {
+                if (ops[idx].first == "-") oldLines.add(ops[idx].second)
+                else newLines.add(ops[idx].second)
+                idx++
+            }
+            val after = if (idx < ops.size) ops[idx].second else null
+            result.add(DiffHunk(result.size, oldLines, newLines, before, after))
+        }
+        return result
+    }
+
+    fun apply(old: String, new: String, accepted: Set<Int>): String {
+        val a = old.split("\n"); val b = new.split("\n")
+        if (a.size > 1500 || b.size > 1500)
+            return if (0 in accepted) new else old
+        val out = mutableListOf<String>()
+        var hunk = -1; var inHunk = false
+        for ((kind, line) in ops(a, b)) {
+            when (kind) {
+                " " -> { out.add(line); inHunk = false }
+                "-" -> {
+                    if (!inHunk) { hunk++; inHunk = true }
+                    if (hunk !in accepted) out.add(line)
+                }
+                else -> {
+                    if (!inHunk) { hunk++; inHunk = true }
+                    if (hunk in accepted) out.add(line)
+                }
+            }
+        }
+        return out.joinToString("\n")
+    }
+}
+
 @Composable
 fun Editor(profile: HostProfile, entry: Entry, back: () -> Unit) {
     var text by remember { mutableStateOf("") }
     var loaded by remember { mutableStateOf("") }
+    var showDiff by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(entry.path) {
@@ -1052,16 +1124,8 @@ fun Editor(profile: HostProfile, entry: Entry, back: () -> Unit) {
             },
             navigationIcon = { TextButton(onClick = back) { Text("Done") } },
             actions = {
-                TextButton(onClick = {
-                    scope.launch {
-                        try {
-                            withContext(Dispatchers.IO) {
-                                Remote(profile).writeText(entry.path, text)
-                            }
-                            loaded = text
-                        } catch (e: Exception) { error = e.message }
-                    }
-                }, enabled = text != loaded) { Text("Save") }
+                TextButton(onClick = { showDiff = true },
+                    enabled = text != loaded) { Text("Save") }
             })
     }) { padding ->
         Column(Modifier.padding(padding)) {
@@ -1105,6 +1169,85 @@ val quickCommands = listOf(
     "Isi home" to "ls -la ~", "Versi OS" to "cat /etc/os-release",
     "Hostname" to "hostname; date", "clear" to "clear",
 )
+
+    if (showDiff) {
+        val hunks = remember(loaded, text) { DiffEngine.hunks(loaded, text) }
+        var accepted by remember(loaded, text) {
+            mutableStateOf(hunks.map { it.id }.toSet())
+        }
+        AlertDialog(
+            onDismissRequest = { showDiff = false },
+            title = { Text("Diff sebelum simpan") },
+            text = {
+                LazyColumn {
+                    item {
+                        Text("${hunks.size} blok perubahan. Centang blok yang jadi disimpan.",
+                            style = MaterialTheme.typography.bodySmall)
+                        Row {
+                            TextButton(onClick = {
+                                accepted = hunks.map { it.id }.toSet()
+                            }) { Text("Pilih semua") }
+                            TextButton(onClick = { accepted = emptySet() }) {
+                                Text("Batalkan semua")
+                            }
+                        }
+                    }
+                    items(hunks) { hunk ->
+                        Column(Modifier.padding(vertical = 6.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = hunk.id in accepted,
+                                    onCheckedChange = { on ->
+                                        accepted = if (on) accepted + hunk.id
+                                        else accepted - hunk.id
+                                    })
+                                Text("Simpan blok ini")
+                            }
+                            hunk.before?.let {
+                                Text("  $it", fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                            hunk.oldLines.forEach {
+                                Text("- $it", fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                            hunk.newLines.forEach {
+                                Text("+ $it", fontFamily = FontFamily.Monospace,
+                                    color = Color(0xFF2E9E4F),
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                            hunk.after?.let {
+                                Text("  $it", fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val result = DiffEngine.apply(loaded, text, accepted)
+                    text = result
+                    showDiff = false
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                Remote(profile).writeText(entry.path, result)
+                            }
+                            loaded = result
+                        } catch (e: Exception) { error = e.message }
+                    }
+                }, enabled = accepted.isNotEmpty()) {
+                    Text("Simpan ${accepted.size}/${hunks.size}")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiff = false }) { Text("Batal") }
+            })
+    }
+}
 
 @Composable
 fun Terminal(profile: HostProfile, back: () -> Unit) {
