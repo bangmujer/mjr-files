@@ -195,7 +195,7 @@ final class Remote {
         return .passwordBased(username: profile.user, password: profile.password)
     }
 
-    private func connectSSH() async throws -> SSHClient {
+    func connectSSH() async throws -> SSHClient {
         if let ssh, ssh.isConnected { return ssh }
         let method = try authMethod()
         let settings = SSHClientSettings(

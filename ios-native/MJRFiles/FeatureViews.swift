@@ -1,5 +1,8 @@
 import SwiftUI
 import UIKit
+import Citadel
+import NIOSSH
+import NIOCore
 
 // MARK: - Diff sebelum simpan
 
@@ -396,6 +399,8 @@ struct TerminalView: View {
     @State var copied = false
     @State var loginState = "checking"
     @State var loginError = ""
+    @State var ptyWriter: TTYStdinWriter?
+    @State var ptyStarted = false
 
     var body: some View {
         Group {
@@ -447,23 +452,51 @@ struct TerminalView: View {
         loginError = ""
         Task.detached {
             do {
-                let result = try await Remote(profile: profile)
-                    .run("echo MJR-LOGIN-OK; id -un; hostname")
-                await MainActor.run {
-                    if result.contains("MJR-LOGIN-OK") {
-                        output = result + "\n"
-                        loginState = "ok"
-                    } else {
-                        loginError = "Server menjawab tapi login tidak terkonfirmasi.\n" + result
-                        loginState = "failed"
+                let client = try await Remote(profile: profile).connectSSH()
+                await MainActor.run { loginState = "ok" }
+                try await client.withPTY(
+                    SSHChannelRequestEvent.PseudoTerminalRequest(
+                        wantReply: true, term: "xterm-256color",
+                        terminalCharacterWidth: 100, terminalRowHeight: 32,
+                        terminalPixelWidth: 0, terminalPixelHeight: 0,
+                        terminalModes: .init([.ECHO: 1]))
+                ) { inbound, outbound in
+                    await MainActor.run { ptyWriter = outbound }
+                    for try await chunk in inbound {
+                        let buffer: ByteBuffer
+                        switch chunk {
+                        case .stdout(let b), .stderr(let b): buffer = b
+                        }
+                        let raw = String(buffer: buffer)
+                        let clean = raw.replacingOccurrences(
+                            of: "\\u{1B}\\[[0-9;?]*[A-Za-z]",
+                            with: "", options: .regularExpression)
+                        await MainActor.run { output += clean }
                     }
+                }
+                await MainActor.run {
+                    output += "\n[sesi terminal berakhir]\n"
+                    ptyWriter = nil
                 }
             } catch {
                 await MainActor.run {
-                    loginError = error.localizedDescription
-                    loginState = "failed"
+                    if loginState == "checking" {
+                        loginError = error.localizedDescription
+                        loginState = "failed"
+                    } else {
+                        output += "\n" + error.localizedDescription + "\n"
+                    }
                 }
             }
+        }
+    }
+
+    func sendPTY(_ text: String) {
+        guard let writer = ptyWriter else { return }
+        Task.detached {
+            var buffer = ByteBufferAllocator().buffer(capacity: text.utf8.count)
+            buffer.writeString(text)
+            try? await writer.write(buffer)
         }
     }
 
@@ -536,6 +569,25 @@ struct TerminalView: View {
             }
             .background(.bar)
 
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach([("Ctrl+C", "\u{03}"), ("Ctrl+D", "\u{04}"),
+                             ("Ctrl+Z", "\u{1A}"), ("Ctrl+L", "\u{0C}"),
+                             ("Tab", "\t"), ("Esc", "\u{1B}"),
+                             ("↑", "\u{1B}[A"), ("↓", "\u{1B}[B")],
+                            id: \.0) { item in
+                        Button(item.0) { sendPTY(item.1) }
+                            .font(.caption.monospaced())
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(Color.secondary.opacity(0.14),
+                                        in: Capsule())
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+            }
+            .background(.bar)
             HStack(spacing: 10) {
                 Text("$")
                     .font(.body.monospaced().bold())
@@ -566,18 +618,7 @@ struct TerminalView: View {
             output = ""
             return
         }
-        running = true
-        output += "$ \(cmd)\n"
-        Task.detached {
-            do {
-                let result = try await Remote(profile: profile).run(cmd)
-                await MainActor.run { output += result + "\n"; running = false }
-            } catch {
-                await MainActor.run {
-                    output += error.localizedDescription + "\n"; running = false
-                }
-            }
-        }
+        sendPTY(cmd + "\n")
     }
 }
 
