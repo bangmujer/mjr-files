@@ -290,6 +290,8 @@ struct BrowserView: View {
     @State var diffPath = ""
     @State var diffText: String?
     @State var previewEntry: FileEntry?
+    @State var sendEntry: FileEntry?
+    @State var sendPath = "/root"
     @State var selected: Set<String> = []
 
     var remote: Remote { Remote(profile: profile) }
@@ -451,6 +453,26 @@ struct BrowserView: View {
         } message: {
             Text("File ini: \(diffEntry?.path ?? "")")
         }
+        .sheet(item: $sendEntry) { entry in
+            NavigationStack {
+                List {
+                    Section("Folder tujuan") {
+                        TextField("/root", text: $sendPath)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                    }
+                    Section("Akun tujuan") {
+                        ForEach(store.profiles.filter { $0.id != profile.id }) { target in
+                            Button(target.name) {
+                                sendEntry = nil
+                                sendFile(entry, to: target, folder: sendPath)
+                            }
+                        }
+                    }
+                }
+                .navigationTitle("Kirim \(entry.name)")
+            }
+        }
         .alert("Hasil diff", isPresented: Binding(
             get: { diffText != nil },
             set: { if !$0 { diffText = nil } })) {
@@ -611,6 +633,13 @@ struct BrowserView: View {
             }
             if !entry.isDir {
                 Button {
+                    downloadFile(entry)
+                } label: { Label("Download File", systemImage: "arrow.down.circle") }
+                Button {
+                    sendPath = "/root"
+                    sendEntry = entry
+                } label: { Label("Kirim ke akun lain", systemImage: "paperplane") }
+                Button {
                     previewEntry = entry
                 } label: { Label("Preview", systemImage: "eye") }
                 Button {
@@ -622,10 +651,15 @@ struct BrowserView: View {
                 renameText = entry.name
                 renameTarget = entry
             } label: { Label("Rename", systemImage: "pencil") }
-            Button(bookmarked ? "Hapus bookmark" : "Bookmark") {
+            Button {
                 toggleBookmark(entry)
+            } label: {
+                Label(bookmarked ? "Hapus bookmark" : "Bookmark",
+                      systemImage: bookmarked ? "bookmark.slash" : "bookmark")
             }
-            Button("Hapus", role: .destructive) { delete(entry) }
+            Button(role: .destructive) { delete(entry) } label: {
+                Label("Hapus", systemImage: "trash")
+            }
         }
     }
 
@@ -855,6 +889,34 @@ struct BrowserView: View {
     }
 
     /// Compress folder jadi zip lalu buka share sheet buat simpan ke Files.
+    func downloadFile(_ entry: FileEntry) {
+        busyMessage = "Mengunduh \(entry.name)…"
+        Task {
+            do {
+                let data = try await remote.downloadData(entry.path)
+                let url = FileManager.default.temporaryDirectory
+                    .appendingPathComponent(entry.name)
+                try data.write(to: url)
+                shareURL = url
+            } catch { self.error = error.localizedDescription }
+            busyMessage = nil
+        }
+    }
+
+    func sendFile(_ entry: FileEntry, to target: HostProfile, folder: String) {
+        busyMessage = "Mengirim ke \(target.name)…"
+        Task {
+            do {
+                let data = try await remote.downloadData(entry.path)
+                let dest = folder.hasSuffix("/")
+                    ? folder + entry.name : folder + "/" + entry.name
+                try await Remote(profile: target).upload(data, to: dest)
+                bindMessage = "Terkirim ke \(target.name): \(dest)"
+            } catch { self.error = error.localizedDescription }
+            busyMessage = nil
+        }
+    }
+
     func downloadFolder(_ entry: FileEntry) {
         busyMessage = "Mengompres \(entry.name)…"
         Task {
