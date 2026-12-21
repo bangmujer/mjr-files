@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.3.5 — 2026-12-21
+
+- Terminal interaktif penuh PTY: sesi shell persisten, cd bertahan,
+  program interaktif jalan, baris Ctrl+C/D/Z/L, Tab, Esc, panah
+  atas/bawah di iOS. Android memakai shell PTY JSch.
+
 ## v0.3.4 — 2026-12-21
 
 - Bind mount tercatat persisten dan dipasang ulang otomatis
