@@ -570,43 +570,6 @@ fun ProfileEditor(initial: HostProfile?, dismiss: () -> Unit, save: (HostProfile
                             draft = draft.copy(privateKey = it)
                         }
                     }
-                    if (selecting) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("${selected.size} dipilih")
-                    Spacer(Modifier.weight(1f))
-                    TextButton(onClick = {
-                        val targets = selected.toList()
-                        selecting = false; selected = emptySet()
-                        busy = "Mengompres…"
-                        scope.launch {
-                            withContext(Dispatchers.IO) {
-                                targets.forEach {
-                                    runCatching { Remote(profile).compress(it, "tar.gz") }
-                                }
-                            }
-                            busy = null; load()
-                        }
-                    }, enabled = selected.isNotEmpty()) { Text("Compress") }
-                    TextButton(onClick = {
-                        val targets = selected.toList()
-                        selecting = false; selected = emptySet()
-                        busy = "Menghapus…"
-                        scope.launch {
-                            withContext(Dispatchers.IO) {
-                                targets.forEach {
-                                    runCatching { Remote(profile).delete(it) }
-                                }
-                            }
-                            busy = null; load()
-                        }
-                    }, enabled = selected.isNotEmpty()) {
-                        Text("Hapus", color = MaterialTheme.colorScheme.error)
-                    }
-                    TextButton(onClick = {
-                        selecting = false; selected = emptySet()
-                    }) { Text("Selesai") }
-                }
-            }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
             }
@@ -738,6 +701,43 @@ fun Browser(store: Store, profile: HostProfile, path: String,
                 searchResults?.let {
                     Text("Hasil pencarian (${it.size})",
                         style = MaterialTheme.typography.titleSmall)
+                }
+            }
+                    if (selecting) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("${selected.size} dipilih")
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = {
+                        val targets = selected.toList()
+                        selecting = false; selected = emptySet()
+                        busy = "Mengompres…"
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                targets.forEach {
+                                    runCatching { Remote(profile).compress(it, "tar.gz") }
+                                }
+                            }
+                            busy = null; load()
+                        }
+                    }, enabled = selected.isNotEmpty()) { Text("Compress") }
+                    TextButton(onClick = {
+                        val targets = selected.toList()
+                        selecting = false; selected = emptySet()
+                        busy = "Menghapus…"
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                targets.forEach {
+                                    runCatching { Remote(profile).delete(it) }
+                                }
+                            }
+                            busy = null; load()
+                        }
+                    }, enabled = selected.isNotEmpty()) {
+                        Text("Hapus", color = MaterialTheme.colorScheme.error)
+                    }
+                    TextButton(onClick = {
+                        selecting = false; selected = emptySet()
+                    }) { Text("Selesai") }
                 }
             }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
