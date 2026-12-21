@@ -1157,19 +1157,6 @@ fun Editor(profile: HostProfile, entry: Entry, back: () -> Unit) {
                 Modifier.padding(10.dp), style = MaterialTheme.typography.bodySmall)
         }
     }
-}
-
-val quickCommands = listOf(
-    "Status service" to "systemctl --failed --no-pager",
-    "who" to "who", "w" to "w", "last" to "last -n 20",
-    "Disk" to "df -h", "Memori" to "free -h", "Uptime" to "uptime",
-    "Proses CPU" to "ps aux --sort=-%cpu | head -20",
-    "Port listen" to "ss -tlnp", "IP" to "ip -brief address",
-    "Log error" to "journalctl -p err -n 50 --no-pager",
-    "Isi home" to "ls -la ~", "Versi OS" to "cat /etc/os-release",
-    "Hostname" to "hostname; date", "clear" to "clear",
-)
-
     if (showDiff) {
         val hunks = remember(loaded, text) { DiffEngine.hunks(loaded, text) }
         var accepted by remember(loaded, text) {
@@ -1248,6 +1235,18 @@ val quickCommands = listOf(
             })
     }
 }
+
+val quickCommands = listOf(
+    "Status service" to "systemctl --failed --no-pager",
+    "who" to "who", "w" to "w", "last" to "last -n 20",
+    "Disk" to "df -h", "Memori" to "free -h", "Uptime" to "uptime",
+    "Proses CPU" to "ps aux --sort=-%cpu | head -20",
+    "Port listen" to "ss -tlnp", "IP" to "ip -brief address",
+    "Log error" to "journalctl -p err -n 50 --no-pager",
+    "Isi home" to "ls -la ~", "Versi OS" to "cat /etc/os-release",
+    "Hostname" to "hostname; date", "clear" to "clear",
+)
+
 
 @Composable
 fun Terminal(profile: HostProfile, back: () -> Unit) {
