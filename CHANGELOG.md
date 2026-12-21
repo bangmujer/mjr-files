@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.3.8 — 2026-12-22
+
+- Ekstrak arsip zip/tar.gz/tar di tempat, Pindah/Salin ke folder
+  lain, ukuran total folder di Get Info, terminal banyak sesi
+  dengan tab Sesi, dan syntax highlighting editor.
+
 ## v0.3.7 — 2026-12-22
 
 - Tekan lama file: Download File ke HP dan Kirim ke akun lain
