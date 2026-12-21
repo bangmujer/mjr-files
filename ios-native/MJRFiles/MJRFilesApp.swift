@@ -400,6 +400,41 @@ final class Remote {
         }
     }
 
+    func info(_ path: String) async throws -> String {
+        if profile.isApi {
+            let encoded = path.addingPercentEncoding(
+                withAllowedCharacters: .urlQueryAllowed) ?? path
+            let data = try await api("GET", "/api/info?path=\(encoded)")
+            let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+            let size = (json["size"] as? NSNumber)?.int64Value ?? 0
+            let modified = (json["modified"] as? NSNumber)?.doubleValue ?? 0
+            let date = DateFormatter.localizedString(
+                from: Date(timeIntervalSince1970: modified),
+                dateStyle: .medium, timeStyle: .short)
+            return """
+            Path: \(json["path"] as? String ?? path)
+            Tipe: \((json["is_dir"] as? Bool ?? false) ? "Folder" : "File")
+            Ukuran: \(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
+            Permission: \(json["mode"] as? String ?? "-") (\(json["mode_text"] as? String ?? "-"))
+            Owner: \(json["owner"] as? String ?? "-"):\(json["group"] as? String ?? "-")
+            Diubah: \(date)
+            """
+        }
+        return try await run(
+            "stat -c 'Path: %n\\nTipe: %F\\nUkuran: %s byte\\nPermission: %a (%A)\\nOwner: %U:%G\\nDiubah: %y' "
+            + shellQuote(path))
+    }
+
+    func chmod(_ path: String, mode: String) async throws {
+        if profile.isApi {
+            let body = try JSONSerialization.data(
+                withJSONObject: ["path": path, "mode": mode])
+            _ = try await api("POST", "/api/chmod", body: body)
+            return
+        }
+        _ = try await run("chmod \(mode) \(shellQuote(path))")
+    }
+
     func run(_ command: String) async throws -> String {
         // Bungkus supaya exit bukan nol tidak melempar error dan
         // menelan output: output asli + baris [exit N] selalu kembali.

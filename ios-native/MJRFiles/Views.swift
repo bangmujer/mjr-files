@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct RootView: View {
     var body: some View {
@@ -214,6 +215,11 @@ struct BrowserView: View {
     @State var busyMessage: String?
     @State var renameTarget: FileEntry?
     @State var renameText = ""
+    @State var infoText: String?
+    @State var chmodTarget: FileEntry?
+    @State var chmodText = "755"
+    @State var selecting = false
+    @State var selected: Set<String> = []
 
     var remote: Remote { Remote(profile: profile) }
     var scope: String { "\(profile.name)|\(profile.detail)" }
@@ -227,6 +233,22 @@ struct BrowserView: View {
 
     var body: some View {
         List {
+            if selecting {
+                Section {
+                    HStack {
+                        Text("\(selected.count) dipilih")
+                        Spacer()
+                        Button("Compress") { compressSelected() }
+                            .disabled(selected.isEmpty)
+                        Button("Hapus", role: .destructive) { deleteSelected() }
+                            .disabled(selected.isEmpty)
+                        Button("Selesai") {
+                            selecting = false
+                            selected = []
+                        }
+                    }
+                }
+            }
             if let error {
                 Text(error).foregroundStyle(.red)
             }
@@ -303,6 +325,29 @@ struct BrowserView: View {
             Button("Batal", role: .cancel) {}
         }
         .sheet(isPresented: $showLegend) { LegendView() }
+        .alert("Get Info", isPresented: Binding(
+            get: { infoText != nil },
+            set: { if !$0 { infoText = nil } })) {
+            Button("Salin") { UIPasteboard.general.string = infoText }
+            Button("Tutup", role: .cancel) { infoText = nil }
+        } message: {
+            Text(infoText ?? "")
+        }
+        .alert("Permission (chmod)", isPresented: Binding(
+            get: { chmodTarget != nil },
+            set: { if !$0 { chmodTarget = nil } })) {
+            TextField("755", text: $chmodText)
+                .keyboardType(.numberPad)
+            Button("Batal", role: .cancel) { chmodTarget = nil }
+            Button("Terapkan") {
+                if let target = chmodTarget {
+                    applyChmod(target, mode: chmodText)
+                }
+                chmodTarget = nil
+            }
+        } message: {
+            Text("Mode oktal 3 digit untuk \(chmodTarget?.path ?? ""). Contoh folder 755, file 644.")
+        }
         .alert("Rename", isPresented: Binding(
             get: { renameTarget != nil },
             set: { if !$0 { renameTarget = nil } })) {
@@ -346,7 +391,24 @@ struct BrowserView: View {
             $0.scope == scope && $0.path == entry.path
         }
         Group {
-            if entry.isDir {
+            if selecting {
+                Button {
+                    if selected.contains(entry.path) {
+                        selected.remove(entry.path)
+                    } else {
+                        selected.insert(entry.path)
+                    }
+                } label: {
+                    HStack {
+                        Image(systemName: selected.contains(entry.path)
+                              ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(selected.contains(entry.path)
+                                             ? .blue : .secondary)
+                        label(entry, bookmarked, subtitle)
+                    }
+                }
+                .buttonStyle(.plain)
+            } else if entry.isDir {
                 NavigationLink {
                     BrowserView(profile: profile, path: entry.path)
                 } label: { label(entry, bookmarked, subtitle) }
@@ -369,6 +431,20 @@ struct BrowserView: View {
             Button {
                 duplicate(entry)
             } label: { Label("Duplicate", systemImage: "plus.square.on.square") }
+            Button {
+                UIPasteboard.general.string = entry.path
+            } label: { Label("Salin Path", systemImage: "link") }
+            Button {
+                showInfo(entry)
+            } label: { Label("Get Info", systemImage: "info.circle") }
+            Button {
+                chmodText = entry.isDir ? "755" : "644"
+                chmodTarget = entry
+            } label: { Label("Permission", systemImage: "lock.shield") }
+            Button {
+                selecting = true
+                selected.insert(entry.path)
+            } label: { Label("Select", systemImage: "checkmark.circle") }
             Button {
                 renameText = entry.name
                 renameTarget = entry
@@ -456,6 +532,55 @@ struct BrowserView: View {
                 }
             } catch { self.error = error.localizedDescription }
             searching = false
+        }
+    }
+
+    func showInfo(_ entry: FileEntry) {
+        Task {
+            do { infoText = try await remote.info(entry.path) }
+            catch { self.error = error.localizedDescription }
+        }
+    }
+
+    func applyChmod(_ entry: FileEntry, mode: String) {
+        let clean = mode.trimmingCharacters(in: .whitespaces)
+        guard clean.count == 3, clean.allSatisfy({ "01234567".contains($0) }) else {
+            error = "Mode harus 3 digit oktal, mis. 755"
+            return
+        }
+        Task {
+            do {
+                try await remote.chmod(entry.path, mode: clean)
+                load()
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    func deleteSelected() {
+        let targets = Array(selected)
+        selecting = false
+        selected = []
+        busyMessage = "Menghapus \(targets.count) item…"
+        Task {
+            for target in targets {
+                try? await remote.delete(target)
+            }
+            busyMessage = nil
+            load()
+        }
+    }
+
+    func compressSelected() {
+        let targets = Array(selected)
+        selecting = false
+        selected = []
+        busyMessage = "Mengompres \(targets.count) item…"
+        Task {
+            for target in targets {
+                _ = try? await remote.compress(target, format: "tar.gz")
+            }
+            busyMessage = nil
+            load()
         }
     }
 
