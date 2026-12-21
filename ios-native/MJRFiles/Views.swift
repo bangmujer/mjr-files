@@ -127,24 +127,24 @@ struct HostsView: View {
                 ProfileEditor(profile: nil)
             }
             .alert("Ganti Nama Akun", isPresented: Binding(
-            get: { renaming != nil },
-            set: { if !$0 { renaming = nil } })) {
-            TextField("Nama", text: $renameName)
-            Button("Batal", role: .cancel) { renaming = nil }
-            Button("Simpan") {
-                if var profile = renaming {
-                    let name = renameName.trimmingCharacters(in: .whitespaces)
-                    if !name.isEmpty {
-                        profile.name = name
-                        store.upsert(profile)
+                get: { renaming != nil },
+                set: { if !$0 { renaming = nil } })) {
+                TextField("Nama", text: $renameName)
+                Button("Batal", role: .cancel) { renaming = nil }
+                Button("Simpan") {
+                    if var profile = renaming {
+                        let name = renameName.trimmingCharacters(in: .whitespaces)
+                        if !name.isEmpty {
+                            profile.name = name
+                            store.upsert(profile)
+                        }
                     }
+                    renaming = nil
                 }
-                renaming = nil
+            } message: {
+                Text("Contoh: SFTP - Scout, Backend - Vex. Nama ini tampil di Hosts, Terminal, Metrics, dan Container.")
             }
-        } message: {
-            Text("Contoh: SFTP - Scout, Backend - Vex. Nama ini tampil di Hosts, Terminal, Metrics, dan Container.")
-        }
-        .sheet(item: $editing) { profile in
+            .sheet(item: $editing) { profile in
                 ProfileEditor(profile: profile)
             }
             .overlay {
@@ -205,7 +205,6 @@ struct ProfileEditor: View {
                             get: { String(draft.port) },
                             set: { draft.port = Int($0.filter { $0.isNumber }) ?? 22 }))
                             .keyboardType(.numberPad)
-                            .keyboardType(.numberPad)
                         TextField("User", text: $draft.user)
                             .textInputAutocapitalization(.never)
                         SecureField("Password (kosongkan bila pakai key)", text: $draft.password)
@@ -253,6 +252,90 @@ struct ProfileEditor: View {
     }
 }
 
+// MARK: - Safety Templates Sheet
+
+struct SafetyTemplatesSheet: View {
+    let remote: Remote
+    let onDone: (String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var items: [BindmountTemplateStatus] = []
+    @State private var busy = false
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let error {
+                    Text(error).foregroundStyle(.red).font(.footnote)
+                }
+                ForEach(items) { item in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.key).font(.headline)
+                            Text(item.mounted ? "Mounted · active.json" : "Belum ter-mount")
+                                .font(.caption)
+                                .foregroundStyle(item.mounted ? .green : .secondary)
+                        }
+                        Spacer()
+                        if let preset = SafetyBindmountPreset(rawValue: item.key) {
+                            Button("Revert") {
+                                runAction("Revert \(item.key) selesai.") {
+                                    _ = try await remote.revertBindmountTemplates(presets: [preset])
+                                }
+                            }
+                            .disabled(busy)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Safety Templates")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Tutup") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Apply All") {
+                        runAction("Semua template safety di-apply & remount.") {
+                            _ = try await remote.applyBindmountTemplates(remount: true)
+                        }
+                    }
+                    .disabled(busy)
+                }
+            }
+            .overlay {
+                if busy && items.isEmpty { ProgressView() }
+            }
+            .task { await refresh() }
+        }
+    }
+
+    private func refresh() async {
+        busy = true
+        defer { busy = false }
+        do {
+            items = try await remote.fetchBindmountTemplates()
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func runAction(_ message: String, _ block: @escaping () async throws -> Void) {
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                try await block()
+                await refresh()
+                onDone(message)
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+}
+
 // MARK: - Browser
 
 struct BrowserView: View {
@@ -286,6 +369,7 @@ struct BrowserView: View {
     @State var showImporter = false
     @State var bindPaths: Set<String> = []
     @State var showBindList = false
+    @State var showSafetyTemplates = false
     @State var diffEntry: FileEntry?
     @State var diffPath = ""
     @State var diffText: String?
@@ -390,6 +474,11 @@ struct BrowserView: View {
                     Button("Bind mount aktif (\(bindPaths.count))") {
                         showBindList = true
                     }
+                    if profile.isApi {
+                        Button("Safety Templates") {
+                            showSafetyTemplates = true
+                        }
+                    }
                     Button("Muat ulang") { load() }
                 } label: { Image(systemName: "ellipsis.circle") }
             }
@@ -437,6 +526,12 @@ struct BrowserView: View {
                     }
                 }
                 .navigationTitle("Bind mount aktif")
+            }
+        }
+        .sheet(isPresented: $showSafetyTemplates) {
+            SafetyTemplatesSheet(remote: remote) { message in
+                bindMessage = message
+                load()
             }
         }
         .sheet(item: $previewEntry) { entry in
@@ -924,7 +1019,6 @@ struct BrowserView: View {
         }
     }
 
-    /// Compress folder jadi zip lalu buka share sheet buat simpan ke Files.
     func extract(_ entry: FileEntry) {
         busyMessage = "Mengekstrak \(entry.name)…"
         Task {
@@ -1074,7 +1168,6 @@ struct ShareSheet: UIViewControllerRepresentable {
     }
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
-
 
 struct PreviewView: View {
     let profile: HostProfile
