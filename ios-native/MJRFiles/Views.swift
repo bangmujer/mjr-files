@@ -47,6 +47,43 @@ struct ProfileRow: View {
 
 // MARK: - Hosts / SFTP
 
+struct RenameAccountModifier: ViewModifier {
+    @EnvironmentObject var store: Store
+    let profile: HostProfile
+    @State var showRename = false
+    @State var newName = ""
+
+    func body(content: Content) -> some View {
+        content
+            .contextMenu {
+                Button {
+                    newName = profile.name
+                    showRename = true
+                } label: { Label("Ganti Nama", systemImage: "pencil") }
+            }
+            .alert("Ganti Nama Akun", isPresented: $showRename) {
+                TextField("Nama", text: $newName)
+                Button("Batal", role: .cancel) {}
+                Button("Simpan") {
+                    let name = newName.trimmingCharacters(in: .whitespaces)
+                    if !name.isEmpty {
+                        var updated = profile
+                        updated.name = name
+                        store.save(updated)
+                    }
+                }
+            } message: {
+                Text("Contoh: SFTP - Scout, Backend - Vex. Nama ini tampil di Hosts, Terminal, Metrics, dan Container.")
+            }
+    }
+}
+
+extension View {
+    func renameAccount(_ profile: HostProfile) -> some View {
+        modifier(RenameAccountModifier(profile: profile))
+    }
+}
+
 struct HostsView: View {
     @EnvironmentObject var store: Store
     @State private var editing: HostProfile?
@@ -63,6 +100,10 @@ struct HostsView: View {
                             ProfileRow(profile: profile)
                         }
                         .contextMenu {
+                            Button("Ganti Nama") {
+                                renameName = profile.name
+                                renaming = profile
+                            }
                             Button("Atur ulang") { editing = profile }
                             Button("Hapus", role: .destructive) { store.delete(profile) }
                         }
@@ -82,7 +123,25 @@ struct HostsView: View {
             .sheet(isPresented: $adding) {
                 ProfileEditor(profile: nil)
             }
-            .sheet(item: $editing) { profile in
+            .alert("Ganti Nama Akun", isPresented: Binding(
+            get: { renaming != nil },
+            set: { if !$0 { renaming = nil } })) {
+            TextField("Nama", text: $renameName)
+            Button("Batal", role: .cancel) { renaming = nil }
+            Button("Simpan") {
+                if var profile = renaming {
+                    let name = renameName.trimmingCharacters(in: .whitespaces)
+                    if !name.isEmpty {
+                        profile.name = name
+                        store.save(profile)
+                    }
+                }
+                renaming = nil
+            }
+        } message: {
+            Text("Contoh: SFTP - Scout, Backend - Vex. Nama ini tampil di Hosts, Terminal, Metrics, dan Container.")
+        }
+        .sheet(item: $editing) { profile in
                 ProfileEditor(profile: profile)
             }
             .overlay {

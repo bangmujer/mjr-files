@@ -190,6 +190,7 @@ struct TerminalListView: View {
                         NavigationLink {
                             TerminalView(profile: profile)
                         } label: { ProfileRow(profile: profile) }
+                        .renameAccount(profile)
                     }
                 }
             }
@@ -413,6 +414,7 @@ struct MetricCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             ProfileRow(profile: profile)
+                .renameAccount(profile)
             Text(stats?.os ?? profile.detail)
                 .font(.caption).foregroundStyle(.secondary)
             if let uptime = stats?.uptime {
@@ -462,6 +464,7 @@ struct ContainerView: View {
                         NavigationLink {
                             VpsView(profile: profile)
                         } label: { ProfileRow(profile: profile) }
+                        .renameAccount(profile)
                     }
                 }
             }
@@ -603,7 +606,7 @@ struct SettingsView: View {
                                    "\(quickCommands.count) perintah siap pakai")
                     }
                     NavigationLink {
-                        List(store.profiles) { ProfileRow(profile: $0) }
+                        List(store.profiles) { ProfileRow(profile: $0).renameAccount($0) }
                             .navigationTitle("SFTP Settings")
                     } label: {
                         settingRow("folder", .orange, "SFTP Settings",
