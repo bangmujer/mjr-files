@@ -69,7 +69,7 @@ struct RenameAccountModifier: ViewModifier {
                     if !name.isEmpty {
                         var updated = profile
                         updated.name = name
-                        store.save(updated)
+                        store.upsert(updated)
                     }
                 }
             } message: {
@@ -88,6 +88,8 @@ struct HostsView: View {
     @EnvironmentObject var store: Store
     @State private var editing: HostProfile?
     @State private var adding = false
+    @State private var renaming: HostProfile?
+    @State private var renameName = ""
 
     var body: some View {
         NavigationStack {
@@ -133,7 +135,7 @@ struct HostsView: View {
                     let name = renameName.trimmingCharacters(in: .whitespaces)
                     if !name.isEmpty {
                         profile.name = name
-                        store.save(profile)
+                        store.upsert(profile)
                     }
                 }
                 renaming = nil
