@@ -289,6 +289,10 @@ struct SafetyTemplatesSheet: View {
     @State private var busy = false
     @State private var error: String?
 
+    @State private var systemdServiceName = "mjr-safety-restore.service"
+    @State private var systemdCacheDir = "/var/lib/mjr-safety-cache"
+    @State private var systemdStatusText = ""
+
     @State private var browseTarget: BrowseTarget?
     @State private var browsePath = "/"
     @State private var browseEntries: [FileEntry] = []
@@ -420,6 +424,37 @@ struct SafetyTemplatesSheet: View {
                         }
                     }
                 }
+
+                Section("Auto-Restore (systemd)") {
+                    TextField("Nama service", text: $systemdServiceName)
+                        .font(.caption.monospaced())
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                    TextField("Folder cache persisten VM", text: $systemdCacheDir)
+                        .font(.caption.monospaced())
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+
+                    Button("Sync Cache ke VM & Aktifkan systemd") {
+                        installSystemdRestore()
+                    }
+                    .disabled(busy)
+
+                    Button("Cek Status systemd") {
+                        runAction("Status systemd diperbarui.") {
+                            systemdStatusText = try await remote.systemdRestoreStatus(serviceName: systemdServiceName)
+                        }
+                    }
+                    .disabled(busy)
+
+                    if !systemdStatusText.isEmpty {
+                        Text(systemdStatusText)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                    }
+                } footer: {
+                    Text("Membutuhkan VM berbasis systemd dengan /etc/systemd/system writable. Jika VM bukan systemd, pakai entrypoint/startup script runtime.")
+                }
             }
             .navigationTitle("Safety Templates")
             .toolbar {
@@ -505,6 +540,45 @@ struct SafetyTemplatesSheet: View {
                 refreshLocalState()
                 await refreshRemote()
             }
+        }
+    }
+
+    private func installSystemdRestore() {
+        saveAllPaths()
+        let cacheBase = systemdCacheDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "/var/lib/mjr-safety-cache"
+            : systemdCacheDir.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var entries: [(source: String, target: String)] = []
+        for preset in SafetyBindmountPreset.allCases {
+            let status = items.first(where: { $0.key == preset.rawValue })
+            let target = currentPath(for: preset, fallback: status).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !target.isEmpty && LocalTemplateStore.hasLocal(preset) {
+                let src = cacheBase.hasSuffix("/") ? cacheBase + preset.title : cacheBase + "/" + preset.title
+                entries.append((source: src, target: target))
+            }
+        }
+        for item in customFiles {
+            let target = item.targetPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !target.isEmpty && LocalTemplateStore.loadCustomData(item) != nil {
+                let src = cacheBase.hasSuffix("/") ? cacheBase + item.fileName : cacheBase + "/" + item.fileName
+                entries.append((source: src, target: target))
+            }
+        }
+
+        guard !entries.isEmpty else {
+            error = "Belum ada file dengan cache lokal + path tujuan yang terisi."
+            return
+        }
+
+        runAction("Cache disync & systemd \(systemdServiceName) diaktifkan.") {
+            let count = try await remote.syncSafetyCacheToPersistentDir(remoteDir: cacheBase, customFiles: customFiles)
+            let out = try await remote.installSystemdRestore(
+                serviceName: systemdServiceName,
+                cacheDir: cacheBase,
+                entries: entries
+            )
+            systemdStatusText = "Synced \(count) files\n" + out
         }
     }
 
