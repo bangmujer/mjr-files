@@ -74,6 +74,36 @@ struct BindmountTemplateStatus: Identifiable {
     let mounted: Bool
 }
 
+struct CustomTemplateItem: Identifiable, Codable, Equatable {
+    let id: String
+    var fileName: String
+    var targetPath: String
+    var remountAfterPush: Bool = false
+}
+
+enum SafetyPathCheckState {
+    case unknown
+    case ok
+    case missingParent
+    case invalid
+}
+
+struct SafetyPathCheckResult {
+    let state: SafetyPathCheckState
+    let detail: String
+}
+
+func parentDirPath(of rawPath: String) -> String {
+    let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty || trimmed == "/" { return "/" }
+    var clean = trimmed
+    while clean.count > 1 && clean.hasSuffix("/") {
+        clean.removeLast()
+    }
+    let parent = (clean as NSString).deletingLastPathComponent
+    return parent.isEmpty ? "/" : parent
+}
+
 enum LocalTemplateStore {
     static let allowedNames: [String: SafetyBindmountPreset] = [
         "model_refusal_response.md": .modelRefusalResponse,
@@ -82,12 +112,19 @@ enum LocalTemplateStore {
     ]
 
     private static let pathPrefsKey = "safety_template_target_paths_v1"
+    private static let customItemsKey = "safety_custom_template_items_v1"
 
     static func dir() throws -> URL {
         let base = try FileManager.default.url(
             for: .applicationSupportDirectory, in: .userDomainMask,
             appropriateFor: nil, create: true)
         let folder = base.appendingPathComponent("SafetyTemplates", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
+    static func customCacheDir() throws -> URL {
+        let folder = try dir().appendingPathComponent("Custom", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return folder
     }
@@ -105,6 +142,58 @@ enum LocalTemplateStore {
             imported.append(preset)
         }
         return imported
+    }
+
+    static func importCustomFiles(_ urls: [URL]) throws -> [CustomTemplateItem] {
+        let cacheDir = try customCacheDir()
+        var items = savedCustomItems()
+        var added: [CustomTemplateItem] = []
+
+        for url in urls {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            let rawName = url.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !rawName.isEmpty else { continue }
+            let data = try Data(contentsOf: url)
+            let id = UUID().uuidString
+            let cachedFile = cacheDir.appendingPathComponent("\(id)_\(rawName)")
+            try data.write(to: cachedFile, options: .atomic)
+
+            let item = CustomTemplateItem(id: id, fileName: rawName, targetPath: "", remountAfterPush: false)
+            items.append(item)
+            added.append(item)
+        }
+        saveCustomItems(items)
+        return added
+    }
+
+    static func loadCustomData(_ item: CustomTemplateItem) -> Data? {
+        guard let cacheDir = try? customCacheDir() else { return nil }
+        let file = cacheDir.appendingPathComponent("\(item.id)_\(item.fileName)")
+        return try? Data(contentsOf: file)
+    }
+
+    static func deleteCustomItem(_ item: CustomTemplateItem) {
+        if let cacheDir = try? customCacheDir() {
+            let file = cacheDir.appendingPathComponent("\(item.id)_\(item.fileName)")
+            try? FileManager.default.removeItem(at: file)
+        }
+        var items = savedCustomItems()
+        items.removeAll { $0.id == item.id }
+        saveCustomItems(items)
+    }
+
+    static func savedCustomItems() -> [CustomTemplateItem] {
+        guard let data = UserDefaults.standard.data(forKey: customItemsKey),
+              let decoded = try? JSONDecoder().decode([CustomTemplateItem].self, from: data)
+        else { return [] }
+        return decoded
+    }
+
+    static func saveCustomItems(_ items: [CustomTemplateItem]) {
+        if let data = try? JSONEncoder().encode(items) {
+            UserDefaults.standard.set(data, forKey: customItemsKey)
+        }
     }
 
     static func load(_ preset: SafetyBindmountPreset) -> String? {
@@ -232,7 +321,6 @@ final class Remote {
         profile.apiBase.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     }
 
-    // API
     private func api(_ method: String, _ path: String, body: Data? = nil, isJSON: Bool = false) async throws -> Data {
         guard let url = URL(string: cleanBase + path) else {
             throw RemoteError.message("URL tidak valid")
@@ -272,7 +360,6 @@ final class Remote {
         return token
     }
 
-    // SSH (Citadel / SwiftNIO SSH, iOS-native)
     private func authMethod() throws -> SSHAuthenticationMethod {
         let key = profile.privateKey.trimmingCharacters(in: .whitespacesAndNewlines)
         if !key.isEmpty {
