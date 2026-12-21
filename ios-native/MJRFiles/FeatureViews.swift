@@ -1,6 +1,188 @@
 import SwiftUI
 import UIKit
 
+// MARK: - Diff sebelum simpan
+
+struct DiffHunk: Identifiable {
+    let id: Int
+    let oldLines: [String]
+    let newLines: [String]
+    let contextBefore: String?
+    let contextAfter: String?
+}
+
+enum DiffEngine {
+    // Hasil: daftar blok perubahan. apply memilih blok mana yang dipakai.
+    static func hunks(old: String, new: String) -> [DiffHunk] {
+        let a = old.components(separatedBy: "\n")
+        let b = new.components(separatedBy: "\n")
+        if a.count > 1500 || b.count > 1500 {
+            return [DiffHunk(id: 0, oldLines: a, newLines: b,
+                             contextBefore: nil, contextAfter: nil)]
+        }
+        // LCS
+        var dp = Array(repeating: Array(repeating: 0, count: b.count + 1),
+                       count: a.count + 1)
+        if a.count > 0 && b.count > 0 {
+            for i in stride(from: a.count - 1, through: 0, by: -1) {
+                for j in stride(from: b.count - 1, through: 0, by: -1) {
+                    dp[i][j] = a[i] == b[j]
+                        ? dp[i + 1][j + 1] + 1
+                        : max(dp[i + 1][j], dp[i][j + 1])
+                }
+            }
+        }
+        var ops: [(kind: String, line: String)] = []
+        var i = 0, j = 0
+        while i < a.count && j < b.count {
+            if a[i] == b[j] { ops.append((" ", a[i])); i += 1; j += 1 }
+            else if dp[i + 1][j] >= dp[i][j + 1] {
+                ops.append(("-", a[i])); i += 1
+            } else { ops.append(("+", b[j])); j += 1 }
+        }
+        while i < a.count { ops.append(("-", a[i])); i += 1 }
+        while j < b.count { ops.append(("+", b[j])); j += 1 }
+        var result: [DiffHunk] = []
+        var idx = 0
+        while idx < ops.count {
+            if ops[idx].kind == " " { idx += 1; continue }
+            let before = idx > 0 ? ops[idx - 1].line : nil
+            var oldLines: [String] = []
+            var newLines: [String] = []
+            while idx < ops.count && ops[idx].kind != " " {
+                if ops[idx].kind == "-" { oldLines.append(ops[idx].line) }
+                else { newLines.append(ops[idx].line) }
+                idx += 1
+            }
+            let after = idx < ops.count ? ops[idx].line : nil
+            result.append(DiffHunk(id: result.count, oldLines: oldLines,
+                                   newLines: newLines,
+                                   contextBefore: before, contextAfter: after))
+        }
+        return result
+    }
+
+    static func apply(old: String, new: String, accepted: Set<Int>) -> String {
+        let a = old.components(separatedBy: "\n")
+        let b = new.components(separatedBy: "\n")
+        if a.count > 1500 || b.count > 1500 {
+            return accepted.contains(0) ? new : old
+        }
+        var dp = Array(repeating: Array(repeating: 0, count: b.count + 1),
+                       count: a.count + 1)
+        if a.count > 0 && b.count > 0 {
+            for i in stride(from: a.count - 1, through: 0, by: -1) {
+                for j in stride(from: b.count - 1, through: 0, by: -1) {
+                    dp[i][j] = a[i] == b[j]
+                        ? dp[i + 1][j + 1] + 1
+                        : max(dp[i + 1][j], dp[i][j + 1])
+                }
+            }
+        }
+        var out: [String] = []
+        var i = 0, j = 0, hunk = -1
+        var inHunk = false
+        while i < a.count && j < b.count {
+            if a[i] == b[j] {
+                out.append(a[i]); i += 1; j += 1; inHunk = false
+            } else if dp[i + 1][j] >= dp[i][j + 1] {
+                if !inHunk { hunk += 1; inHunk = true }
+                if !accepted.contains(hunk) { out.append(a[i]) }
+                i += 1
+            } else {
+                if !inHunk { hunk += 1; inHunk = true }
+                if accepted.contains(hunk) { out.append(b[j]) }
+                j += 1
+            }
+        }
+        while i < a.count {
+            if !inHunk { hunk += 1; inHunk = true }
+            if !accepted.contains(hunk) { out.append(a[i]) }
+            i += 1
+        }
+        while j < b.count {
+            if !inHunk { hunk += 1; inHunk = true }
+            if accepted.contains(hunk) { out.append(b[j]) }
+            j += 1
+        }
+        return out.joined(separator: "\n")
+    }
+}
+
+struct DiffSheet: View {
+    @Environment(\.dismiss) var dismiss
+    let old: String
+    let new: String
+    let onSave: (String) -> Void
+    @State var accepted: Set<Int> = []
+    var hunks: [DiffHunk] { DiffEngine.hunks(old: old, new: new) }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Text("\(hunks.count) blok perubahan. Centang blok yang jadi disimpan, yang tidak dicentang dibatalkan.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    HStack {
+                        Button("Pilih semua") {
+                            accepted = Set(hunks.map(\.id))
+                        }
+                        Spacer()
+                        Button("Batalkan semua") { accepted = [] }
+                    }
+                }
+                ForEach(hunks) { hunk in
+                    Section {
+                        Toggle("Simpan blok ini", isOn: Binding(
+                            get: { accepted.contains(hunk.id) },
+                            set: { on in
+                                if on { accepted.insert(hunk.id) }
+                                else { accepted.remove(hunk.id) }
+                            }))
+                        if let before = hunk.contextBefore {
+                            diffLine(" ", before, .secondary)
+                        }
+                        ForEach(Array(hunk.oldLines.enumerated()), id: \.offset) { _, line in
+                            diffLine("-", line, .red)
+                        }
+                        ForEach(Array(hunk.newLines.enumerated()), id: \.offset) { _, line in
+                            diffLine("+", line, .green)
+                        }
+                        if let after = hunk.contextAfter {
+                            diffLine(" ", after, .secondary)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Diff sebelum simpan")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Batal") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Simpan \(accepted.count)/\(hunks.count)") {
+                        onSave(DiffEngine.apply(old: old, new: new,
+                                                accepted: accepted))
+                        dismiss()
+                    }
+                    .disabled(accepted.isEmpty)
+                }
+            }
+            .onAppear { accepted = Set(hunks.map(\.id)) }
+        }
+    }
+
+    func diffLine(_ sign: String, _ line: String, _ color: Color) -> some View {
+        Text("\(sign) \(line.isEmpty ? " " : line)")
+            .font(.caption.monospaced())
+            .foregroundStyle(color)
+            .textSelection(.enabled)
+            .listRowBackground(color.opacity(0.08))
+    }
+}
+
 // MARK: - Editor
 
 struct EditorView: View {
@@ -16,6 +198,7 @@ struct EditorView: View {
     @State var find = ""
     @State var replace = ""
     @State var showFind = false
+    @State var showDiff = false
 
     var dirty: Bool { text != loaded }
     var lineCol: (Int, Int) {
@@ -92,7 +275,7 @@ struct EditorView: View {
                 Button("Done") { dismiss() }
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Button(saving ? "Menyimpan…" : "Save") { save() }
+                Button(saving ? "Menyimpan…" : "Save") { showDiff = true }
                     .disabled(!dirty || saving)
                 Menu {
                     Button("Cari & ganti") { showFind.toggle() }
@@ -100,6 +283,12 @@ struct EditorView: View {
                     Button("Font +") { fontSize = min(22, fontSize + 1) }
                     Button("Font −") { fontSize = max(10, fontSize - 1) }
                 } label: { Image(systemName: "ellipsis.circle") }
+            }
+        }
+        .sheet(isPresented: $showDiff) {
+            DiffSheet(old: loaded, new: text) { result in
+                text = result
+                save()
             }
         }
         .task { load() }
