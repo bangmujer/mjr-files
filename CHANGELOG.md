@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.3.0 — 2026-12-21
+
+- Terminal memeriksa login dulu sebelum masuk: layar Memeriksa
+  login, kalau auth gagal tampil pesan error lengkap dengan tombol
+  Coba lagi, kalau login public key/password beres otomatis masuk
+  terminal dengan user dan hostname server.
+
 ## v0.2.9 — 2026-12-21
 
 - Akun bisa diganti namanya langsung: tekan lama akun di Hosts,
