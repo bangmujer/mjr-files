@@ -278,6 +278,9 @@ class Handler(BaseHTTPRequestHandler):
                 ("POST", "/api/compress"): self.handle_compress,
                 ("GET", "/api/info"): lambda: self.handle_info(query),
                 ("POST", "/api/chmod"): self.handle_chmod,
+                ("POST", "/api/bindmount"): self.handle_bindmount,
+                ("POST", "/api/unbind"): self.handle_unbind,
+                ("GET", "/api/bindmounts"): self.handle_bindmounts,
                 ("DELETE", "/api/delete"): lambda: self.handle_delete(query),
                 ("POST", "/api/terminal/ticket"):
                     self.handle_terminal_ticket,
@@ -522,6 +525,59 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(400, "mode harus 3 digit oktal, mis. 755")
         target.chmod(int(mode, 8))
         self.send_json(200, {"path": rel_of(target), "mode": mode})
+
+    def _bind_allowed(self, target):
+        import os
+        text = str(target)
+        denied = ("/opt/hatch-private", "/opt/hatch/bin")
+        if any(text == d or text.startswith(d + "/") for d in denied):
+            raise ApiError(403, "folder ini tidak boleh di-bind mount")
+        if not target.is_dir():
+            raise ApiError(400, "hanya folder yang bisa di-bind mount")
+        return text
+
+    def handle_bindmount(self):
+        import os
+        import shutil
+        import subprocess
+
+        data = self.read_json()
+        target = jail(data.get("path", ""))
+        text = self._bind_allowed(target)
+        home = Path(os.environ.get("HOME", "/home/hatch"))
+        copy_dir = home / "workspace" / "bindmount" / text.strip("/").replace("/", "_")
+        if not copy_dir.exists():
+            copy_dir.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(target, copy_dir, symlinks=True)
+        result = subprocess.run(
+            ["mount", "--bind", str(copy_dir), text],
+            capture_output=True, text=True)
+        if result.returncode != 0:
+            raise ApiError(500, "mount gagal: " + (result.stderr or result.stdout).strip())
+        self.send_json(200, {"path": text, "copy": str(copy_dir)})
+
+    def handle_unbind(self):
+        import subprocess
+
+        data = self.read_json()
+        target = jail(data.get("path", ""))
+        text = self._bind_allowed(target)
+        result = subprocess.run(["umount", text],
+                                capture_output=True, text=True)
+        if result.returncode != 0:
+            raise ApiError(500, "umount gagal: " + (result.stderr or result.stdout).strip())
+        self.send_json(200, {"path": text})
+
+    def handle_bindmounts(self):
+        mounts = []
+        try:
+            for line in Path("/proc/mounts").read_text().splitlines():
+                parts = line.split()
+                if len(parts) >= 2 and "bindmount" in parts[0]:
+                    mounts.append({"copy": parts[0], "path": parts[1]})
+        except OSError:
+            pass
+        self.send_json(200, {"mounts": mounts})
 
     def handle_delete(self, query):
         target = jail(unquote(query.get("path", "")))
