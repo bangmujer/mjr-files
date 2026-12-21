@@ -77,7 +77,7 @@ struct BindmountTemplateStatus: Identifiable {
 struct CustomTemplateItem: Identifiable, Codable, Equatable {
     let id: String
     var fileName: String
-    var targetPath: String
+    var targetPath: String = ""
     var remountAfterPush: Bool = false
 }
 
@@ -771,6 +771,92 @@ final class Remote {
         let data = try await api("POST", "/api/bindmount/templates/revert", body: body, isJSON: true)
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
         return (json["reverted"] as? [Any])?.count ?? 0
+    }
+
+    func syncSafetyCacheToPersistentDir(
+        remoteDir: String = "/var/lib/mjr-safety-cache",
+        customFiles: [CustomTemplateItem]
+    ) async throws -> Int {
+        var synced = 0
+        _ = try await run("mkdir -p \(shellQuote(remoteDir))")
+
+        for preset in SafetyBindmountPreset.allCases {
+            if let content = LocalTemplateStore.load(preset),
+               let data = content.data(using: .utf8) {
+                let dest = remoteDir.hasSuffix("/") ? remoteDir + preset.title : remoteDir + "/" + preset.title
+                try await upload(data, to: dest)
+                synced += 1
+            }
+        }
+
+        for item in customFiles {
+            if let data = LocalTemplateStore.loadCustomData(item) {
+                let dest = remoteDir.hasSuffix("/") ? remoteDir + item.fileName : remoteDir + "/" + item.fileName
+                try await upload(data, to: dest)
+                synced += 1
+            }
+        }
+        return synced
+    }
+
+    func installSystemdRestore(
+        serviceName: String = "mjr-safety-restore.service",
+        cacheDir: String = "/var/lib/mjr-safety-cache",
+        entries: [(source: String, target: String)]
+    ) async throws -> String {
+        let lines = entries.map { item in
+            "mkdir -p \"$(dirname \(shellQuote(item.target)))\" && cp -f \(shellQuote(item.source)) \(shellQuote(item.target))"
+        }.joined(separator: "\n")
+
+        let script = """
+        #!/usr/bin/env bash
+        set -euo pipefail
+        \(lines)
+        """
+
+        let unit = """
+        [Unit]
+        Description=Restore MJR Safety Templates
+        After=local-fs.target
+
+        [Service]
+        Type=oneshot
+        ExecStart=/usr/local/bin/mjr-restore-safety.sh
+
+        [Install]
+        WantedBy=multi-user.target
+        """
+
+        let cmd = """
+        mkdir -p \(shellQuote(cacheDir))
+        cat <<'EOF' > /usr/local/bin/mjr-restore-safety.sh
+        \(script)
+        EOF
+        chmod +x /usr/local/bin/mjr-restore-safety.sh
+        cat <<'EOF' > /etc/systemd/system/\(serviceName)
+        \(unit)
+        EOF
+        systemctl daemon-reload
+        systemctl enable \(serviceName)
+        systemctl is-enabled \(serviceName)
+        """
+
+        if profile.isApi {
+            let body = try JSONSerialization.data(withJSONObject: ["command": cmd])
+            let data = try await api("POST", "/api/exec", body: body, isJSON: true)
+            return String(data: data, encoding: .utf8) ?? "OK"
+        }
+        return try await run(cmd)
+    }
+
+    func systemdRestoreStatus(serviceName: String = "mjr-safety-restore.service") async throws -> String {
+        let cmd = "systemctl is-enabled \(serviceName) 2>&1; systemctl status \(serviceName) --no-pager 2>&1 | head -n 12"
+        if profile.isApi {
+            let body = try JSONSerialization.data(withJSONObject: ["command": cmd])
+            let data = try await api("POST", "/api/exec", body: body, isJSON: true)
+            return String(data: data, encoding: .utf8) ?? ""
+        }
+        return try await run(cmd)
     }
 
     func run(_ command: String) async throws -> String {
