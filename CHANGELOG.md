@@ -12,6 +12,10 @@
   grafik batang mini, uptime, dan logo distro terdeteksi
   otomatis dari /etc/os-release (Ubuntu oranye). Diambil
   otomatis saat tab dibuka, refresh tiap 5 detik.
+- Fitur Script di tab More gaya NeoServer: tab Script/Group,
+  pencarian nama/code, Add Script (nama, group, code),
+  jalankan satu script ke banyak server sekaligus dengan
+  hasil per server.
 - Toolbar browser diringkas: ikon dashboard dihapus, judul
   cukup nama folder dan bisa diketuk untuk breadcrumb
   (folder induk, /, Copy Path, Bookmarks & Recent).

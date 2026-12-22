@@ -1397,6 +1397,12 @@ struct SettingsView: View {
             List {
                 Section(header: Text("Features")) {
                     NavigationLink {
+                        ScriptLibraryView()
+                    } label: {
+                        settingRow("terminal.fill", .green, "Script",
+                                   "Script & Group, jalankan ke banyak server")
+                    }
+                    NavigationLink {
                         List(quickCommands, id: \.0) { item in
                             VStack(alignment: .leading) {
                                 Text(item.0)
@@ -1632,6 +1638,300 @@ struct CodeEditorView: UIViewRepresentable {
             let visible = Int(editor.bounds.height / lineHeight) + 2
             gutter.text = (first..<(first + visible))
                 .map(String.init).joined(separator: "\n")
+        }
+    }
+}
+// MARK: - Script Library (gaya NeoServer: Script / Group)
+
+struct SavedScript: Identifiable, Codable {
+    var id = UUID().uuidString
+    var name: String
+    var code: String
+    var group: String = ""
+}
+
+struct ScriptLibraryView: View {
+    @EnvironmentObject var store: Store
+    @State var scripts: [SavedScript] = []
+    @State var tab = 0
+    @State var search = ""
+    @State var editing: SavedScript?
+    @State var adding = false
+    @State var running: SavedScript?
+
+    var filtered: [SavedScript] {
+        scripts.filter {
+            search.isEmpty
+                || $0.name.localizedCaseInsensitiveContains(search)
+                || $0.code.localizedCaseInsensitiveContains(search)
+        }
+    }
+    var groups: [String] {
+        Array(Set(scripts.map(\.group).filter { !$0.isEmpty })).sorted()
+    }
+
+    var body: some View {
+        Group {
+            if tab == 0 {
+                if scripts.isEmpty {
+                    ContentUnavailableView {
+                        Label("No Scripts Yet", systemImage: "terminal")
+                    } description: {
+                        Text("Save commands you run often and execute them on many servers with one tap.")
+                    } actions: {
+                        Button {
+                            adding = true
+                        } label: { Label("Add Script", systemImage: "plus") }
+                        .buttonStyle(.borderedProminent)
+                    }
+                } else {
+                    List {
+                        ForEach(filtered) { script in
+                            HStack(spacing: 12) {
+                                Image(systemName: "terminal.fill")
+                                    .foregroundStyle(.white)
+                                    .frame(width: 42, height: 42)
+                                    .background(Color.green.gradient,
+                                                in: RoundedRectangle(cornerRadius: 10))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(script.name).font(.headline)
+                                    Text(script.code)
+                                        .font(.caption.monospaced())
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                    if !script.group.isEmpty {
+                                        Text(script.group)
+                                            .font(.caption2)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color.blue.opacity(0.15),
+                                                        in: Capsule())
+                                    }
+                                }
+                                Spacer()
+                                Button {
+                                    running = script
+                                } label: {
+                                    Image(systemName: "play.circle.fill")
+                                        .font(.title2).foregroundStyle(.green)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .contentShape(Rectangle())
+                            .onTapGesture { editing = script }
+                        }
+                        .onDelete { offsets in
+                            let targets = offsets.map { filtered[$0].id }
+                            scripts.removeAll { targets.contains($0.id) }
+                            save()
+                        }
+                    }
+                }
+            } else {
+                List {
+                    if groups.isEmpty {
+                        Text("Belum ada group. Isi kolom Group saat Add Script.")
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(groups, id: \.self) { group in
+                        Section(group) {
+                            ForEach(scripts.filter { $0.group == group }) { script in
+                                HStack {
+                                    Text(script.name)
+                                    Spacer()
+                                    Button {
+                                        running = script
+                                    } label: {
+                                        Image(systemName: "play.circle.fill")
+                                            .foregroundStyle(.green)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                .contentShape(Rectangle())
+                                .onTapGesture { editing = script }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .searchable(text: $search, prompt: "Search name or code")
+        .navigationTitle("Script")
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                Picker("", selection: $tab) {
+                    Text("Script").tag(0)
+                    Text("Group").tag(1)
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 220)
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { adding = true } label: {
+                    Image(systemName: "plus")
+                }
+            }
+        }
+        .sheet(isPresented: $adding) {
+            ScriptEditor(script: SavedScript(name: "", code: "")) { saved in
+                scripts.append(saved)
+                save()
+            }
+        }
+        .sheet(item: $editing) { script in
+            ScriptEditor(script: script) { saved in
+                if let index = scripts.firstIndex(where: { $0.id == saved.id }) {
+                    scripts[index] = saved
+                }
+                save()
+            }
+        }
+        .sheet(item: $running) { script in
+            ScriptRunView(script: script)
+        }
+        .task { load() }
+    }
+
+    func load() {
+        if let data = UserDefaults.standard.data(forKey: "scripts_v1"),
+           let decoded = try? JSONDecoder().decode(
+               [SavedScript].self, from: data) {
+            scripts = decoded
+        }
+    }
+    func save() {
+        if let data = try? JSONEncoder().encode(scripts) {
+            UserDefaults.standard.set(data, forKey: "scripts_v1")
+        }
+    }
+}
+
+struct ScriptEditor: View {
+    @Environment(\.dismiss) var dismiss
+    @State var script: SavedScript
+    let onSave: (SavedScript) -> Void
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Nama") {
+                    TextField("Nama script", text: $script.name)
+                    TextField("Group (opsional)", text: $script.group)
+                }
+                Section("Code") {
+                    TextEditor(text: $script.code)
+                        .font(.callout.monospaced())
+                        .frame(minHeight: 180)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                }
+            }
+            .navigationTitle(script.name.isEmpty ? "Add Script" : "Edit Script")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Batal") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Simpan") {
+                        onSave(script)
+                        dismiss()
+                    }
+                    .disabled(script.name.trimmingCharacters(
+                        in: .whitespaces).isEmpty
+                        || script.code.trimmingCharacters(
+                            in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+    }
+}
+
+struct ScriptRunView: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) var dismiss
+    let script: SavedScript
+    @State var selected: Set<String> = []
+    @State var results: [(name: String, output: String, ok: Bool)] = []
+    @State var running = false
+
+    var servers: [HostProfile] { store.profiles.filter { !$0.isApi } }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Code") {
+                    Text(script.code).font(.caption.monospaced())
+                }
+                Section("Jalankan di server") {
+                    ForEach(servers) { profile in
+                        Button {
+                            if selected.contains(profile.id) {
+                                selected.remove(profile.id)
+                            } else {
+                                selected.insert(profile.id)
+                            }
+                        } label: {
+                            HStack {
+                                Image(systemName: selected.contains(profile.id)
+                                      ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(
+                                        selected.contains(profile.id)
+                                            ? .green : .secondary)
+                                Text(profile.name).foregroundStyle(.primary)
+                                Spacer()
+                                Text(profile.detail)
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+                if !results.isEmpty {
+                    Section("Hasil") {
+                        ForEach(Array(results.enumerated()), id: \.offset) { _, result in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Label(result.name,
+                                      systemImage: result.ok
+                                          ? "checkmark.circle.fill"
+                                          : "xmark.circle.fill")
+                                    .foregroundStyle(result.ok ? .green : .red)
+                                    .font(.headline)
+                                Text(result.output)
+                                    .font(.caption.monospaced())
+                                    .textSelection(.enabled)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle(script.name)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Tutup") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(running ? "Menjalankan…" : "Run") { run() }
+                        .disabled(running || selected.isEmpty)
+                }
+            }
+        }
+    }
+
+    func run() {
+        running = true
+        results = []
+        Task {
+            for profile in servers where selected.contains(profile.id) {
+                do {
+                    let output = try await Remote(profile: profile)
+                        .run(script.code)
+                    results.append((profile.name, output, true))
+                } catch {
+                    results.append((profile.name,
+                                    error.localizedDescription, false))
+                }
+            }
+            running = false
         }
     }
 }
