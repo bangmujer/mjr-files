@@ -659,20 +659,49 @@ struct TerminalView: View {
 // MARK: - Metrics / VPS / Container
 
 struct Stats {
-    var os = "-", uptime = "-", cpu: Double?, cores = "-"
+    var os = "-", osId = "", uptimeSec: Double?
+    var cpu: Double?, cores = "-"
     var mem: Double?, memTotal = "-", disk: Double?, diskTotal = "-"
+    var netDown: Double?, netUp: Double?
+    var ioRead: Double?, ioWrite: Double?
+
+    var uptimeText: String {
+        guard let s = uptimeSec else { return "Uptime —" }
+        let total = Int(s)
+        let d = total / 86400, h = total % 86400 / 3600, m = total % 3600 / 60
+        if d > 0 { return "Uptime \(d)d \(h)h \(m)m" }
+        if h > 0 { return "Uptime \(h)h \(m)m" }
+        return "Uptime \(m)m"
+    }
 }
 
 func fetchStats(_ profile: HostProfile) async throws -> Stats {
-    let out = try await Remote(profile: profile).run(
-        "echo \"OS=$(. /etc/os-release 2>/dev/null; echo $PRETTY_NAME)\"; "
-        + "echo \"UPTIME=$(uptime -p)\"; "
-        + "echo \"CPU=$(top -bn1 | awk '/^%Cpu/{printf \"%.0f\", 100-$8}')\"; "
-        + "echo \"CORES=$(nproc)\"; "
-        + "echo \"MEM=$(free | awk '/^Mem:/{printf \"%.0f\", $3/$2*100}')\"; "
-        + "echo \"MEMTOTAL=$(free -g | awk '/^Mem:/{print $2\" GB\"}')\"; "
-        + "echo \"DISK=$(df / | awk 'NR==2{gsub(\"%\",\"\",$5); print $5}')\"; "
-        + "echo \"DISKTOTAL=$(df -h / | awk 'NR==2{print $2}')\"")
+    // Network & disk I/O adalah counter kumulatif; ambil dua sampel
+    // selisih 1 detik di server supaya dapat rate per detik.
+    let script = """
+    net() { awk 'NR>2 { gsub(":", " "); if ($1 != "lo") { rx += $2; tx += $10 } } END { print rx, tx }' /proc/net/dev; }
+    dsk() { awk '$3 ~ /^(sd[a-z]|vd[a-z]|xvd[a-z]|nvme[0-9]+n[0-9]+|mmcblk[0-9]+)$/ { r += $6; w += $10 } END { print r, w }' /proc/diskstats; }
+    set -- $(net); RX1=$1; TX1=$2
+    set -- $(dsk); DR1=$1; DW1=$2
+    sleep 1
+    set -- $(net); RX2=$1; TX2=$2
+    set -- $(dsk); DR2=$1; DW2=$2
+    . /etc/os-release 2>/dev/null
+    echo "OS=$PRETTY_NAME"
+    echo "OSID=$ID"
+    echo "UPTIMESEC=$(cut -d' ' -f1 /proc/uptime)"
+    echo "CPU=$(top -bn1 | awk '/^%Cpu/{printf "%.0f", 100-$8}')"
+    echo "CORES=$(nproc)"
+    echo "MEM=$(free | awk '/^Mem:/{printf "%.0f", $3/$2*100}')"
+    echo "MEMTOTAL=$(free -g | awk '/^Mem:/{print $2" GB"}')"
+    echo "DISK=$(df / | awk 'NR==2{gsub("%","",$5); print $5}')"
+    echo "DISKTOTAL=$(df -h / | awk 'NR==2{print $2}')"
+    echo "NETDOWN=$((RX2-RX1))"
+    echo "NETUP=$((TX2-TX1))"
+    echo "IOREAD=$(((DR2-DR1)*512))"
+    echo "IOWRITE=$(((DW2-DW1)*512))"
+    """
+    let out = try await Remote(profile: profile).run(script)
     var stats = Stats()
     for line in out.split(separator: "\n") {
         let parts = line.split(separator: "=", maxSplits: 1)
@@ -680,17 +709,89 @@ func fetchStats(_ profile: HostProfile) async throws -> Stats {
         let value = String(parts[1])
         switch parts[0] {
         case "OS": stats.os = value
-        case "UPTIME": stats.uptime = value
+        case "OSID": stats.osId = value
+        case "UPTIMESEC": stats.uptimeSec = Double(value)
         case "CPU": stats.cpu = Double(value)
         case "CORES": stats.cores = value
         case "MEM": stats.mem = Double(value)
         case "MEMTOTAL": stats.memTotal = value
         case "DISK": stats.disk = Double(value)
         case "DISKTOTAL": stats.diskTotal = value
+        case "NETDOWN": stats.netDown = Double(value)
+        case "NETUP": stats.netUp = Double(value)
+        case "IOREAD": stats.ioRead = Double(value)
+        case "IOWRITE": stats.ioWrite = Double(value)
         default: break
         }
     }
     return stats
+}
+
+func rateText(_ bytesPerSec: Double?) -> String {
+    guard let v = bytesPerSec else { return "—" }
+    if v < 1024 { return "\(Int(v)) B/s" }
+    if v < 1024 * 1024 { return String(format: "%.1f K/s", v / 1024) }
+    return String(format: "%.1f M/s", v / 1024 / 1024)
+}
+
+func ringColor(_ value: Double?) -> Color {
+    guard let v = value else { return .gray }
+    if v >= 90 { return .red }
+    if v >= 70 { return .orange }
+    return .green
+}
+
+// Logo distro terdeteksi otomatis dari /etc/os-release (ID).
+struct OSLogoView: View {
+    let osId: String
+    var body: some View {
+        ZStack {
+            Circle().fill(logoColor.opacity(0.22))
+            Circle().stroke(logoColor.opacity(0.5), lineWidth: 1)
+            if osId == "ubuntu" {
+                // Circle of Friends sederhana: ring + tiga titik.
+                ZStack {
+                    Circle().stroke(Color.orange, lineWidth: 3)
+                        .frame(width: 22, height: 22)
+                    ForEach(0..<3, id: \.self) { i in
+                        Circle().fill(Color.orange)
+                            .frame(width: 6, height: 6)
+                            .offset(y: -13)
+                            .rotationEffect(.degrees(Double(i) * 120))
+                    }
+                    Circle().fill(Color.orange).frame(width: 5, height: 5)
+                }
+            } else {
+                Image(systemName: logoSymbol)
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(logoColor)
+            }
+        }
+        .frame(width: 46, height: 46)
+    }
+
+    var logoColor: Color {
+        switch osId {
+        case "ubuntu": return .orange
+        case "debian": return .red
+        case "arch", "archlinux": return .blue
+        case "fedora": return .blue
+        case "centos", "rhel", "rocky", "almalinux": return .purple
+        case "alpine": return .teal
+        case "opensuse", "sles": return .green
+        default: return .gray
+        }
+    }
+
+    var logoSymbol: String {
+        switch osId {
+        case "debian": return "swirl.circle.righthalf.filled"
+        case "arch", "archlinux": return "triangle.fill"
+        case "fedora": return "f.circle.fill"
+        case "alpine": return "mountain.2.fill"
+        default: return "server.rack"
+        }
+    }
 }
 
 struct RingView: View {
@@ -698,24 +799,72 @@ struct RingView: View {
     let value: Double?
     let sub: String
     var body: some View {
-        VStack(spacing: 8) {
-            Text(label).font(.subheadline).foregroundStyle(.secondary)
+        VStack(spacing: 6) {
+            Text(label).font(.caption).foregroundStyle(.secondary)
             ZStack {
-                Circle().stroke(Color.secondary.opacity(0.2), lineWidth: 7)
+                Circle().stroke(Color.gray.opacity(0.25), lineWidth: 7)
                 Circle()
-                    .trim(from: 0, to: min(1, (value ?? 0) / 100))
-                    .stroke(.green, style: StrokeStyle(lineWidth: 7, lineCap: .round))
+                    .trim(from: 0, to: min(max((value ?? 0) / 100, 0), 1))
+                    .stroke(ringColor(value),
+                            style: StrokeStyle(lineWidth: 7, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                 Text(value.map { "\(Int($0))%" } ?? "—")
-                    .font(.headline).foregroundStyle(.green)
+                    .font(.callout.bold())
+                    .foregroundStyle(ringColor(value))
             }
-            .frame(width: 68, height: 68)
-            Text(sub).font(.caption).foregroundStyle(.secondary)
+            .frame(width: 62, height: 62)
+            Text(sub).font(.caption2).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 12)
-        .background(Color.secondary.opacity(0.08),
-                    in: RoundedRectangle(cornerRadius: 16))
+        .padding(.vertical, 10)
+        .background(Color.primary.opacity(0.05),
+                    in: RoundedRectangle(cornerRadius: 14))
+    }
+}
+
+struct RateBox: View {
+    let title: String
+    let down: Double?
+    let up: Double?
+    let history: [Double]
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            HStack(alignment: .bottom) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.down")
+                            .font(.caption2.bold()).foregroundStyle(.green)
+                        Text(rateText(down)).font(.caption.monospaced())
+                    }
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.up")
+                            .font(.caption2.bold()).foregroundStyle(.blue)
+                        Text(rateText(up)).font(.caption.monospaced())
+                    }
+                }
+                Spacer()
+                // Grafik batang mini dari riwayat rate.
+                HStack(alignment: .bottom, spacing: 2) {
+                    ForEach(Array(history.enumerated()), id: \.offset) { _, v in
+                        RoundedRectangle(cornerRadius: 1)
+                            .fill(Color.secondary.opacity(0.55))
+                            .frame(width: 3, height: barHeight(v))
+                    }
+                }
+                .frame(height: 22, alignment: .bottom)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.05),
+                    in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    func barHeight(_ v: Double) -> CGFloat {
+        let maxV = max(history.max() ?? 1, 1)
+        return max(3, CGFloat(v / maxV) * 22)
     }
 }
 
@@ -730,6 +879,7 @@ struct MetricsView: View {
                     List(store.profiles.filter { !$0.isApi }) { profile in
                         MetricCard(profile: profile)
                             .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
                     }
                     .listStyle(.plain)
                 }
@@ -744,37 +894,71 @@ struct MetricCard: View {
     @State var stats: Stats?
     @State var error: String?
     @State var busy = false
+    @State var netHistory: [Double] = []
+    @State var ioHistory: [Double] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            ProfileRow(profile: profile)
-                .renameAccount(profile)
-            Text(stats?.os ?? profile.detail)
-                .font(.caption).foregroundStyle(.secondary)
-            if let uptime = stats?.uptime {
-                Text(uptime).font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: 12) {
+                OSLogoView(osId: stats?.osId ?? "")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(profile.name).font(.headline)
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(stats == nil ? Color.orange : Color.green)
+                            .frame(width: 7, height: 7)
+                        Text(stats?.os ?? profile.detail)
+                            .font(.caption).foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer()
+                Text(stats?.uptimeText ?? "Uptime —")
+                    .font(.caption).foregroundStyle(.secondary)
             }
-            HStack(spacing: 8) {
+            .renameAccount(profile)
+
+            HStack(alignment: .top, spacing: 8) {
                 RingView(label: "CPU", value: stats?.cpu,
                          sub: "\(stats?.cores ?? "-") Cores")
                 RingView(label: "Memory", value: stats?.mem,
                          sub: stats?.memTotal ?? "-")
                 RingView(label: "Disk", value: stats?.disk,
                          sub: stats?.diskTotal ?? "-")
+                VStack(spacing: 8) {
+                    RateBox(title: "Network", down: stats?.netDown,
+                            up: stats?.netUp, history: netHistory)
+                    RateBox(title: "I/O", down: stats?.ioRead,
+                            up: stats?.ioWrite, history: ioHistory)
+                }
+                .frame(maxWidth: .infinity)
             }
-            if let error { Text(error).foregroundStyle(.red).font(.caption) }
-            Button(busy ? "Mengambil…" : "Refresh") { load() }
-                .buttonStyle(.borderedProminent)
-                .disabled(busy)
+
+            if let error {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.red)
+                    Text(error).font(.caption).foregroundStyle(.red)
+                        .lineLimit(2)
+                    Spacer()
+                    Button("Retry") { load() }.font(.caption.bold())
+                }
+            }
         }
-        .padding(16)
-        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 20))
+        .padding(14)
+        .background(
+            LinearGradient(colors: [Color.primary.opacity(0.07),
+                                    Color.primary.opacity(0.03)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing),
+            in: RoundedRectangle(cornerRadius: 20))
+        .overlay(RoundedRectangle(cornerRadius: 20)
+            .stroke(Color.primary.opacity(0.08)))
         // Metrik diambil otomatis saat tab dibuka, lalu refresh
-        // tiap 10 detik selama kartu ini tampil.
+        // tiap 5 detik selama kartu ini tampil.
         .task {
             while !Task.isCancelled {
                 await loadAsync()
-                try? await Task.sleep(for: .seconds(10))
+                try? await Task.sleep(for: .seconds(5))
             }
         }
     }
@@ -789,6 +973,10 @@ struct MetricCard: View {
         do {
             let result = try await fetchStats(profile)
             stats = result; error = nil
+            netHistory = Array((netHistory
+                + [(result.netDown ?? 0) + (result.netUp ?? 0)]).suffix(12))
+            ioHistory = Array((ioHistory
+                + [(result.ioRead ?? 0) + (result.ioWrite ?? 0)]).suffix(12))
         } catch {
             self.error = error.localizedDescription
         }
