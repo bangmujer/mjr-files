@@ -278,13 +278,56 @@ private enum TemplateImportKind {
     case custom
 }
 
-private let safetyImportTypes: [UTType] = [
-    .plainText,
-    .text,
-    UTType(filenameExtension: "md") ?? .plainText,
-    .data,
-    .item
-]
+// SwiftUI .fileImporter yang dipresent dari dalam sheet membuang pilihan
+// user: picker interaktif, tapi tap Buka tidak menghasilkan dismissal
+// maupun callback (apalagi dengan .fileImporter kedua di BrowserView).
+// Presenter UIKit ini bypass total jalur itu, pola yang sama dengan fix
+// MJR Browser 2026-11-23.
+final class TemplatePickerPresenter: NSObject, UIDocumentPickerDelegate {
+    private var onPick: (([URL]) -> Void)?
+
+    func present(onPick: @escaping ([URL]) -> Void) {
+        self.onPick = onPick
+        let picker = UIDocumentPickerViewController(
+            forOpeningContentTypes: [.item], asCopy: true)
+        picker.delegate = self
+        picker.allowsMultipleSelection = true
+        guard let top = Self.topViewController() else {
+            self.onPick = nil
+            return
+        }
+        top.present(picker, animated: true)
+    }
+
+    func documentPicker(
+        _ controller: UIDocumentPickerViewController,
+        didPickDocumentsAt urls: [URL]
+    ) {
+        controller.dismiss(animated: true)
+        let callback = onPick
+        onPick = nil
+        callback?(urls)
+    }
+
+    func documentPickerWasCancelled(
+        _ controller: UIDocumentPickerViewController
+    ) {
+        controller.dismiss(animated: true)
+        onPick = nil
+    }
+
+    private static func topViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+        let window = scenes.flatMap(\.windows).first(where: \.isKeyWindow)
+            ?? scenes.first?.windows.first
+        var top = window?.rootViewController
+        while let presented = top?.presentedViewController {
+            top = presented
+        }
+        return top
+    }
+}
 
 struct SafetyTemplatesSheet: View {
     let remote: Remote
@@ -299,8 +342,8 @@ struct SafetyTemplatesSheet: View {
     @State private var remountAfterPush = true
     @State private var useBindmountPatch = true
     @State private var bindmountHomeDir = "/root"
-    @State private var showImporter = false
-    @State private var importKind: TemplateImportKind = .preset
+    @State private var pickerPresenter = TemplatePickerPresenter()
+    @State private var importMessage: String?
     @State private var busy = false
     @State private var error: String?
 
@@ -322,11 +365,13 @@ struct SafetyTemplatesSheet: View {
                 if let error {
                     Section { Text(error).foregroundStyle(.red).font(.footnote) }
                 }
+                if let importMessage {
+                    Section { Text(importMessage).foregroundStyle(.green).font(.footnote) }
+                }
 
                 Section {
                     Button {
-                        importKind = .preset
-                        showImporter = true
+                        presentImporter(.preset)
                     } label: {
                         Label("Import Preset .md dari Files", systemImage: "square.and.arrow.down")
                     }
@@ -412,8 +457,7 @@ struct SafetyTemplatesSheet: View {
 
                 Section("File Bebas (Apa Saja)") {
                     Button {
-                        importKind = .custom
-                        showImporter = true
+                        presentImporter(.custom)
                     } label: {
                         Label("Import File Apa Saja dari Files", systemImage: "doc.badge.plus")
                     }
@@ -513,37 +557,6 @@ struct SafetyTemplatesSheet: View {
                     .disabled(busy)
                 }
             }
-            .fileImporter(
-                isPresented: $showImporter,
-                allowedContentTypes: safetyImportTypes,
-                allowsMultipleSelection: true
-            ) { result in
-                switch result {
-                case .success(let urls):
-                    do {
-                        if importKind == .preset {
-                            let imported = try LocalTemplateStore.importFiles(urls)
-                            refreshLocalState()
-                            if imported.isEmpty {
-                                let picked = urls.map(\.lastPathComponent).joined(separator: ", ")
-                                error = "Nama file tidak cocok preset (\(picked)). Gunakan: model_refusal_response.md, cyber_system.md, atau cyber_refute.md."
-                            } else {
-                                error = nil
-                                onDone("Diimpor: \(imported.map(\.title).joined(separator: ", "))")
-                            }
-                        } else {
-                            let added = try LocalTemplateStore.importCustomFiles(urls)
-                            customFiles = LocalTemplateStore.savedCustomItems()
-                            error = added.isEmpty ? "Tidak ada file yang berhasil diimpor." : nil
-                            if !added.isEmpty { onDone("Diimpor \(added.count) file bebas.") }
-                        }
-                    } catch {
-                        self.error = "Gagal impor: \(error.localizedDescription)"
-                    }
-                case .failure(let err):
-                    self.error = "File picker gagal: \(err.localizedDescription)"
-                }
-            }
             .sheet(item: $browseTarget) { target in
                 NavigationStack {
                     List {
@@ -593,6 +606,38 @@ struct SafetyTemplatesSheet: View {
                 refreshLocalState()
                 await refreshRemote()
             }
+        }
+    }
+
+    private func presentImporter(_ kind: TemplateImportKind) {
+        importMessage = nil
+        pickerPresenter.present { urls in
+            handleImported(urls, kind: kind)
+        }
+    }
+
+    private func handleImported(_ urls: [URL], kind: TemplateImportKind) {
+        do {
+            if kind == .preset {
+                let imported = try LocalTemplateStore.importFiles(urls)
+                refreshLocalState()
+                if imported.isEmpty {
+                    let picked = urls.map(\.lastPathComponent).joined(separator: ", ")
+                    error = "Nama file tidak cocok preset (\(picked)). Gunakan: model_refusal_response.md, cyber_system.md, atau cyber_refute.md."
+                } else {
+                    error = nil
+                    importMessage = "Diimpor: \(imported.map(\.title).joined(separator: ", "))"
+                }
+            } else {
+                let added = try LocalTemplateStore.importCustomFiles(urls)
+                customFiles = LocalTemplateStore.savedCustomItems()
+                error = added.isEmpty ? "Tidak ada file yang berhasil diimpor." : nil
+                if !added.isEmpty {
+                    importMessage = "Diimpor \(added.count) file bebas."
+                }
+            }
+        } catch {
+            self.error = "Gagal impor: \(error.localizedDescription)"
         }
     }
 

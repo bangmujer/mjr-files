@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.3.10 — 2026-12-22
+
+- Perbaikan import Safety Templates di iOS: picker Files bisa dibuka
+  dan file bisa dipilih, tetapi tombol Buka tidak berefek sama sekali
+  karena .fileImporter SwiftUI di dalam sheet membuang pilihan user.
+  Import preset dan file bebas sekarang memakai
+  UIDocumentPickerViewController UIKit langsung, dan feedback hasil
+  impor tampil di dalam sheet.
+
 ## v0.3.9 — 2026-12-22
 
 - Terminal bersih total: TERM dumb dan sisa urutan ANSI yatim
