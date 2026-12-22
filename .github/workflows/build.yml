@@ -46,35 +46,23 @@ jobs:
           path: MJR-Files.apk
 
   build-ipa:
-    runs-on: macos-26-intel
-    defaults:
-      run:
-        working-directory: ios-native
-    steps:
-      - uses: actions/checkout@v4
-      - run: xcodebuild -version
-      - run: brew install xcodegen
-      - run: xcodegen generate
-      - run: |
-          xcodebuild -project MJRFiles.xcodeproj -scheme MJRFiles \
-            -configuration Release -sdk iphoneos \
-            -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
-      - name: Package IPA
-        run: |
-          APP=$(find build -name "MJRFiles.app" -type d | head -1)
-          echo "$APP"
-          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist"
-          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist"
-          mkdir -p Payload
-          cp -r "$APP" Payload/
-          zip -r ../MJR-Files.ipa Payload
-      - uses: actions/upload-artifact@v4
-        with:
-          name: mjr-files-ipa
-          path: MJR-Files.ipa
+    uses: ./.github/workflows/build-ipa.yml
+    with:
+      runner: macos-26
+
+  # Fallback otomatis: hanya jalan kalau job arm64 dibatalkan GitHub
+  # (tidak dapat runner / antre terlalu lama). Error compile (failure)
+  # tidak diulang di Intel karena hasilnya akan sama.
+  build-ipa-intel:
+    needs: build-ipa
+    if: ${{ always() && needs.build-ipa.result == 'cancelled' }}
+    uses: ./.github/workflows/build-ipa.yml
+    with:
+      runner: macos-26-intel
 
   release:
-    needs: [build-apk, build-ipa]
+    needs: [build-apk, build-ipa, build-ipa-intel]
+    if: ${{ always() && needs.build-apk.result == 'success' && (needs.build-ipa.result == 'success' || needs.build-ipa-intel.result == 'success') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

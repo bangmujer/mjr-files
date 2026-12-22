@@ -1,0 +1,37 @@
+name: "Build IPA"
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        required: true
+        type: string
+
+jobs:
+  build-ipa:
+    runs-on: ${{ inputs.runner }}
+    defaults:
+      run:
+        working-directory: ios-native
+    steps:
+      - uses: actions/checkout@v4
+      - run: xcodebuild -version
+      - run: brew install xcodegen
+      - run: xcodegen generate
+      - run: |
+          xcodebuild -project MJRFiles.xcodeproj -scheme MJRFiles \
+            -configuration Release -sdk iphoneos \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+      - name: Package IPA
+        run: |
+          APP=$(find build -name "MJRFiles.app" -type d | head -1)
+          echo "$APP"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist"
+          mkdir -p Payload
+          cp -r "$APP" Payload/
+          zip -r ../MJR-Files.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mjr-files-ipa
+          path: MJR-Files.ipa
