@@ -21,7 +21,7 @@ jobs:
       - run: |
           xcodebuild -project MJRFiles.xcodeproj -scheme MJRFiles \
             -configuration Release -sdk iphoneos \
-            -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+            -derivedDataPath build -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO build
       - name: Package IPA
         run: |
           APP=$(find build -name "MJRFiles.app" -type d | head -1)
