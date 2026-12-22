@@ -299,6 +299,8 @@ struct SafetyTemplatesSheet: View {
     @State private var browseLoading = false
     @State private var browseError: String?
 
+    private var isApiMode: Bool { remote.profile.isApi }
+
     var body: some View {
         NavigationStack {
             List {
@@ -322,11 +324,13 @@ struct SafetyTemplatesSheet: View {
                         }
                     }
                     .disabled(busy)
-                    Toggle("Remount setelah push", isOn: $remountAfterPush)
+                    Toggle(isApiMode ? "Remount setelah push" : "Bind mount setelah push (SFTP)", isOn: $remountAfterPush)
                 } header: {
                     Text("Preset Safety Bindmount")
                 } footer: {
-                    Text("Preset: model_refusal_response.md, cyber_system.md, cyber_refute.md. Untuk file apa saja, pakai bagian File Bebas di bawah.")
+                    Text(isApiMode
+                        ? "Preset: model_refusal_response.md, cyber_system.md, cyber_refute.md. Untuk file apa saja, pakai bagian File Bebas di bawah."
+                        : "Mode SFTP/SSH: status active.json & revert API tidak aktif; pakai ls, Cek, Timpa, Bind Mount, dan Auto-Restore systemd.")
                 }
 
                 ForEach(SafetyBindmountPreset.allCases, id: \.rawValue) { preset in
@@ -336,7 +340,9 @@ struct SafetyTemplatesSheet: View {
 
                     Section(preset.title) {
                         HStack {
-                            Text(status?.mounted == true ? "Mounted · active.json" : "Belum ter-mount")
+                            Text(isApiMode
+                                ? (status?.mounted == true ? "Mounted · active.json" : "Belum ter-mount")
+                                : "Mode SFTP/SSH")
                                 .font(.caption)
                                 .foregroundStyle(status?.mounted == true ? .green : .secondary)
                             Spacer()
@@ -366,13 +372,15 @@ struct SafetyTemplatesSheet: View {
                             Button("Timpa") { pushPreset(preset, status: status) }
                                 .buttonStyle(.borderedProminent)
                                 .disabled(busy || !hasLocal)
-                            Spacer()
-                            Button("Revert") {
-                                runAction("Revert \(preset.rawValue) selesai.") {
-                                    _ = try await remote.revertBindmountTemplates(presets: [preset])
+                            if isApiMode {
+                                Spacer()
+                                Button("Revert") {
+                                    runAction("Revert \(preset.rawValue) selesai.") {
+                                        _ = try await remote.revertBindmountTemplates(presets: [preset])
+                                    }
                                 }
+                                .disabled(busy)
                             }
-                            .disabled(busy)
                         }
                     }
                 }
@@ -465,10 +473,12 @@ struct SafetyTemplatesSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Tutup") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Menu("Apply") {
-                        Button("Push Cache & Apply All") { pushAndApplyAll() }
-                        Button("Apply All (Server)") {
-                            runAction("Semua template safety di-apply & remount.") {
-                                _ = try await remote.applyBindmountTemplates(remount: true)
+                        Button(isApiMode ? "Push Cache & Apply All" : "Push Cache (SFTP)") { pushAndApplyAll() }
+                        if isApiMode {
+                            Button("Apply All (Server)") {
+                                runAction("Semua template safety di-apply & remount.") {
+                                    _ = try await remote.applyBindmountTemplates(remount: true)
+                                }
                             }
                         }
                     }
@@ -657,6 +667,10 @@ struct SafetyTemplatesSheet: View {
     }
 
     private func refreshRemote() async {
+        guard isApiMode else {
+            items = []
+            return
+        }
         busy = true
         defer { busy = false }
         do {
@@ -758,7 +772,13 @@ struct SafetyTemplatesSheet: View {
             LocalTemplateStore.saveTargetPath(target, for: preset)
             runAction("Menimpa \(preset.title) ke \(target) selesai.") {
                 try await remote.writeText(target, content)
-                if remountAfterPush { _ = try await remote.applyBindmountTemplates(presets: [preset], remount: true) }
+                if remountAfterPush {
+                    if isApiMode {
+                        _ = try await remote.applyBindmountTemplates(presets: [preset], remount: true)
+                    } else {
+                        _ = try await remote.bindMount(target)
+                    }
+                }
             }
         }
     }
@@ -829,9 +849,15 @@ struct SafetyTemplatesSheet: View {
                 error = "Cek gagal untuk: \(bad.map(\.0.title).joined(separator: ", ")). Benarkan path atau pakai ls dulu."
                 return
             }
-            runAction("Push \(payloads.count) template & apply selesai.") {
+            runAction(isApiMode ? "Push \(payloads.count) template & apply selesai." : "Push \(payloads.count) template via SFTP selesai.") {
                 for (_, target, content) in payloads { try await remote.writeText(target, content) }
-                if remountAfterPush { _ = try await remote.applyBindmountTemplates(presets: payloads.map(\.0), remount: true) }
+                if remountAfterPush {
+                    if isApiMode {
+                        _ = try await remote.applyBindmountTemplates(presets: payloads.map(\.0), remount: true)
+                    } else {
+                        for (_, target, _) in payloads { _ = try await remote.bindMount(target) }
+                    }
+                }
             }
         }
     }
@@ -987,10 +1013,8 @@ struct BrowserView: View {
                     Button("Bind mount aktif (\(bindPaths.count))") {
                         showBindList = true
                     }
-                    if profile.isApi {
-                        Button("Safety Templates") {
-                            showSafetyTemplates = true
-                        }
+                    Button("Safety Templates") {
+                        showSafetyTemplates = true
                     }
                     Button("Muat ulang") { load() }
                 } label: { Image(systemName: "ellipsis.circle") }
