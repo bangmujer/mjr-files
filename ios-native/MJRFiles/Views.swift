@@ -1145,6 +1145,21 @@ struct BrowserView: View {
         }
     }
 
+    var folderTitle: String {
+        let name = (path as NSString).lastPathComponent
+        return name.isEmpty ? "/" : name
+    }
+
+    var breadcrumbs: [(name: String, path: String)] {
+        var crumbs: [(String, String)] = [("/", "/")]
+        var current = ""
+        for part in path.split(separator: "/") {
+            current += "/\(part)"
+            crumbs.append((String(part), current))
+        }
+        return crumbs
+    }
+
     var footerText: String {
         let dirs = visible.filter(\.isDir).count
         let files = visible.count - dirs
@@ -1216,19 +1231,46 @@ struct BrowserView: View {
             }
         }
         .scrollDismissesKeyboard(.interactively)
-        .navigationTitle((path as NSString).lastPathComponent.isEmpty
-            ? profile.name : (path as NSString).lastPathComponent)
+        .navigationTitle(folderTitle)
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $search, prompt: "Cari nama atau isi teks")
         .onSubmit(of: .search) { runSearch() }
         .onChange(of: search) { if search.isEmpty { searchResults = nil } }
         .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if !profile.isApi {
-                    NavigationLink {
-                        VpsView(profile: profile)
-                    } label: { Image(systemName: "server.rack") }
+            ToolbarItem(placement: .principal) {
+                // Judul = nama folder saja; ketuk untuk breadcrumb
+                // gaya NeoServer: folder induk, /, Copy Path,
+                // Bookmarks & Recent.
+                Menu {
+                    ForEach(breadcrumbs, id: \.path) { crumb in
+                        Button {
+                            path = crumb.path
+                            load()
+                        } label: {
+                            Label(crumb.name,
+                                  systemImage: crumb.path == "/"
+                                      ? "internaldrive" : "folder")
+                        }
+                    }
+                    Divider()
+                    Button {
+                        UIPasteboard.general.string = path
+                    } label: { Label("Copy Path", systemImage: "doc.on.doc") }
+                    Button {
+                        showBookmarks = true
+                    } label: {
+                        Label("Bookmarks & Recent", systemImage: "bookmark")
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(folderTitle).font(.headline)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down.circle.fill")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
+            }
+            ToolbarItemGroup(placement: .topBarTrailing) {
                 Button { showBookmarks = true } label: {
                     Image(systemName: "bookmark")
                 }

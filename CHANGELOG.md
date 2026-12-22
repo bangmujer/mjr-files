@@ -12,6 +12,9 @@
   grafik batang mini, uptime, dan logo distro terdeteksi
   otomatis dari /etc/os-release (Ubuntu oranye). Diambil
   otomatis saat tab dibuka, refresh tiap 5 detik.
+- Toolbar browser diringkas: ikon dashboard dihapus, judul
+  cukup nama folder dan bisa diketuk untuk breadcrumb
+  (folder induk, /, Copy Path, Bookmarks & Recent).
 - SFTP gaya NeoServer: daftar server dengan baris Local dan
   logo OS, menu browser Select/Bookmarks & Recent/Go to
   Folder/List/Grid/Sort By/Show Hidden Files/Copy Folder
