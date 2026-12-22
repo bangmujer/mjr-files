@@ -921,7 +921,11 @@ final class Remote {
 
         if \(remount ? "True" : "False"):
             TARGET.parent.mkdir(parents=True, exist_ok=True)
-            TARGET.touch(exist_ok=True)
+            # Target di filesystem read-only: touch() pada file yang
+            # sudah ada tetap gagal EROFS. Mountpoint hanya perlu
+            # dibuat kalau target memang belum ada.
+            if not TARGET.exists():
+                TARGET.touch()
             if subprocess.run(["findmnt", "-rn", "-M", str(TARGET)], capture_output=True).returncode == 0:
                 subprocess.run(["umount", str(TARGET)], check=False)
             subprocess.run(["mount", "--bind", str(COPY), str(TARGET)], check=True)
