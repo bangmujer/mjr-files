@@ -13,6 +13,9 @@ packages:
   NIO:
     url: https://github.com/apple/swift-nio
     from: 2.81.0
+  SwiftTerm:
+    url: https://github.com/migueldeicaza/SwiftTerm
+    from: 1.2.0
 targets:
   MJRFiles:
     type: application
@@ -26,11 +29,12 @@ targets:
         product: _CryptoExtras
       - package: NIO
         product: NIOCore
+      - package: SwiftTerm
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.bangmujer.mjrFiles
-        MARKETING_VERSION: "0.3.15"
-        CURRENT_PROJECT_VERSION: "47"
+        MARKETING_VERSION: "0.3.16"
+        CURRENT_PROJECT_VERSION: "48"
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "1,2"
         GENERATE_INFOPLIST_FILE: YES

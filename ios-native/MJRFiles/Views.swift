@@ -1347,7 +1347,7 @@ struct BrowserView: View {
             }
         }
         .sheet(isPresented: $showBookmarks) {
-            BookmarksSheet(scope: scope, profile: profile)
+            BookmarksSheet(profile: profile)
         }
         .overlay {
             if loading && entries.isEmpty { ProgressView() }
@@ -1357,7 +1357,7 @@ struct BrowserView: View {
     @ViewBuilder
     func row(_ entry: FileEntry, subtitle: String? = nil) -> some View {
         let bookmarked = store.bookmarks.contains {
-            $0.scope == scope && $0.path == entry.path
+            $0.path == entry.path
         }
         Group {
             if selecting {
@@ -1764,12 +1764,12 @@ struct BrowserView: View {
 
     func toggleBookmark(_ entry: FileEntry) {
         if let i = store.bookmarks.firstIndex(where: {
-            $0.scope == scope && $0.path == entry.path
+            $0.path == entry.path
         }) {
             store.bookmarks.remove(at: i)
         } else {
             store.bookmarks.append(Bookmark(
-                scope: scope, name: entry.name, path: entry.path, isDir: entry.isDir))
+                scope: "global", name: entry.name, path: entry.path, isDir: entry.isDir))
         }
         store.saveBookmarks()
     }
@@ -1777,12 +1777,11 @@ struct BrowserView: View {
 
 struct BookmarksSheet: View {
     @EnvironmentObject var store: Store
-    let scope: String
     let profile: HostProfile
     var body: some View {
         NavigationStack {
             List {
-                ForEach(store.bookmarks.filter { $0.scope == scope }) { bookmark in
+                ForEach(store.bookmarks) { bookmark in
                     NavigationLink {
                         if bookmark.isDir {
                             BrowserView(profile: profile, path: bookmark.path)
@@ -1792,15 +1791,21 @@ struct BookmarksSheet: View {
                                 isDir: false, size: 0))
                         }
                     } label: {
-                        Label(bookmark.name,
-                              systemImage: bookmark.isDir ? "folder" : "doc.text")
+                        HStack(spacing: 12) {
+                            Image(systemName: bookmark.isDir ? "folder" : "doc.text")
+                                .foregroundStyle(.blue)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(bookmark.name)
+                                Text(bookmark.path)
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
                     }
                 }
                 .onDelete { offsets in
-                    let mine = store.bookmarks.filter { $0.scope == scope }
-                    for offset in offsets {
-                        store.bookmarks.removeAll { $0.id == mine[offset].id }
-                    }
+                    store.bookmarks.remove(atOffsets: offsets)
                     store.saveBookmarks()
                 }
             }

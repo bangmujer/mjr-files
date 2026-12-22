@@ -3,6 +3,7 @@ import UIKit
 import Citadel
 import NIOSSH
 import NIOCore
+import SwiftTerm
 
 // MARK: - Diff sebelum simpan
 
@@ -420,15 +421,74 @@ struct TerminalSessionsView: View {
     }
 }
 
+final class TerminalSessionController: NSObject, ObservableObject,
+    SwiftTerm.TerminalViewDelegate {
+    weak var view: SwiftTerm.TerminalView?
+    var writer: TTYStdinWriter?
+    var cols = 80
+    var rows = 24
+
+    func feed(_ bytes: [UInt8]) {
+        view?.feed(byteArray: ArraySlice(bytes))
+    }
+
+    func sendBytes(_ bytes: [UInt8]) {
+        guard let writer else { return }
+        Task.detached {
+            var buffer = ByteBufferAllocator().buffer(capacity: bytes.count)
+            buffer.writeBytes(bytes)
+            try? await writer.write(buffer)
+        }
+    }
+
+    func sendText(_ text: String) { sendBytes(Array(text.utf8)) }
+
+    // MARK: SwiftTerm.TerminalViewDelegate
+    func send(source: SwiftTerm.TerminalView, data: ArraySlice<UInt8>) {
+        sendBytes(Array(data))
+    }
+    func sizeChanged(source: SwiftTerm.TerminalView, newCols: Int, newRows: Int) {
+        cols = newCols
+        rows = newRows
+    }
+    func setTerminalTitle(source: SwiftTerm.TerminalView, title: String) {}
+    func hostCurrentDirectoryUpdate(source: SwiftTerm.TerminalView, directory: String?) {}
+    func scrolled(source: SwiftTerm.TerminalView, position: Double) {}
+    func requestOpenLink(source: SwiftTerm.TerminalView, link: String, params: [String: String]) {
+        if let url = URL(string: link) { UIApplication.shared.open(url) }
+    }
+    func rangeChanged(source: SwiftTerm.TerminalView, startY: Int, endY: Int) {}
+    func clipboardCopy(source: SwiftTerm.TerminalView, content: Data) {
+        UIPasteboard.general.string = String(data: content, encoding: .utf8)
+    }
+    func iTermContent(source: SwiftTerm.TerminalView, content: ArraySlice<UInt8>) {}
+    func bell(source: SwiftTerm.TerminalView) {}
+}
+
+struct SwiftTermRepresentable: UIViewRepresentable {
+    let controller: TerminalSessionController
+
+    func makeUIView(context: Context) -> SwiftTerm.TerminalView {
+        let tv = SwiftTerm.TerminalView(frame: .zero)
+        tv.terminalDelegate = controller
+        controller.view = tv
+        tv.font = UIFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        tv.nativeBackgroundColor = UIColor(red: 0.03, green: 0.04, blue: 0.06, alpha: 1)
+        tv.nativeForegroundColor = UIColor(red: 0.85, green: 0.92, blue: 0.88, alpha: 1)
+        tv.backgroundColor = tv.nativeBackgroundColor
+        DispatchQueue.main.async { _ = tv.becomeFirstResponder() }
+        return tv
+    }
+
+    func updateUIView(_ uiView: SwiftTerm.TerminalView, context: Context) {}
+}
+
 struct TerminalView: View {
     let profile: HostProfile
-    @State var output = ""
-    @State var command = ""
+    @StateObject var controller = TerminalSessionController()
     @State var running = false
-    @State var copied = false
     @State var loginState = "checking"
     @State var loginError = ""
-    @State var ptyWriter: TTYStdinWriter?
 
     var body: some View {
         Group {
@@ -461,7 +521,7 @@ struct TerminalView: View {
                         .font(.caption.monospaced())
                         .textSelection(.enabled)
                         .multilineTextAlignment(.center)
-                    Button("Coba lagi") { checkLogin() }
+                    Button("Coba lagi") { startSession() }
                         .buttonStyle(.borderedProminent)
                 }
                 .padding(24)
@@ -472,48 +532,48 @@ struct TerminalView: View {
         }
         .navigationTitle("Terminal · \(profile.name)")
         .navigationBarTitleDisplayMode(.inline)
-        .task { checkLogin() }
+        .task { startSession() }
     }
 
-    func checkLogin() {
+    func startSession() {
         loginState = "checking"
         loginError = ""
         Task.detached {
             do {
                 let client = try await Remote(profile: profile).connectSSH()
                 await MainActor.run { loginState = "ok" }
+                // Tunggu SwiftTerm melaporkan ukuran grid sebenarnya
+                // supaya PTY dibuka dengan cols/rows yang pas.
+                try? await Task.sleep(for: .milliseconds(400))
+                let cols = await MainActor.run { controller.cols }
+                let rows = await MainActor.run { controller.rows }
                 try await client.withPTY(
                     SSHChannelRequestEvent.PseudoTerminalRequest(
-                        wantReply: true, term: "dumb",
-                        terminalCharacterWidth: 100, terminalRowHeight: 32,
+                        wantReply: true, term: "xterm-256color",
+                        terminalCharacterWidth: cols, terminalRowHeight: rows,
                         terminalPixelWidth: 0, terminalPixelHeight: 0,
                         terminalModes: .init([.ECHO: 1]))
                 ) { inbound, outbound in
-                    await MainActor.run { ptyWriter = outbound }
-                    var boot = ByteBufferAllocator().buffer(capacity: 32)
-                    boot.writeString("export TERM=dumb; exec zsh -l\n")
+                    await MainActor.run { controller.writer = outbound }
+                    var boot = ByteBufferAllocator().buffer(capacity: 64)
+                    boot.writeString(
+                        "clear; command -v zsh >/dev/null 2>&1 && exec zsh -l\n")
                     try? await outbound.write(boot)
                     for try await chunk in inbound {
                         let buffer: ByteBuffer
                         switch chunk {
                         case .stdout(let b), .stderr(let b): buffer = b
                         }
-                        let raw = String(buffer: buffer)
-                        var clean = raw.replacingOccurrences(
-                            of: "\u{1B}(\\[[0-9;?]*[A-Za-z]|\\][^\\u{07}]*\\u{07}|[=>])",
-                            with: "", options: .regularExpression)
-                        clean = clean.replacingOccurrences(
-                            of: "\\[\\??[0-9;]*[A-Za-z]|\\][0-9;]*",
-                            with: "", options: .regularExpression)
+                        let bytes = [UInt8](buffer.readableBytesView)
                         await MainActor.run {
-                            output += clean
+                            controller.feed(bytes)
                             running = false
                         }
                     }
                 }
                 await MainActor.run {
-                    output += "\n[sesi terminal berakhir]\n"
-                    ptyWriter = nil
+                    controller.feed(Array("\r\n[sesi terminal berakhir]\r\n".utf8))
+                    controller.writer = nil
                 }
             } catch {
                 await MainActor.run {
@@ -521,19 +581,11 @@ struct TerminalView: View {
                         loginError = error.localizedDescription
                         loginState = "failed"
                     } else {
-                        output += "\n" + error.localizedDescription + "\n"
+                        controller.feed(
+                            Array(("\r\n" + error.localizedDescription + "\r\n").utf8))
                     }
                 }
             }
-        }
-    }
-
-    func sendPTY(_ text: String) {
-        guard let writer = ptyWriter else { return }
-        Task.detached {
-            var buffer = ByteBufferAllocator().buffer(capacity: text.utf8.count)
-            buffer.writeString(text)
-            try? await writer.write(buffer)
         }
     }
 
@@ -547,46 +599,14 @@ struct TerminalView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Spacer()
-                Button {
-                    UIPasteboard.general.string = output
-                    copied = true
-                } label: {
-                    Label(copied ? "Tersalin" : "Salin semua",
-                          systemImage: copied ? "checkmark" : "doc.on.doc")
-                        .font(.caption)
-                }
-                .disabled(output.isEmpty)
-                Button {
-                    output = ""
-                } label: {
-                    Image(systemName: "trash")
-                        .font(.caption)
-                }
-                .disabled(output.isEmpty)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 9)
             .background(.bar)
 
-            ScrollViewReader { proxy in
-                ScrollView {
-                    Text(output.isEmpty
-                         ? "Terminal \(profile.name)\nKetik perintah di bawah, atau ketuk perintah cepat.\nTekan lama teks untuk memilih dan menyalin.\n"
-                         : output)
-                        .font(.system(size: 13, design: .monospaced))
-                        .foregroundStyle(Color(red: 0.75, green: 0.95, blue: 0.8))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(14)
-                        .id("bottom")
-                }
-                .background(Color(red: 0.05, green: 0.06, blue: 0.08))
-                .scrollDismissesKeyboard(.interactively)
-                .onChange(of: output) {
-                    copied = false
-                    proxy.scrollTo("bottom", anchor: .bottom)
-                }
-            }
+            SwiftTermRepresentable(controller: controller)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(red: 0.03, green: 0.04, blue: 0.06))
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
@@ -610,9 +630,11 @@ struct TerminalView: View {
                     ForEach([("Ctrl+C", "\u{03}"), ("Ctrl+D", "\u{04}"),
                              ("Ctrl+Z", "\u{1A}"), ("Ctrl+L", "\u{0C}"),
                              ("Tab", "\t"), ("Esc", "\u{1B}"),
-                             ("↑", "\u{1B}[A"), ("↓", "\u{1B}[B")],
+                             ("↑", "\u{1B}[A"), ("↓", "\u{1B}[B"),
+                             ("←", "\u{1B}[D"), ("→", "\u{1B}[C"),
+                             ("|", "|"), ("~", "~"), ("/", "/")],
                             id: \.0) { item in
-                        Button(item.0) { sendPTY(item.1) }
+                        Button(item.0) { controller.sendText(item.1) }
                             .font(.caption.monospaced())
                             .padding(.horizontal, 12)
                             .padding(.vertical, 7)
@@ -624,39 +646,13 @@ struct TerminalView: View {
                 .padding(.vertical, 6)
             }
             .background(.bar)
-            HStack(spacing: 10) {
-                Text("$")
-                    .font(.body.monospaced().bold())
-                    .foregroundStyle(.green)
-                TextField("Perintah", text: $command)
-                    .font(.body.monospaced())
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-                    .submitLabel(.send)
-                    .onSubmit { run(command); command = "" }
-                Button {
-                    run(command); command = ""
-                } label: {
-                    Image(systemName: running ? "hourglass" : "arrow.up.circle.fill")
-                        .font(.title2)
-                }
-                .disabled(running || command.isEmpty)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(.bar)
         }
     }
 
     func run(_ cmd: String) {
         guard !cmd.isEmpty else { return }
-        if cmd.trimmingCharacters(in: .whitespaces) == "clear" {
-            output = ""
-            running = false
-            return
-        }
         running = true
-        sendPTY(cmd + "\n")
+        controller.sendText(cmd + "\n")
     }
 }
 

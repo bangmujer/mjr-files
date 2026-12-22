@@ -293,7 +293,15 @@ final class Store: ObservableObject {
         }
         if let data = UserDefaults.standard.data(forKey: "bookmarks_v1"),
            let decoded = try? JSONDecoder().decode([Bookmark].self, from: data) {
-            bookmarks = decoded
+            // Bookmark global: gabung duplikat path yang sama dari
+            // akun berbeda, scope lama dinormalkan.
+            var seen = Set<String>()
+            bookmarks = decoded.compactMap { b in
+                let key = b.path + "|" + String(b.isDir)
+                guard seen.insert(key).inserted else { return nil }
+                return Bookmark(scope: "global", name: b.name,
+                                path: b.path, isDir: b.isDir)
+            }
         }
     }
 

@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.3.16 — 2026-12-23
+
+- Bookmark sekarang global: tampil di semua akun, tidak perlu
+  bookmark ulang per akun. Duplikat path yang sama digabung,
+  tiap baris menampilkan path lengkapnya.
+- Terminal diganti emulator SwiftTerm (xterm-256color): warna
+  prompt/output, aplikasi full-screen (htop/vim/less) jalan,
+  ketik langsung di terminal tanpa kolom perintah terpisah dan
+  tanpa perintah boot yang tampil. Tombol perintah cepat dan
+  Ctrl/Tab/Esc/panah tetap ada.
+
 ## v0.3.15 — 2026-12-23
 
 - Perbaiki Timpa yang mount ke path salah: pythonString memakai
