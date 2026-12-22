@@ -851,9 +851,12 @@ final class Remote {
             throw RemoteError.message("Target path harus diawali '/'")
         }
         let cleanHome = homeDir.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Kosong = HOME server, sama seperti "${HOME:-/home/hatch}".
+        // Kosong = /home/hatch persis seperti script-nya. Bukan $HOME:
+        // SSH sebagai root memberi $HOME=/root, dan copy/active.json
+        // yang nyangkut di /root/workspace tidak pernah dibaca
+        // mekanisme restore yang melihat /home/hatch/workspace.
         let homeArg = cleanHome.isEmpty
-            ? "\"${HOME:-/home/hatch}\""
+            ? shellQuote("/home/hatch")
             : shellQuote(cleanHome)
         let baseName = (cleanTarget as NSString).lastPathComponent
         let stem = (baseName as NSString).deletingPathExtension

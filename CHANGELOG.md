@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.3.13 — 2026-12-22
+
+- HOME_DIR kosong pada Timpa sekarang berarti /home/hatch persis,
+  bukan $HOME server: SSH sebagai root memberi $HOME=/root sehingga
+  copy dan active.json nyangkut di /root/workspace dan tidak pernah
+  dibaca restore. Isi field HOME_DIR manual kalau home VM berbeda.
+
 ## v0.3.12 — 2026-12-22
 
 - Timpa Safety Templates sekarang menjalankan script yang sama

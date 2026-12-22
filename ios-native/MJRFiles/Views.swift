@@ -390,7 +390,7 @@ struct SafetyTemplatesSheet: View {
                     .disabled(busy)
                     Toggle("Bindmount patch (backup + active.json + mount --bind)", isOn: $useBindmountPatch)
                     if useBindmountPatch {
-                        TextField("HOME_DIR VM (kosong = $HOME server)", text: $bindmountHomeDir)
+                        TextField("HOME_DIR VM (kosong = /home/hatch)", text: $bindmountHomeDir)
                             .font(.caption.monospaced())
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
@@ -400,7 +400,7 @@ struct SafetyTemplatesSheet: View {
                     Text("Preset Safety Bindmount")
                 } footer: {
                     Text(useBindmountPatch
-                        ? "Timpa menjalankan script yang sama seperti patch_refusal.py di server: backup .orig, tulis ke $HOME/workspace/bindmount/<nama file>, update active.json, umount, mount --bind ke TARGET, verifikasi findmnt. HOME_DIR kosong berarti $HOME server."
+                        ? "Timpa menjalankan script yang sama seperti patch_refusal.py di server: backup .orig, tulis ke $HOME/workspace/bindmount/<nama file>, update active.json, umount, mount --bind ke TARGET, verifikasi findmnt. HOME_DIR kosong berarti /home/hatch."
                         : "Timpa langsung menulis ke path tujuan (PUT /api/write atau SFTP).")
                 }
 
