@@ -12,6 +12,12 @@
   grafik batang mini, uptime, dan logo distro terdeteksi
   otomatis dari /etc/os-release (Ubuntu oranye). Diambil
   otomatis saat tab dibuka, refresh tiap 5 detik.
+- Private Key di tab More gaya NeoServer: daftar SSH keys
+  dengan badge ED25519, jumlah server pemakai, fingerprint;
+  detail berisi fingerprint, Copy/Add to Servers/Share/
+  Export, public key, manual install, Used By, private key
+  Tap to Reveal + Copy/Export File, Delete Key. Generate
+  Ed25519 baru atau impor PEM.
 - Fitur Script di tab More gaya NeoServer: tab Script/Group,
   pencarian nama/code, Add Script (nama, group, code),
   jalankan satu script ke banyak server sekaligus dengan

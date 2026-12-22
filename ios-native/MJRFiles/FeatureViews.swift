@@ -1,3 +1,4 @@
+import Crypto
 import SwiftUI
 import UIKit
 import Citadel
@@ -1403,6 +1404,12 @@ struct SettingsView: View {
                                    "Script & Group, jalankan ke banyak server")
                     }
                     NavigationLink {
+                        PrivateKeysView()
+                    } label: {
+                        settingRow("key.fill", .teal, "Private Key",
+                                   "SSH keys, fingerprint, add to servers")
+                    }
+                    NavigationLink {
                         List(quickCommands, id: \.0) { item in
                             VStack(alignment: .leading) {
                                 Text(item.0)
@@ -1932,6 +1939,491 @@ struct ScriptRunView: View {
                 }
             }
             running = false
+        }
+    }
+}
+
+// MARK: - SSH Private Keys (gaya NeoServer)
+
+struct SavedKey: Identifiable, Codable {
+    var id = UUID().uuidString
+    var name: String
+    var pem: String
+    var publicKey: String = ""
+
+    var fingerprint: String {
+        let parts = publicKey.split(separator: " ")
+        guard parts.count >= 2,
+              let blob = Data(base64Encoded: String(parts[1])) else {
+            return "SHA256:—"
+        }
+        let hash = SHA256.hash(data: blob)
+        let b64 = Data(hash).base64EncodedString()
+            .replacingOccurrences(of: "=", with: "")
+        return "SHA256:\(b64)"
+    }
+    var shortFingerprint: String {
+        let fp = fingerprint
+        guard fp.count > 20 else { return fp }
+        return String(fp.prefix(14)) + "…" + String(fp.suffix(6))
+    }
+}
+
+func sshString(_ data: Data) -> Data {
+    var out = Data()
+    var length = UInt32(data.count).bigEndian
+    withUnsafeBytes(of: &length) { out.append(contentsOf: $0) }
+    out.append(data)
+    return out
+}
+
+func generateEd25519Key(name: String) -> SavedKey {
+    let key = Curve25519.Signing.PrivateKey()
+    let pub = key.publicKey.rawRepresentation
+    let seed = key.rawRepresentation
+    var blob = Data()
+    blob.append(sshString(Data("ssh-ed25519".utf8)))
+    blob.append(sshString(pub))
+    let publicLine = "ssh-ed25519 \(blob.base64EncodedString()) \(name)"
+
+    var privateSection = Data()
+    let check = UInt32.random(in: 0...UInt32.max)
+    var checkBE = check.bigEndian
+    withUnsafeBytes(of: &checkBE) { privateSection.append(contentsOf: $0) }
+    withUnsafeBytes(of: &checkBE) { privateSection.append(contentsOf: $0) }
+    privateSection.append(sshString(Data("ssh-ed25519".utf8)))
+    privateSection.append(sshString(pub))
+    privateSection.append(sshString(seed + pub))
+    privateSection.append(sshString(Data(name.utf8)))
+    var pad: UInt8 = 1
+    while privateSection.count % 8 != 0 {
+        privateSection.append(pad)
+        pad += 1
+    }
+
+    var body = Data("openssh-key-v1\0".utf8)
+    body.append(sshString(Data("none".utf8)))
+    body.append(sshString(Data("none".utf8)))
+    body.append(sshString(Data()))
+    var one = UInt32(1).bigEndian
+    withUnsafeBytes(of: &one) { body.append(contentsOf: $0) }
+    body.append(sshString(blob))
+    body.append(sshString(privateSection))
+
+    let b64 = body.base64EncodedString()
+    var lines: [String] = []
+    var index = b64.startIndex
+    while index < b64.endIndex {
+        let next = b64.index(index, offsetBy: 70,
+                             limitedBy: b64.endIndex) ?? b64.endIndex
+        lines.append(String(b64[index..<next]))
+        index = next
+    }
+    let pem = "-----BEGIN OPENSSH PRIVATE KEY-----\n"
+        + lines.joined(separator: "\n")
+        + "\n-----END OPENSSH PRIVATE KEY-----\n"
+    return SavedKey(name: name, pem: pem, publicKey: publicLine)
+}
+
+struct PrivateKeysView: View {
+    @EnvironmentObject var store: Store
+    @State var keys: [SavedKey] = []
+    @State var adding = false
+
+    func usedBy(_ key: SavedKey) -> [HostProfile] {
+        store.profiles.filter {
+            $0.privateKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                == key.pem.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
+    var body: some View {
+        List {
+            if keys.isEmpty {
+                ContentUnavailableView(
+                    "Belum ada private key",
+                    systemImage: "key",
+                    description: Text("Ketuk + untuk generate Ed25519 baru atau impor PEM yang sudah ada."))
+            }
+            ForEach(keys) { key in
+                NavigationLink {
+                    PrivateKeyDetailView(key: key,
+                                         usedBy: usedBy(key)) {
+                        keys.removeAll { $0.id == key.id }
+                        save()
+                    }
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "key.fill")
+                            .foregroundStyle(.white)
+                            .frame(width: 48, height: 48)
+                            .background(Color.teal.gradient,
+                                        in: RoundedRectangle(cornerRadius: 12))
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(key.name).font(.headline)
+                            HStack(spacing: 8) {
+                                Text("ED25519 · 256")
+                                    .font(.caption2.bold())
+                                    .foregroundStyle(.teal)
+                                    .padding(.horizontal, 7).padding(.vertical, 2)
+                                    .background(Color.teal.opacity(0.15),
+                                                in: Capsule())
+                                Label("\(usedBy(key).count) servers",
+                                      systemImage: "server.rack")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Text(key.shortFingerprint)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button {
+                            UIPasteboard.general.string = key.publicKey
+                        } label: {
+                            Image(systemName: "doc.on.doc")
+                                .foregroundStyle(.teal)
+                                .padding(10)
+                                .background(Color.teal.opacity(0.15),
+                                            in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+        }
+        .navigationTitle("SSH Private Keys")
+        .toolbar {
+            Button { adding = true } label: { Image(systemName: "plus") }
+        }
+        .sheet(isPresented: $adding) {
+            AddKeyView { key in
+                keys.append(key)
+                save()
+            }
+        }
+        .task { load() }
+    }
+
+    func load() {
+        if let data = UserDefaults.standard.data(forKey: "keys_v1"),
+           let decoded = try? JSONDecoder().decode(
+               [SavedKey].self, from: data) {
+            keys = decoded
+        }
+    }
+    func save() {
+        if let data = try? JSONEncoder().encode(keys) {
+            UserDefaults.standard.set(data, forKey: "keys_v1")
+        }
+    }
+}
+
+struct AddKeyView: View {
+    @Environment(\.dismiss) var dismiss
+    @State var name = ""
+    @State var pem = ""
+    @State var mode = 0
+    let onAdd: (SavedKey) -> Void
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Picker("", selection: $mode) {
+                    Text("Generate Ed25519").tag(0)
+                    Text("Impor PEM").tag(1)
+                }
+                .pickerStyle(.segmented)
+                Section("Nama") {
+                    TextField("mis. muse.ai", text: $name)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                }
+                if mode == 1 {
+                    Section("Private key PEM") {
+                        TextEditor(text: $pem)
+                            .font(.caption.monospaced())
+                            .frame(minHeight: 160)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                    }
+                } else {
+                    Section {
+                        Text("Keypair Ed25519 baru dibuat di HP ini. Public key-nya tinggal dipasang ke server lewat Add to Servers atau manual install.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .navigationTitle("Add Private Key")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Batal") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Simpan") {
+                        let keyName = name.trimmingCharacters(
+                            in: .whitespaces).isEmpty ? "key" : name
+                        if mode == 0 {
+                            onAdd(generateEd25519Key(name: keyName))
+                        } else {
+                            onAdd(SavedKey(name: keyName, pem: pem))
+                        }
+                        dismiss()
+                    }
+                    .disabled(mode == 1 && pem.trimmingCharacters(
+                        in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+    }
+}
+
+struct PrivateKeyDetailView: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) var dismiss
+    let key: SavedKey
+    let usedBy: [HostProfile]
+    let onDelete: () -> Void
+    @State var revealed = false
+    @State var showAddToServers = false
+    @State var confirmDelete = false
+
+    var manualInstall: String {
+        "mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys && grep -qxF '\(key.publicKey)' ~/.ssh/authorized_keys || echo '\(key.publicKey)' >> ~/.ssh/authorized_keys"
+    }
+
+    var body: some View {
+        List {
+            Section {
+                HStack(spacing: 14) {
+                    Image(systemName: "key.fill")
+                        .font(.title2).foregroundStyle(.white)
+                        .frame(width: 64, height: 64)
+                        .background(Color.teal.gradient,
+                                    in: RoundedRectangle(cornerRadius: 16))
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(key.name).font(.title2.bold())
+                        HStack(spacing: 8) {
+                            Text("ED25519 · 256")
+                                .font(.caption.bold()).foregroundStyle(.teal)
+                                .padding(.horizontal, 8).padding(.vertical, 3)
+                                .background(Color.teal.opacity(0.15),
+                                            in: Capsule())
+                            Label("No passphrase", systemImage: "lock.open")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Fingerprint").font(.caption)
+                        .foregroundStyle(.secondary)
+                    HStack {
+                        Text(key.fingerprint)
+                            .font(.caption.monospaced())
+                            .textSelection(.enabled)
+                        Spacer()
+                        Button {
+                            UIPasteboard.general.string = key.fingerprint
+                        } label: { Image(systemName: "doc.on.doc") }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            Section {
+                HStack(spacing: 10) {
+                    actionButton("doc.on.doc", "Copy", .teal) {
+                        UIPasteboard.general.string = key.publicKey
+                    }
+                    actionButton("square.and.arrow.up.on.square",
+                                 "Add to Servers", .blue) {
+                        showAddToServers = true
+                    }
+                    ShareLink(item: key.publicKey) {
+                        actionLabel("square.and.arrow.up", "Share", .orange)
+                    }
+                    ShareLink(item: key.pem) {
+                        actionLabel("doc.badge.arrow.up", "Export", .indigo)
+                    }
+                }
+                .listRowSeparator(.hidden)
+            }
+
+            Section("Public Key") {
+                Text(key.publicKey.isEmpty
+                     ? "Public key tidak tersimpan untuk key impor ini."
+                     : key.publicKey)
+                    .font(.caption.monospaced())
+                    .textSelection(.enabled)
+                Text("Add this line to ~/.ssh/authorized_keys on any server you want to sign in to.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Section("Manual Install") {
+                Text("$ \(manualInstall)")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.green)
+                    .textSelection(.enabled)
+                Button {
+                    UIPasteboard.general.string = manualInstall
+                } label: { Label("Copy perintah", systemImage: "doc.on.doc") }
+            }
+
+            Section("Used By (\(usedBy.count))") {
+                if usedBy.isEmpty {
+                    Text("Belum dipakai server mana pun.")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(usedBy) { profile in
+                    HStack(spacing: 12) {
+                        OSLogoView(osId: UserDefaults.standard
+                            .string(forKey: "osid_\(profile.id)") ?? "")
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(profile.name).font(.headline)
+                            Text(profile.detail)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+
+            Section("Private Key") {
+                if revealed {
+                    Text(key.pem)
+                        .font(.caption2.monospaced())
+                        .textSelection(.enabled)
+                } else {
+                    Button {
+                        revealed = true
+                    } label: {
+                        Label("Tap to Reveal", systemImage: "faceid")
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+                HStack {
+                    Button {
+                        UIPasteboard.general.string = key.pem
+                    } label: { Label("Copy", systemImage: "doc.on.doc") }
+                    Spacer()
+                    ShareLink(item: key.pem) {
+                        Label("Export File", systemImage: "square.and.arrow.up")
+                    }
+                }
+                Label("Never share your private key. Anyone holding it can sign in to your servers.",
+                      systemImage: "hand.raised.fill")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Section {
+                Button(role: .destructive) {
+                    confirmDelete = true
+                } label: {
+                    Label("Delete Key", systemImage: "trash")
+                        .frame(maxWidth: .infinity)
+                }
+            }
+        }
+        .navigationTitle(key.name)
+        .sheet(isPresented: $showAddToServers) {
+            AddKeyToServersView(key: key)
+        }
+        .confirmationDialog("Hapus key \(key.name)?",
+                            isPresented: $confirmDelete) {
+            Button("Delete Key", role: .destructive) {
+                onDelete()
+                dismiss()
+            }
+            Button("Batal", role: .cancel) {}
+        }
+    }
+
+    func actionLabel(_ icon: String, _ title: String,
+                     _ color: Color) -> some View {
+        VStack(spacing: 6) {
+            Image(systemName: icon)
+                .foregroundStyle(color)
+                .padding(12)
+                .background(color.opacity(0.15), in: Circle())
+            Text(title).font(.caption).foregroundStyle(.primary)
+                .lineLimit(1).minimumScaleFactor(0.7)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    func actionButton(_ icon: String, _ title: String, _ color: Color,
+                      action: @escaping () -> Void) -> some View {
+        Button(action: action) { actionLabel(icon, title, color) }
+            .buttonStyle(.plain)
+    }
+}
+
+struct AddKeyToServersView: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) var dismiss
+    let key: SavedKey
+    @State var selected: Set<String> = []
+    @State var done = false
+
+    var servers: [HostProfile] { store.profiles.filter { !$0.isApi } }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Pasang public key + pakai key ini untuk login") {
+                    ForEach(servers) { profile in
+                        Button {
+                            if selected.contains(profile.id) {
+                                selected.remove(profile.id)
+                            } else {
+                                selected.insert(profile.id)
+                            }
+                        } label: {
+                            HStack {
+                                Image(systemName: selected.contains(profile.id)
+                                      ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(
+                                        selected.contains(profile.id)
+                                            ? .green : .secondary)
+                                Text(profile.name).foregroundStyle(.primary)
+                                Spacer()
+                                Text(profile.detail)
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+                if done {
+                    Text("Terpasang. Server terpilih sekarang login pakai key ini.")
+                        .foregroundStyle(.green)
+                }
+            }
+            .navigationTitle("Add to Servers")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Tutup") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Pasang") { install() }
+                        .disabled(selected.isEmpty)
+                }
+            }
+        }
+    }
+
+    func install() {
+        Task {
+            for profile in servers where selected.contains(profile.id) {
+                var updated = profile
+                updated.privateKey = key.pem
+                store.upsert(updated)
+                if !key.publicKey.isEmpty {
+                    let command = "mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys && grep -qxF '\(key.publicKey)' ~/.ssh/authorized_keys || echo '\(key.publicKey)' >> ~/.ssh/authorized_keys"
+                    _ = try? await Remote(profile: profile).run(command)
+                }
+            }
+            done = true
         }
     }
 }
