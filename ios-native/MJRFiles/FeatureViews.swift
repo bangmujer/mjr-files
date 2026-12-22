@@ -359,24 +359,134 @@ struct EmptyAccountsView: View {
     }
 }
 
+// Sesi terminal yang sedang aktif, untuk seksi Active Session
+// di daftar Terminal seperti NeoServer.
+final class TerminalSessionRegistry: ObservableObject {
+    static let shared = TerminalSessionRegistry()
+    @Published var activeCounts: [String: Int] = [:]
+
+    func register(_ profileId: String) {
+        activeCounts[profileId, default: 0] += 1
+    }
+    func unregister(_ profileId: String) {
+        let next = (activeCounts[profileId] ?? 1) - 1
+        if next <= 0 { activeCounts.removeValue(forKey: profileId) }
+        else { activeCounts[profileId] = next }
+    }
+}
+
 struct TerminalListView: View {
     @EnvironmentObject var store: Store
+    @ObservedObject var registry = TerminalSessionRegistry.shared
+    @State var search = ""
+
+    var servers: [HostProfile] {
+        store.profiles.filter { !$0.isApi }.filter {
+            search.isEmpty
+                || $0.name.localizedCaseInsensitiveContains(search)
+                || $0.detail.localizedCaseInsensitiveContains(search)
+        }
+    }
+    var activeServers: [HostProfile] {
+        servers.filter { (registry.activeCounts[$0.id] ?? 0) > 0 }
+    }
+
     var body: some View {
         NavigationStack {
             Group {
                 if store.profiles.filter({ !$0.isApi }).isEmpty {
                     EmptyAccountsView(title: "Belum ada server")
                 } else {
-                    List(store.profiles.filter { !$0.isApi }) { profile in
-                        NavigationLink {
-                            TerminalSessionsView(profile: profile)
-                        } label: { ProfileRow(profile: profile) }
-                        .renameAccount(profile)
+                    List {
+                        Section {
+                            if activeServers.isEmpty {
+                                Text("Belum ada sesi aktif")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            ForEach(activeServers) { profile in
+                                NavigationLink {
+                                    TerminalSessionsView(profile: profile)
+                                } label: {
+                                    serverRow(profile, active: true)
+                                }
+                                .renameAccount(profile)
+                            }
+                        } header: {
+                            HStack(spacing: 6) {
+                                Circle().fill(.green).frame(width: 8, height: 8)
+                                Text("Active Session")
+                                Text("\(activeServers.count)")
+                                    .font(.caption.bold())
+                                    .padding(.horizontal, 7).padding(.vertical, 2)
+                                    .background(Color.green.opacity(0.2),
+                                                in: Capsule())
+                                    .foregroundStyle(.green)
+                            }
+                        }
+
+                        Section {
+                            ForEach(servers) { profile in
+                                NavigationLink {
+                                    TerminalSessionsView(profile: profile)
+                                } label: {
+                                    serverRow(profile, active: false)
+                                }
+                                .renameAccount(profile)
+                            }
+                        } header: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "list.bullet.rectangle")
+                                    .foregroundStyle(.blue)
+                                Text("Servers")
+                                Text("\(servers.count)")
+                                    .font(.caption.bold())
+                                    .padding(.horizontal, 7).padding(.vertical, 2)
+                                    .background(Color.blue.opacity(0.2),
+                                                in: Capsule())
+                                    .foregroundStyle(.blue)
+                            }
+                        }
                     }
+                    .listStyle(.insetGrouped)
+                    .searchable(text: $search, prompt: "Search Servers")
                 }
             }
             .navigationTitle("Terminal")
         }
+    }
+
+    func serverRow(_ profile: HostProfile, active: Bool) -> some View {
+        HStack(spacing: 12) {
+            ZStack(alignment: .bottomTrailing) {
+                OSLogoView(osId: UserDefaults.standard
+                    .string(forKey: "osid_\(profile.id)") ?? "")
+                if active {
+                    Circle().fill(.green)
+                        .frame(width: 11, height: 11)
+                        .overlay(Circle().stroke(Color(.systemBackground),
+                                                 lineWidth: 2))
+                }
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(active
+                     ? "\(profile.name) :\(registry.activeCounts[profile.id] ?? 1)"
+                     : profile.name)
+                    .font(.headline)
+                Text(profile.detail)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer()
+            if !active {
+                Image(systemName: "terminal")
+                    .font(.callout)
+                    .foregroundStyle(.blue)
+                    .padding(9)
+                    .background(Color.blue.opacity(0.15), in: Circle())
+            }
+        }
+        .padding(.vertical, 4)
     }
 }
 
@@ -541,7 +651,10 @@ struct TerminalView: View {
         Task.detached {
             do {
                 let client = try await Remote(profile: profile).connectSSH()
-                await MainActor.run { loginState = "ok" }
+                await MainActor.run {
+                    loginState = "ok"
+                    TerminalSessionRegistry.shared.register(profile.id)
+                }
                 // Tunggu SwiftTerm melaporkan ukuran grid sebenarnya
                 // supaya PTY dibuka dengan cols/rows yang pas.
                 try? await Task.sleep(for: .milliseconds(400))
@@ -574,6 +687,7 @@ struct TerminalView: View {
                 await MainActor.run {
                     controller.feed(Array("\r\n[sesi terminal berakhir]\r\n".utf8))
                     controller.writer = nil
+                    TerminalSessionRegistry.shared.unregister(profile.id)
                 }
             } catch {
                 await MainActor.run {
@@ -973,6 +1087,10 @@ struct MetricCard: View {
         do {
             let result = try await fetchStats(profile)
             stats = result; error = nil
+            if !result.osId.isEmpty {
+                UserDefaults.standard.set(result.osId,
+                                          forKey: "osid_\(profile.id)")
+            }
             netHistory = Array((netHistory
                 + [(result.netDown ?? 0) + (result.netUp ?? 0)]).suffix(12))
             ioHistory = Array((ioHistory

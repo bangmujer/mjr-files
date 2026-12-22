@@ -12,6 +12,9 @@
   grafik batang mini, uptime, dan logo distro terdeteksi
   otomatis dari /etc/os-release (Ubuntu oranye). Diambil
   otomatis saat tab dibuka, refresh tiap 5 detik.
+- Daftar Terminal gaya NeoServer: seksi Active Session dengan
+  jumlah sesi aktif per server, seksi Servers dengan jumlah
+  server, pencarian server, dan logo OS.
 - Terminal diganti emulator SwiftTerm (xterm-256color): warna
   prompt/output, aplikasi full-screen (htop/vim/less) jalan,
   ketik langsung di terminal tanpa kolom perintah terpisah dan
