@@ -7,7 +7,7 @@ import NIOCore
 import SwiftTerm
 
 // SwiftTerm juga punya struct Color; kunci ke SwiftUI.Color di file ini.
-private typealias Color = SwiftUI.Color
+typealias Color = SwiftUI.Color
 
 // MARK: - Diff sebelum simpan
 
@@ -1292,7 +1292,7 @@ struct VpsView: View {
             if let stats {
                 Section(profile.name) {
                     LabeledContent("OS", value: stats.os)
-                    LabeledContent("Uptime", value: stats.uptime)
+                    LabeledContent("Uptime", value: stats.uptimeText)
                     LabeledContent("CPU", value: stats.cpu.map { "\(Int($0))%" } ?? "-")
                     LabeledContent("Memory", value: stats.mem.map { "\(Int($0))%" } ?? "-")
                     LabeledContent("Disk /", value: stats.disk.map { "\(Int($0))%" } ?? "-")
