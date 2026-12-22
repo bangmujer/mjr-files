@@ -1102,6 +1102,41 @@ struct MetricCard: View {
     }
 }
 
+struct ContainerSummary {
+    var version = "-"
+    var running: Int?
+    var stopped: Int?
+    var total: Int?
+    var images: Int?
+    var cpus: Int?
+    var memGB: Double?
+    var noDocker = false
+}
+
+func fetchContainerSummary(_ profile: HostProfile) async throws -> ContainerSummary {
+    let out = try await Remote(profile: profile).run(
+        "command -v docker >/dev/null 2>&1 || { echo NODOCKER; exit 0; }; "
+        + "docker info --format '{{.ServerVersion}}|{{.ContainersRunning}}|"
+        + "{{.ContainersStopped}}|{{.Containers}}|{{.Images}}|{{.NCPU}}|"
+        + "{{.MemTotal}}' 2>/dev/null || echo NODOCKER")
+    var summary = ContainerSummary()
+    let line = out.trimmingCharacters(in: .whitespacesAndNewlines)
+    if line == "NODOCKER" || line.isEmpty {
+        summary.noDocker = true
+        return summary
+    }
+    let parts = line.split(separator: "|").map(String.init)
+    guard parts.count == 7 else { summary.noDocker = true; return summary }
+    summary.version = parts[0]
+    summary.running = Int(parts[1])
+    summary.stopped = Int(parts[2])
+    summary.total = Int(parts[3])
+    summary.images = Int(parts[4])
+    summary.cpus = Int(parts[5])
+    if let bytes = Double(parts[6]) { summary.memGB = bytes / 1_073_741_824 }
+    return summary
+}
+
 struct ContainerView: View {
     @EnvironmentObject var store: Store
     var body: some View {
@@ -1113,12 +1148,129 @@ struct ContainerView: View {
                     List(store.profiles.filter { !$0.isApi }) { profile in
                         NavigationLink {
                             VpsView(profile: profile)
-                        } label: { ProfileRow(profile: profile) }
+                        } label: { ContainerCard(profile: profile) }
                         .renameAccount(profile)
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
                     }
+                    .listStyle(.plain)
                 }
             }
             .navigationTitle("Container Server")
+        }
+    }
+}
+
+struct ContainerCard: View {
+    let profile: HostProfile
+    @State var summary: ContainerSummary?
+    @State var error: String?
+
+    var statusText: String {
+        if error != nil { return "Offline" }
+        guard let summary else { return "Connecting" }
+        return summary.noDocker ? "No Docker" : "Connected"
+    }
+    var statusColor: Color {
+        if error != nil { return .red }
+        guard let summary else { return .orange }
+        return summary.noDocker ? .orange : .green
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                OSLogoView(osId: UserDefaults.standard
+                    .string(forKey: "osid_\(profile.id)") ?? "")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(profile.name).font(.headline)
+                    HStack(spacing: 5) {
+                        Circle().fill(statusColor).frame(width: 7, height: 7)
+                        Text(statusText)
+                            .font(.caption).foregroundStyle(statusColor)
+                        Text("· Docker")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                Image(systemName: "shippingbox.fill")
+                    .foregroundStyle(.blue)
+                Text(summary?.version ?? "—")
+                    .font(.caption.monospaced()).foregroundStyle(.secondary)
+            }
+
+            HStack(spacing: 8) {
+                countBox(icon: "play.fill", label: "Running",
+                         value: summary?.running, color: .green)
+                countBox(icon: "stop.fill", label: "Stopped",
+                         value: summary?.stopped, color: .secondary)
+                countBox(icon: "cube.fill", label: "Total",
+                         value: summary?.total, color: .blue)
+            }
+
+            HStack {
+                bottomStat(icon: "cpu",
+                           text: summary?.cpus.map { "\($0) Cores" } ?? "—")
+                Spacer()
+                bottomStat(icon: "memorychip",
+                           text: summary?.memGB.map {
+                               String(format: "%.1f GB", $0) } ?? "—")
+                Spacer()
+                bottomStat(icon: "square.stack.3d.up",
+                           text: summary?.images.map { "\($0) Images" } ?? "—")
+            }
+
+            if let error {
+                Text(error).font(.caption).foregroundStyle(.red).lineLimit(2)
+            }
+        }
+        .padding(14)
+        .background(
+            LinearGradient(colors: [Color.primary.opacity(0.07),
+                                    Color.primary.opacity(0.03)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing),
+            in: RoundedRectangle(cornerRadius: 20))
+        .overlay(RoundedRectangle(cornerRadius: 20)
+            .stroke(Color.primary.opacity(0.08)))
+        // Ringkasan container diambil otomatis, refresh tiap 10 detik.
+        .task {
+            while !Task.isCancelled {
+                await loadAsync()
+                try? await Task.sleep(for: .seconds(10))
+            }
+        }
+    }
+
+    func countBox(icon: String, label: String, value: Int?,
+                  color: Color) -> some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 5) {
+                Image(systemName: icon).font(.caption2).foregroundStyle(color)
+                Text(label).font(.caption).foregroundStyle(.secondary)
+            }
+            Text(value.map(String.init) ?? "—")
+                .font(.title3.bold())
+                .foregroundStyle(value == nil ? .secondary : .primary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 10)
+        .background(Color.primary.opacity(0.05),
+                    in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    func bottomStat(icon: String, text: String) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon).font(.caption).foregroundStyle(.secondary)
+            Text(text).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    func loadAsync() async {
+        do {
+            summary = try await fetchContainerSummary(profile)
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
         }
     }
 }

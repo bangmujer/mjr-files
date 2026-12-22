@@ -12,6 +12,10 @@
   grafik batang mini, uptime, dan logo distro terdeteksi
   otomatis dari /etc/os-release (Ubuntu oranye). Diambil
   otomatis saat tab dibuka, refresh tiap 5 detik.
+- Container gaya NeoServer: kartu per server otomatis terisi
+  status Connecting/Connected/No Docker/Offline, versi Docker,
+  Running/Stopped/Total, cores, memory, dan jumlah image,
+  refresh tiap 10 detik. Ketuk kartu untuk detail container.
 - Daftar Terminal gaya NeoServer: seksi Active Session dengan
   jumlah sesi aktif per server, seksi Servers dengan jumlah
   server, pencarian server, dan logo OS.
