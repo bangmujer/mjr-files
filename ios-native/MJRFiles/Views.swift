@@ -1,1009 +1,1783 @@
 import SwiftUI
-import Security
+import UniformTypeIdentifiers
 import UIKit
-import Citadel
-import Crypto
-import _CryptoExtras
-import NIOCore
 
-// MARK: - Model
-
-enum ProfileType: String, Codable { case api, sftp, vps }
-
-struct HostProfile: Identifiable, Codable, Equatable {
-    var id = UUID().uuidString
-    var name: String
-    var type: ProfileType
-    var apiBase = "https://files.mjr-dev.my.id"
-    var apiToken = ""
-    var host = ""
-    var port = 22
-    var user = "root"
-    var password = ""
-    var privateKey = ""
-    var path = "/"
-    var fingerprint = ""
-
-    var isApi: Bool { type == .api }
-    var detail: String {
-        isApi ? apiBase.replacingOccurrences(of: "https://", with: "")
-              : "\(user)@\(host):\(port)"
+struct RootView: View {
+    var body: some View {
+        TabView {
+            MetricsView()
+                .tabItem { Label("Metrics", systemImage: "cpu") }
+            TerminalListView()
+                .tabItem { Label("Terminal", systemImage: "terminal") }
+            HostsView()
+                .tabItem { Label("SFTP", systemImage: "folder") }
+            ContainerView()
+                .tabItem { Label("Container", systemImage: "shippingbox") }
+            SettingsView()
+                .tabItem { Label("More", systemImage: "ellipsis") }
+        }
     }
 }
 
-struct FileEntry: Identifiable, Equatable {
-    var id: String { path }
-    let name: String
-    let path: String
-    let isDir: Bool
-    let size: Int64
+func profileIcon(_ profile: HostProfile) -> (String, Color) {
+    switch profile.type {
+    case .api: return ("cloud", .blue)
+    case .vps: return ("server.rack", .green)
+    case .sftp: return ("folder", .orange)
+    }
 }
 
-struct Bookmark: Identifiable, Codable {
-    var id: String { scope + path }
-    let scope: String
-    let name: String
-    let path: String
-    let isDir: Bool
+struct ProfileRow: View {
+    let profile: HostProfile
+    var body: some View {
+        let (icon, color) = profileIcon(profile)
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .foregroundStyle(.white)
+                .frame(width: 42, height: 42)
+                .background(color.gradient, in: RoundedRectangle(cornerRadius: 10))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(profile.name).font(.headline)
+                Text(profile.detail)
+                    .font(.subheadline.monospaced())
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
 }
 
-enum SafetyBindmountPreset: String, CaseIterable, Identifiable {
-    case modelRefusalResponse = "model_refusal_response"
-    case cyberSystem = "cyber_system"
-    case cyberRefute = "cyber_refute"
+// MARK: - Hosts / SFTP
 
-    var id: String { rawValue }
-    var key: String { rawValue }
+struct RenameAccountModifier: ViewModifier {
+    @EnvironmentObject var store: Store
+    let profile: HostProfile
+    @State var showRename = false
+    @State var newName = ""
+
+    func body(content: Content) -> some View {
+        content
+            .contextMenu {
+                Button {
+                    newName = profile.name
+                    showRename = true
+                } label: { Label("Ganti Nama", systemImage: "pencil") }
+            }
+            .alert("Ganti Nama Akun", isPresented: $showRename) {
+                TextField("Nama", text: $newName)
+                Button("Batal", role: .cancel) {}
+                Button("Simpan") {
+                    let name = newName.trimmingCharacters(in: .whitespaces)
+                    if !name.isEmpty {
+                        var updated = profile
+                        updated.name = name
+                        store.upsert(updated)
+                    }
+                }
+            } message: {
+                Text("Contoh: SFTP - Scout, Backend - Vex. Nama ini tampil di Hosts, Terminal, Metrics, dan Container.")
+            }
+    }
+}
+
+extension View {
+    func renameAccount(_ profile: HostProfile) -> some View {
+        modifier(RenameAccountModifier(profile: profile))
+    }
+}
+
+struct HostsView: View {
+    @EnvironmentObject var store: Store
+    @State private var editing: HostProfile?
+    @State private var adding = false
+    @State private var renaming: HostProfile?
+    @State private var renameName = ""
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(store.profiles) { profile in
+                        NavigationLink {
+                            BrowserView(profile: profile, path: profile.path)
+                        } label: {
+                            ProfileRow(profile: profile)
+                        }
+                        .contextMenu {
+                            Button("Ganti Nama") {
+                                renameName = profile.name
+                                renaming = profile
+                            }
+                            Button("Atur ulang") { editing = profile }
+                            Button("Hapus", role: .destructive) { store.delete(profile) }
+                        }
+                    }
+                } header: {
+                    Text("\(store.profiles.count) akun")
+                }
+            }
+            .navigationTitle("Hosts")
+            .toolbar {
+                Button {
+                    adding = true
+                } label: {
+                    Label("Akun baru", systemImage: "plus")
+                }
+            }
+            .sheet(isPresented: $adding) {
+                ProfileEditor(profile: nil)
+            }
+            .alert("Ganti Nama Akun", isPresented: Binding(
+                get: { renaming != nil },
+                set: { if !$0 { renaming = nil } })) {
+                TextField("Nama", text: $renameName)
+                Button("Batal", role: .cancel) { renaming = nil }
+                Button("Simpan") {
+                    if var profile = renaming {
+                        let name = renameName.trimmingCharacters(in: .whitespaces)
+                        if !name.isEmpty {
+                            profile.name = name
+                            store.upsert(profile)
+                        }
+                    }
+                    renaming = nil
+                }
+            } message: {
+                Text("Contoh: SFTP - Scout, Backend - Vex. Nama ini tampil di Hosts, Terminal, Metrics, dan Container.")
+            }
+            .sheet(item: $editing) { profile in
+                ProfileEditor(profile: profile)
+            }
+            .overlay {
+                if store.profiles.isEmpty {
+                    ContentUnavailableView(
+                        "Belum ada akun",
+                        systemImage: "server.rack",
+                        description: Text("Ketuk + untuk menambah Backend API, SFTP, atau VPS."))
+                }
+            }
+        }
+    }
+}
+
+struct ProfileEditor: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) var dismiss
+    @State var draft: HostProfile
+    @State var pairCode = ""
+    @State var error: String?
+    @State var busy = false
+
+    init(profile: HostProfile?) {
+        _draft = State(initialValue: profile
+            ?? HostProfile(name: "SFTP", type: .sftp))
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Jenis") {
+                    Picker("Jenis", selection: $draft.type) {
+                        Text("Backend API").tag(ProfileType.api)
+                        Text("SFTP").tag(ProfileType.sftp)
+                        Text("VPS").tag(ProfileType.vps)
+                    }
+                    .pickerStyle(.segmented)
+                    TextField("Nama", text: $draft.name)
+                }
+                if draft.isApi {
+                    Section("Backend API") {
+                        TextField("Alamat", text: $draft.apiBase)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        TextField("Kode pairing 6 digit", text: $pairCode)
+                            .keyboardType(.numberPad)
+                        if !draft.apiToken.isEmpty {
+                            Label("Sudah terhubung", systemImage: "checkmark.circle.fill")
+                                .foregroundStyle(.green)
+                        }
+                    }
+                } else {
+                    Section("SSH") {
+                        TextField("Host", text: $draft.host)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        TextField("Port", text: Binding(
+                            get: { String(draft.port) },
+                            set: { draft.port = Int($0.filter { $0.isNumber }) ?? 22 }))
+                            .keyboardType(.numberPad)
+                        TextField("User", text: $draft.user)
+                            .textInputAutocapitalization(.never)
+                        SecureField("Password (kosongkan bila pakai key)", text: $draft.password)
+                        TextField("Folder awal", text: $draft.path)
+                            .textInputAutocapitalization(.never)
+                    }
+                    Section("Private key PEM") {
+                        TextEditor(text: $draft.privateKey)
+                            .font(.caption.monospaced())
+                            .frame(minHeight: 120)
+                    }
+                }
+                if let error {
+                    Text(error).foregroundStyle(.red)
+                }
+            }
+            .navigationTitle(draft.name)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Batal") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(busy ? "Menyimpan…" : "Simpan") { save() }
+                        .disabled(busy)
+                }
+            }
+        }
+    }
+
+    func save() {
+        busy = true
+        Task {
+            do {
+                if draft.isApi && !pairCode.isEmpty {
+                    draft.apiToken = try await Remote.pair(
+                        base: draft.apiBase, code: pairCode)
+                }
+                store.upsert(draft)
+                dismiss()
+            } catch {
+                self.error = error.localizedDescription
+            }
+            busy = false
+        }
+    }
+}
+
+// MARK: - Safety Templates Sheet
+
+private enum BrowseTarget: Identifiable {
+    case preset(SafetyBindmountPreset)
+    case custom(String)
+
+    var id: String {
+        switch self {
+        case .preset(let p): return "preset:\(p.rawValue)"
+        case .custom(let id): return "custom:\(id)"
+        }
+    }
+
     var title: String {
         switch self {
-        case .modelRefusalResponse: return "model_refusal_response.md"
-        case .cyberSystem: return "cyber_system.md"
-        case .cyberRefute: return "cyber_refute.md"
+        case .preset(let p): return p.title
+        case .custom: return "File Bebas"
         }
     }
 }
 
-struct BindmountTemplateStatus: Identifiable {
-    var id: String { key }
-    let key: String
-    let target: String
-    let template: String
-    let templateExists: Bool
-    let copy: String
-    let copyExists: Bool
-    let inActiveJson: Bool
-    let mounted: Bool
-}
+struct SafetyTemplatesSheet: View {
+    let remote: Remote
+    let onDone: (String) -> Void
 
-struct CustomTemplateItem: Identifiable, Codable, Equatable {
-    let id: String
-    var fileName: String
-    var targetPath: String = ""
-    var remountAfterPush: Bool = false
-}
+    @Environment(\.dismiss) private var dismiss
+    @State private var items: [BindmountTemplateStatus] = []
+    @State private var customPaths: [String: String] = [:]
+    @State private var customFiles: [CustomTemplateItem] = []
+    @State private var pathChecks: [String: SafetyPathCheckResult] = [:]
+    @State private var localFlags: [String: Bool] = [:]
+    @State private var remountAfterPush = true
+    @State private var useBindmountPatch = true
+    @State private var bindmountHomeDir = "/home/hatch"
+    @State private var showImporter = false
+    @State private var showCustomImporter = false
+    @State private var busy = false
+    @State private var error: String?
 
-enum SafetyPathCheckState {
-    case unknown
-    case ok
-    case missingParent
-    case invalid
-}
+    @State private var systemdServiceName = "mjr-safety-restore.service"
+    @State private var systemdCacheDir = "/var/lib/mjr-safety-cache"
+    @State private var systemdStatusText = ""
 
-struct SafetyPathCheckResult {
-    let state: SafetyPathCheckState
-    let detail: String
-}
+    @State private var browseTarget: BrowseTarget?
+    @State private var browsePath = "/"
+    @State private var browseEntries: [FileEntry] = []
+    @State private var browseLoading = false
+    @State private var browseError: String?
 
-func parentDirPath(of rawPath: String) -> String {
-    let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
-    if trimmed.isEmpty || trimmed == "/" { return "/" }
-    var clean = trimmed
-    while clean.count > 1 && clean.hasSuffix("/") {
-        clean.removeLast()
-    }
-    let parent = (clean as NSString).deletingLastPathComponent
-    return parent.isEmpty ? "/" : parent
-}
+    private var isApiMode: Bool { remote.profile.isApi }
 
-enum LocalTemplateStore {
-    static let allowedNames: [String: SafetyBindmountPreset] = [
-        "model_refusal_response.md": .modelRefusalResponse,
-        "cyber_system.md": .cyberSystem,
-        "cyber_refute.md": .cyberRefute,
-    ]
+    var body: some View {
+        NavigationStack {
+            List {
+                if let error {
+                    Section { Text(error).foregroundStyle(.red).font(.footnote) }
+                }
 
-    private static let pathPrefsKey = "safety_template_target_paths_v1"
-    private static let customItemsKey = "safety_custom_template_items_v1"
+                Section {
+                    Button { showImporter = true } label: {
+                        Label("Import Preset .md dari Files", systemImage: "square.and.arrow.down")
+                    }
+                    Button("Simpan Semua Path Preset") {
+                        saveAllPaths()
+                        onDone("Semua path preset disimpan.")
+                    }
+                    .disabled(busy)
+                    Button("Cek Semua Path Preset") {
+                        checkAllPaths { results in
+                            let bad = results.filter { $0.value.state != .ok }
+                            error = bad.isEmpty ? nil : "Ada path bermasalah: \(bad.keys.joined(separator: ", "))"
+                        }
+                    }
+                    .disabled(busy)
+                    Toggle("Bindmount patch (backup + active.json + mount --bind)", isOn: $useBindmountPatch)
+                    if useBindmountPatch {
+                        TextField("HOME_DIR VM", text: $bindmountHomeDir)
+                            .font(.caption.monospaced())
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                    }
+                    Toggle(isApiMode ? "Remount setelah push" : "Mount --bind setelah push", isOn: $remountAfterPush)
+                } header: {
+                    Text("Preset Safety Bindmount")
+                } footer: {
+                    Text(useBindmountPatch
+                        ? "Timpa meniru patch_refusal.py: backup .orig, tulis ke bindmount copy, update active.json, lalu umount + mount --bind ke TARGET."
+                        : "Timpa langsung menulis ke path tujuan (PUT /api/write atau SFTP).")
+                }
 
-    static func dir() throws -> URL {
-        let base = try FileManager.default.url(
-            for: .applicationSupportDirectory, in: .userDomainMask,
-            appropriateFor: nil, create: true)
-        let folder = base.appendingPathComponent("SafetyTemplates", isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        return folder
-    }
+                ForEach(SafetyBindmountPreset.allCases, id: \.rawValue) { preset in
+                    let status = items.first(where: { $0.key == preset.rawValue })
+                    let hasLocal = localFlags[preset.rawValue] ?? false
+                    let check = pathChecks[preset.rawValue]
 
-    static func customCacheDir() throws -> URL {
-        let folder = try dir().appendingPathComponent("Custom", isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        return folder
-    }
+                    Section(preset.title) {
+                        HStack {
+                            Text(isApiMode
+                                ? (status?.mounted == true ? "Mounted · active.json" : "Belum ter-mount")
+                                : "Mode SFTP/SSH")
+                                .font(.caption)
+                                .foregroundStyle(status?.mounted == true ? .green : .secondary)
+                            Spacer()
+                            Text(hasLocal ? "Cache lokal: Ada" : "Cache lokal: Kosong")
+                                .font(.caption)
+                                .foregroundStyle(hasLocal ? .blue : .secondary)
+                        }
 
-    static func importFiles(_ urls: [URL]) throws -> [SafetyBindmountPreset] {
-        let destDir = try dir()
-        var imported: [SafetyBindmountPreset] = []
-        for url in urls {
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            let name = url.lastPathComponent.lowercased()
-            guard let preset = allowedNames[name] else { continue }
-            let data = try Data(contentsOf: url)
-            try data.write(to: destDir.appendingPathComponent(name), options: .atomic)
-            imported.append(preset)
+                        TextField("Path tujuan di VM", text: bindingPath(for: preset, fallback: status))
+                            .font(.caption.monospaced())
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+
+                        if let check, check.state != .unknown {
+                            Text(check.detail)
+                                .font(.caption)
+                                .foregroundStyle(check.state == .ok ? .green : .red)
+                        }
+
+                        HStack {
+                            Button("ls") { openBrowser(target: .preset(preset), startPath: currentPath(for: preset, fallback: status)) }
+                                .buttonStyle(.bordered)
+                                .disabled(busy)
+                            Button("Cek") { verifyPreset(preset, status: status) }
+                                .buttonStyle(.bordered)
+                                .disabled(busy)
+                            Button("Timpa") { pushPreset(preset, status: status) }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(busy || !hasLocal)
+                            if isApiMode {
+                                Spacer()
+                                Button("Revert") {
+                                    runAction("Revert \(preset.rawValue) selesai.") {
+                                        _ = try await remote.revertBindmountTemplates(presets: [preset])
+                                    }
+                                }
+                                .disabled(busy)
+                            }
+                        }
+                    }
+                }
+
+                Section("File Bebas (Apa Saja)") {
+                    Button { showCustomImporter = true } label: {
+                        Label("Import File Apa Saja dari Files", systemImage: "doc.badge.plus")
+                    }
+                    if !customFiles.isEmpty {
+                        Button("Push Semua File Bebas") {
+                            pushAllCustomFiles()
+                        }
+                        .disabled(busy)
+                    }
+                }
+
+                ForEach(customFiles) { item in
+                    let checkKey = "custom:\(item.id)"
+                    let check = pathChecks[checkKey]
+                    Section(item.fileName) {
+                        TextField("Path tujuan di VM (bebas)", text: bindingCustomPath(for: item.id))
+                            .font(.caption.monospaced())
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+
+                        Toggle("Bind mount setelah timpa", isOn: bindingCustomRemount(for: item.id))
+                            .font(.caption)
+
+                        if let check, check.state != .unknown {
+                            Text(check.detail)
+                                .font(.caption)
+                                .foregroundStyle(check.state == .ok ? .green : .red)
+                        }
+
+                        HStack {
+                            Button("ls") { openBrowser(target: .custom(item.id), startPath: item.targetPath) }
+                                .buttonStyle(.bordered)
+                                .disabled(busy)
+                            Button("Cek") { verifyCustom(item) }
+                                .buttonStyle(.bordered)
+                                .disabled(busy)
+                            Button("Timpa") { pushCustom(item) }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(busy)
+                            Spacer()
+                            Button("Hapus", role: .destructive) {
+                                LocalTemplateStore.deleteCustomItem(item)
+                                customFiles = LocalTemplateStore.savedCustomItems()
+                            }
+                            .disabled(busy)
+                        }
+                    }
+                }
+
+                Section {
+                    TextField("Nama service", text: $systemdServiceName)
+                        .font(.caption.monospaced())
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                    TextField("Folder cache persisten VM", text: $systemdCacheDir)
+                        .font(.caption.monospaced())
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+
+                    Button("Sync Cache ke VM & Aktifkan systemd") {
+                        installSystemdRestore()
+                    }
+                    .disabled(busy)
+
+                    Button("Cek Status systemd") {
+                        runAction("Status systemd diperbarui.") {
+                            systemdStatusText = try await remote.systemdRestoreStatus(serviceName: systemdServiceName)
+                        }
+                    }
+                    .disabled(busy)
+
+                    if !systemdStatusText.isEmpty {
+                        Text(systemdStatusText)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("Auto-Restore (systemd)")
+                } footer: {
+                    Text("Membutuhkan VM berbasis systemd dengan /etc/systemd/system writable. Jika VM bukan systemd, pakai entrypoint/startup script runtime.")
+                }
+            }
+            .navigationTitle("Safety Templates")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Tutup") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Menu("Apply") {
+                        Button(useBindmountPatch ? "Patch & Apply All" : "Push Cache & Apply All") { pushAndApplyAll() }
+                        if isApiMode {
+                            Button("Apply All (Server)") {
+                                runAction("Semua template safety di-apply & remount.") {
+                                    _ = try await remote.applyBindmountTemplates(remount: true)
+                                }
+                            }
+                        }
+                    }
+                    .disabled(busy)
+                }
+            }
+            .fileImporter(isPresented: $showImporter, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+                if case .success(let urls) = result {
+                    do {
+                        let imported = try LocalTemplateStore.importFiles(urls)
+                        refreshLocalState()
+                        error = imported.isEmpty ? "Tidak ada file dengan nama preset yang cocok." : nil
+                        if !imported.isEmpty { onDone("Diimpor: \(imported.map(\.title).joined(separator: ", "))") }
+                    } catch { self.error = error.localizedDescription }
+                }
+            }
+            .fileImporter(isPresented: $showCustomImporter, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+                if case .success(let urls) = result {
+                    do {
+                        let added = try LocalTemplateStore.importCustomFiles(urls)
+                        customFiles = LocalTemplateStore.savedCustomItems()
+                        error = added.isEmpty ? "Tidak ada file yang berhasil diimpor." : nil
+                        if !added.isEmpty { onDone("Diimpor \(added.count) file bebas.") }
+                    } catch { self.error = error.localizedDescription }
+                }
+            }
+            .sheet(item: $browseTarget) { target in
+                NavigationStack {
+                    List {
+                        Section("Direktori aktif") {
+                            Text(browsePath).font(.caption.monospaced())
+                            if browsePath != "/" {
+                                Button(".. (Naik)") { loadBrowser(parentDirPath(of: browsePath)) }
+                            }
+                            Button("Set ke Folder Ini (\(target.title))") {
+                                let name: String
+                                switch target {
+                                case .preset(let p): name = p.title
+                                case .custom(let id): name = customFiles.first(where: { $0.id == id })?.fileName ?? "file"
+                                }
+                                let joined = browsePath == "/" ? "/\(name)" : "\(browsePath)/\(name)"
+                                applyPickedPath(joined, to: target)
+                                browseTarget = nil
+                            }
+                        }
+                        if let browseError {
+                            Section { Text(browseError).foregroundStyle(.red).font(.caption) }
+                        }
+                        Section("Isi direktori") {
+                            if browseLoading { ProgressView() }
+                            ForEach(browseEntries) { entry in
+                                Button {
+                                    if entry.isDir {
+                                        loadBrowser(entry.path)
+                                    } else {
+                                        applyPickedPath(entry.path, to: target)
+                                        browseTarget = nil
+                                    }
+                                } label: {
+                                    Label(entry.name, systemImage: entry.isDir ? "folder.fill" : "doc.text")
+                                        .font(.body.monospaced())
+                                }
+                            }
+                        }
+                    }
+                    .navigationTitle("Pilih · \(target.title)")
+                }
+            }
+            .overlay {
+                if busy && items.isEmpty && customFiles.isEmpty { ProgressView() }
+            }
+            .task {
+                refreshLocalState()
+                await refreshRemote()
+            }
         }
-        return imported
     }
 
-    static func importCustomFiles(_ urls: [URL]) throws -> [CustomTemplateItem] {
-        let cacheDir = try customCacheDir()
-        var items = savedCustomItems()
-        var added: [CustomTemplateItem] = []
+    private func installSystemdRestore() {
+        saveAllPaths()
+        let cacheBase = systemdCacheDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "/var/lib/mjr-safety-cache"
+            : systemdCacheDir.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        for url in urls {
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            let rawName = url.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !rawName.isEmpty else { continue }
-            let data = try Data(contentsOf: url)
-            let id = UUID().uuidString
-            let cachedFile = cacheDir.appendingPathComponent("\(id)_\(rawName)")
-            try data.write(to: cachedFile, options: .atomic)
-
-            let item = CustomTemplateItem(id: id, fileName: rawName, targetPath: "", remountAfterPush: false)
-            items.append(item)
-            added.append(item)
+        var entries: [(source: String, target: String)] = []
+        for preset in SafetyBindmountPreset.allCases {
+            let status = items.first(where: { $0.key == preset.rawValue })
+            let target = currentPath(for: preset, fallback: status).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !target.isEmpty && LocalTemplateStore.hasLocal(preset) {
+                let src = cacheBase.hasSuffix("/") ? cacheBase + preset.title : cacheBase + "/" + preset.title
+                entries.append((source: src, target: target))
+            }
         }
-        saveCustomItems(items)
-        return added
-    }
-
-    static func loadCustomData(_ item: CustomTemplateItem) -> Data? {
-        guard let cacheDir = try? customCacheDir() else { return nil }
-        let file = cacheDir.appendingPathComponent("\(item.id)_\(item.fileName)")
-        return try? Data(contentsOf: file)
-    }
-
-    static func deleteCustomItem(_ item: CustomTemplateItem) {
-        if let cacheDir = try? customCacheDir() {
-            let file = cacheDir.appendingPathComponent("\(item.id)_\(item.fileName)")
-            try? FileManager.default.removeItem(at: file)
+        for item in customFiles {
+            let target = item.targetPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !target.isEmpty && LocalTemplateStore.loadCustomData(item) != nil {
+                let src = cacheBase.hasSuffix("/") ? cacheBase + item.fileName : cacheBase + "/" + item.fileName
+                entries.append((source: src, target: target))
+            }
         }
-        var items = savedCustomItems()
-        items.removeAll { $0.id == item.id }
-        saveCustomItems(items)
-    }
 
-    static func savedCustomItems() -> [CustomTemplateItem] {
-        guard let data = UserDefaults.standard.data(forKey: customItemsKey),
-              let decoded = try? JSONDecoder().decode([CustomTemplateItem].self, from: data)
-        else { return [] }
-        return decoded
-    }
+        guard !entries.isEmpty else {
+            error = "Belum ada file dengan cache lokal + path tujuan yang terisi."
+            return
+        }
 
-    static func saveCustomItems(_ items: [CustomTemplateItem]) {
-        if let data = try? JSONEncoder().encode(items) {
-            UserDefaults.standard.set(data, forKey: customItemsKey)
+        runAction("Cache disync & systemd \(systemdServiceName) diaktifkan.") {
+            let count = try await remote.syncSafetyCacheToPersistentDir(remoteDir: cacheBase, customFiles: customFiles)
+            let out = try await remote.installSystemdRestore(
+                serviceName: systemdServiceName,
+                cacheDir: cacheBase,
+                entries: entries
+            )
+            systemdStatusText = "Synced \(count) files\n" + out
         }
     }
 
-    static func load(_ preset: SafetyBindmountPreset) -> String? {
-        guard let folder = try? dir() else { return nil }
-        let file = folder.appendingPathComponent(preset.title.lowercased())
-        return try? String(contentsOf: file, encoding: .utf8)
+    private func applyPickedPath(_ path: String, to target: BrowseTarget) {
+        switch target {
+        case .preset(let preset):
+            customPaths[preset.rawValue] = path
+            LocalTemplateStore.saveTargetPath(path, for: preset)
+            pathChecks[preset.rawValue] = SafetyPathCheckResult(state: .ok, detail: "Dipilih via ls")
+        case .custom(let id):
+            if let idx = customFiles.firstIndex(where: { $0.id == id }) {
+                customFiles[idx].targetPath = path
+                LocalTemplateStore.saveCustomItems(customFiles)
+                pathChecks["custom:\(id)"] = SafetyPathCheckResult(state: .ok, detail: "Dipilih via ls")
+            }
+        }
     }
 
-    static func hasLocal(_ preset: SafetyBindmountPreset) -> Bool {
-        load(preset) != nil
+    private func currentPath(for preset: SafetyBindmountPreset, fallback: BindmountTemplateStatus?) -> String {
+        if let saved = customPaths[preset.rawValue], !saved.isEmpty { return saved }
+        if let copy = fallback?.copy, !copy.isEmpty { return copy }
+        return fallback?.target ?? ""
     }
 
-    static func savedTargetPaths() -> [String: String] {
-        UserDefaults.standard.dictionary(forKey: pathPrefsKey) as? [String: String] ?? [:]
+    private func bindingPath(for preset: SafetyBindmountPreset, fallback: BindmountTemplateStatus?) -> Binding<String> {
+        Binding(
+            get: { currentPath(for: preset, fallback: fallback) },
+            set: {
+                customPaths[preset.rawValue] = $0
+                pathChecks.removeValue(forKey: preset.rawValue)
+            }
+        )
     }
 
-    static func saveTargetPath(_ path: String, for preset: SafetyBindmountPreset) {
-        var map = savedTargetPaths()
+    private func bindingCustomPath(for id: String) -> Binding<String> {
+        Binding(
+            get: { customFiles.first(where: { $0.id == id })?.targetPath ?? "" },
+            set: { newValue in
+                if let idx = customFiles.firstIndex(where: { $0.id == id }) {
+                    customFiles[idx].targetPath = newValue
+                    LocalTemplateStore.saveCustomItems(customFiles)
+                    pathChecks.removeValue(forKey: "custom:\(id)")
+                }
+            }
+        )
+    }
+
+    private func bindingCustomRemount(for id: String) -> Binding<Bool> {
+        Binding(
+            get: { customFiles.first(where: { $0.id == id })?.remountAfterPush ?? false },
+            set: { newValue in
+                if let idx = customFiles.firstIndex(where: { $0.id == id }) {
+                    customFiles[idx].remountAfterPush = newValue
+                    LocalTemplateStore.saveCustomItems(customFiles)
+                }
+            }
+        )
+    }
+
+    private func saveAllPaths() {
+        for preset in SafetyBindmountPreset.allCases {
+            let status = items.first(where: { $0.key == preset.rawValue })
+            LocalTemplateStore.saveTargetPath(currentPath(for: preset, fallback: status), for: preset)
+        }
+        LocalTemplateStore.saveCustomItems(customFiles)
+    }
+
+    private func refreshLocalState() {
+        customPaths = LocalTemplateStore.savedTargetPaths()
+        customFiles = LocalTemplateStore.savedCustomItems()
+        localFlags = Dictionary(uniqueKeysWithValues: SafetyBindmountPreset.allCases.map { ($0.rawValue, LocalTemplateStore.hasLocal($0)) })
+    }
+
+    private func refreshRemote() async {
+        guard isApiMode else {
+            items = []
+            return
+        }
+        busy = true
+        defer { busy = false }
+        do {
+            items = try await remote.fetchBindmountTemplates()
+            error = nil
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func checkPath(_ path: String) async -> SafetyPathCheckResult {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
-            map.removeValue(forKey: preset.rawValue)
-        } else {
-            map[preset.rawValue] = trimmed
+        guard trimmed.hasPrefix("/") else {
+            return SafetyPathCheckResult(state: .invalid, detail: "Path harus diawali '/'")
         }
-        UserDefaults.standard.set(map, forKey: pathPrefsKey)
+        let parent = parentDirPath(of: trimmed)
+        let base = (trimmed as NSString).lastPathComponent
+        do {
+            let entries = try await remote.list(parent)
+            if let match = entries.first(where: { $0.name == base }) {
+                if match.isDir {
+                    return SafetyPathCheckResult(state: .invalid, detail: "Target adalah folder, bukan file")
+                }
+                return SafetyPathCheckResult(state: .ok, detail: "File ada di \(parent) (akan ditimpa)")
+            }
+            return SafetyPathCheckResult(state: .ok, detail: "Folder \(parent) valid (file baru)")
+        } catch {
+            return SafetyPathCheckResult(state: .missingParent, detail: "Folder \(parent) gagal diakses: \(error.localizedDescription)")
+        }
+    }
+
+    private func verifyPreset(_ preset: SafetyBindmountPreset, status: BindmountTemplateStatus?) {
+        let target = currentPath(for: preset, fallback: status)
+        busy = true
+        Task {
+            defer { busy = false }
+            pathChecks[preset.rawValue] = await checkPath(target)
+        }
+    }
+
+    private func verifyCustom(_ item: CustomTemplateItem) {
+        busy = true
+        Task {
+            defer { busy = false }
+            pathChecks["custom:\(item.id)"] = await checkPath(item.targetPath)
+        }
+    }
+
+    private func checkAllPaths(completion: @escaping ([String: SafetyPathCheckResult]) -> Void) {
+        busy = true
+        Task {
+            defer { busy = false }
+            var out: [String: SafetyPathCheckResult] = [:]
+            for preset in SafetyBindmountPreset.allCases {
+                let status = items.first(where: { $0.key == preset.rawValue })
+                out[preset.rawValue] = await checkPath(currentPath(for: preset, fallback: status))
+            }
+            pathChecks = out
+            completion(out)
+        }
+    }
+
+    private func openBrowser(target: BrowseTarget, startPath: String) {
+        let start = startPath.hasPrefix("/") ? parentDirPath(of: startPath) : "/"
+        browseTarget = target
+        loadBrowser(start)
+    }
+
+    private func loadBrowser(_ dirPath: String) {
+        browsePath = dirPath
+        browseError = nil
+        browseLoading = true
+        Task {
+            defer { browseLoading = false }
+            do {
+                let list = try await remote.list(dirPath)
+                browseEntries = list.sorted {
+                    if $0.isDir != $1.isDir { return $0.isDir && !$1.isDir }
+                    return $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+                }
+            } catch {
+                browseError = error.localizedDescription
+                browseEntries = []
+            }
+        }
+    }
+
+    private func pushPreset(_ preset: SafetyBindmountPreset, status: BindmountTemplateStatus?) {
+        let target = currentPath(for: preset, fallback: status).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty else { error = "Path tujuan untuk \(preset.title) masih kosong."; return }
+        guard let content = LocalTemplateStore.load(preset) else { error = "Cache lokal \(preset.title) belum ada."; return }
+        busy = true
+        Task {
+            let res = await checkPath(target)
+            pathChecks[preset.rawValue] = res
+            busy = false
+            guard res.state == .ok else {
+                error = "Path \(preset.title) belum valid: \(res.detail)"
+                return
+            }
+            LocalTemplateStore.saveTargetPath(target, for: preset)
+            runAction("Patch \(preset.title) ke \(target) selesai.") {
+                if useBindmountPatch {
+                    let info = try await remote.patchBindmountFile(
+                        targetPath: target,
+                        content: content,
+                        homeDir: bindmountHomeDir,
+                        remount: remountAfterPush
+                    )
+                    error = info.isEmpty ? nil : info
+                } else {
+                    try await remote.writeText(target, content)
+                    if remountAfterPush {
+                        if isApiMode {
+                            _ = try await remote.applyBindmountTemplates(presets: [preset], remount: true)
+                        } else {
+                            _ = try await remote.bindMount(target)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func pushCustom(_ item: CustomTemplateItem) {
+        let target = item.targetPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty else { error = "Path tujuan untuk \(item.fileName) masih kosong."; return }
+        guard let data = LocalTemplateStore.loadCustomData(item) else { error = "Cache lokal \(item.fileName) hilang."; return }
+        busy = true
+        Task {
+            let res = await checkPath(target)
+            pathChecks["custom:\(item.id)"] = res
+            busy = false
+            guard res.state == .ok else {
+                error = "Path \(item.fileName) belum valid: \(res.detail)"
+                return
+            }
+            LocalTemplateStore.saveCustomItems(customFiles)
+            runAction("Menimpa \(item.fileName) ke \(target) selesai.") {
+                try await remote.upload(data, to: target)
+                if item.remountAfterPush { _ = try await remote.bindMount(target) }
+            }
+        }
+    }
+
+    private func pushAllCustomFiles() {
+        guard !customFiles.isEmpty else { error = "Belum ada file bebas yang diimpor."; return }
+        busy = true
+        Task {
+            var payloads: [(CustomTemplateItem, String, Data)] = []
+            var checks: [String: SafetyPathCheckResult] = [:]
+            for item in customFiles {
+                let target = item.targetPath.trimmingCharacters(in: .whitespacesAndNewlines)
+                let res = await checkPath(target)
+                checks["custom:\(item.id)"] = res
+                guard res.state == .ok, let data = LocalTemplateStore.loadCustomData(item) else { continue }
+                payloads.append((item, target, data))
+            }
+            pathChecks.merge(checks) { _, new in new }
+            busy = false
+            if payloads.count != customFiles.count {
+                error = "Ada file bebas dengan path belum valid. Cek hasil Cek / ls dulu."
+                return
+            }
+            runAction("Push \(payloads.count) file bebas selesai.") {
+                for (item, target, data) in payloads {
+                    try await remote.upload(data, to: target)
+                    if item.remountAfterPush { _ = try await remote.bindMount(target) }
+                }
+            }
+        }
+    }
+
+    private func pushAndApplyAll() {
+        saveAllPaths()
+        var payloads: [(SafetyBindmountPreset, String, String)] = []
+        for preset in SafetyBindmountPreset.allCases {
+            guard let content = LocalTemplateStore.load(preset) else { continue }
+            let status = items.first(where: { $0.key == preset.rawValue })
+            let target = currentPath(for: preset, fallback: status).trimmingCharacters(in: .whitespacesAndNewlines)
+            if target.isEmpty { error = "Path tujuan untuk \(preset.title) masih kosong."; return }
+            payloads.append((preset, target, content))
+        }
+        guard !payloads.isEmpty else { error = "Belum ada cache lokal yang diimpor."; return }
+        checkAllPaths { results in
+            let bad = payloads.filter { results[$0.0.rawValue]?.state != .ok }
+            if !bad.isEmpty {
+                error = "Cek gagal untuk: \(bad.map(\.0.title).joined(separator: ", ")). Benarkan path atau pakai ls dulu."
+                return
+            }
+            runAction("Patch \(payloads.count) template selesai.") {
+                if useBindmountPatch {
+                    var logs: [String] = []
+                    for (preset, target, content) in payloads {
+                        let out = try await remote.patchBindmountFile(
+                            targetPath: target,
+                            content: content,
+                            homeDir: bindmountHomeDir,
+                            remount: remountAfterPush
+                        )
+                        logs.append("\(preset.title): \(out)")
+                    }
+                    error = logs.joined(separator: "\n")
+                } else {
+                    for (_, target, content) in payloads { try await remote.writeText(target, content) }
+                    if remountAfterPush {
+                        if isApiMode {
+                            _ = try await remote.applyBindmountTemplates(presets: payloads.map(\.0), remount: true)
+                        } else {
+                            for (_, target, _) in payloads { _ = try await remote.bindMount(target) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func runAction(_ message: String, _ block: @escaping () async throws -> Void) {
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                try await block()
+                await refreshRemote()
+                onDone(message)
+            } catch { self.error = error.localizedDescription }
+        }
     }
 }
 
-enum Keychain {
-    static func write(_ key: String, _ data: Data) {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrAccount as String: key]
-        SecItemDelete(query as CFDictionary)
-        var add = query
-        add[kSecValueData as String] = data
-        add[kSecAttrAccessible as String] =
-            kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemAdd(add as CFDictionary, nil)
+// MARK: - Browser
+
+struct BrowserView: View {
+    @EnvironmentObject var store: Store
+    let profile: HostProfile
+    @State var path: String
+    @State var entries: [FileEntry] = []
+    @State var error: String?
+    @State var loading = false
+    @State var showHidden = true
+    @State var newName = ""
+    @State var creatingDir = false
+    @State var creatingFile = false
+    @State var showLegend = false
+    @State var showBookmarks = false
+    @State var search = ""
+    @State var searchMode = 0
+    @State var searchResults: [FileEntry]?
+    @State var searchSnippets: [String: String] = [:]
+    @State var searching = false
+    @State var shareURL: URL?
+    @State var busyMessage: String?
+    @State var renameTarget: FileEntry?
+    @State var renameText = ""
+    @State var infoText: String?
+    @State var chmodTarget: FileEntry?
+    @State var chmodText = "755"
+    @State var selecting = false
+    @State var bindMountTarget: FileEntry?
+    @State var bindMessage: String?
+    @State var showImporter = false
+    @State var bindPaths: Set<String> = []
+    @State var showBindList = false
+    @State var showSafetyTemplates = false
+    @State var diffEntry: FileEntry?
+    @State var diffPath = ""
+    @State var diffText: String?
+    @State var previewEntry: FileEntry?
+    @State var sendEntry: FileEntry?
+    @State var sendPath = "/root"
+    @State var moveEntry: FileEntry?
+    @State var moveDest = "/root"
+    @State var moveIsMove = true
+    @State var selected: Set<String> = []
+
+    var remote: Remote { Remote(profile: profile) }
+    var scope: String { "\(profile.name)|\(profile.detail)" }
+
+    var visible: [FileEntry] {
+        entries.filter {
+            (showHidden || !$0.name.hasPrefix("."))
+                && (search.isEmpty || $0.name.localizedCaseInsensitiveContains(search))
+        }
     }
 
-    static func read(_ key: String) -> Data? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrAccount as String: key,
-            kSecReturnData as String: true]
-        var result: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &result)
-                == errSecSuccess else { return nil }
-        return result as? Data
+    var body: some View { withChmodRenameAlerts }
+
+    var browserList: some View {
+        List {
+            if selecting {
+                Section {
+                    HStack {
+                        Text("\(selected.count) dipilih")
+                        Spacer()
+                        Button("Compress") { compressSelected() }
+                            .disabled(selected.isEmpty)
+                        Button("Hapus", role: .destructive) { deleteSelected() }
+                            .disabled(selected.isEmpty)
+                        Button("Selesai") {
+                            selecting = false
+                            selected = []
+                        }
+                    }
+                }
+            }
+            if let error {
+                Text(error).foregroundStyle(.red)
+            }
+            if !search.isEmpty {
+                Picker("Mode cari", selection: $searchMode) {
+                    Text("Nama file").tag(0)
+                    Text("Isi teks").tag(1)
+                }
+                .pickerStyle(.segmented)
+                .listRowSeparator(.hidden)
+                Button(searching ? "Mencari…" : "Cari di folder ini dan subfoldernya") {
+                    runSearch()
+                }
+                .disabled(searching)
+            }
+            if let searchResults {
+                Section("Hasil pencarian (\(searchResults.count))") {
+                    ForEach(searchResults) { entry in
+                        row(entry, subtitle: searchSnippets[entry.path])
+                    }
+                }
+            } else {
+                ForEach(visible) { entry in
+                    row(entry)
+                }
+            }
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .navigationTitle((path as NSString).lastPathComponent.isEmpty
+            ? profile.name : (path as NSString).lastPathComponent)
+        .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $search, prompt: "Cari nama atau isi teks")
+        .onSubmit(of: .search) { runSearch() }
+        .onChange(of: search) { if search.isEmpty { searchResults = nil } }
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if !profile.isApi {
+                    NavigationLink {
+                        VpsView(profile: profile)
+                    } label: { Image(systemName: "server.rack") }
+                }
+                Button { showBookmarks = true } label: {
+                    Image(systemName: "bookmark")
+                }
+                NavigationLink {
+                    TerminalView(profile: profile)
+                } label: { Image(systemName: "terminal") }
+                Button { showLegend = true } label: {
+                    Image(systemName: "shield")
+                }
+                Menu {
+                    Toggle("Tampilkan tersembunyi", isOn: $showHidden)
+                    Button("Folder baru") { creatingDir = true }
+                    Button("File baru") { creatingFile = true }
+                    Button("Bookmark folder ini") {
+                        toggleBookmark(FileEntry(
+                            name: (path as NSString).lastPathComponent,
+                            path: path, isDir: true, size: 0))
+                    }
+                    Button("Upload dari HP") { showImporter = true }
+                    Button("Bind mount aktif (\(bindPaths.count))") {
+                        showBindList = true
+                    }
+                    Button("Safety Templates") {
+                        showSafetyTemplates = true
+                    }
+                    Button("Muat ulang") { load() }
+                } label: { Image(systemName: "ellipsis.circle") }
+            }
+        }
+        .refreshable { load() }
+        .task { load() }
     }
-}
 
-final class Store: ObservableObject {
-    @Published var profiles: [HostProfile] = []
-    @Published var bookmarks: [Bookmark] = []
-    @Published var theme: String = UserDefaults.standard.string(forKey: "theme") ?? "system"
+    var withCreationAlerts: some View {
+        browserList
+        .alert("Folder baru", isPresented: $creatingDir) {
+            TextField("Nama", text: $newName)
+            Button("Buat") { create(dir: true) }
+            Button("Batal", role: .cancel) {}
+        }
+        .alert("File baru", isPresented: $creatingFile) {
+            TextField("Nama", text: $newName)
+            Button("Buat") { create(dir: false) }
+            Button("Batal", role: .cancel) {}
+        }
+        .sheet(isPresented: $showLegend) { LegendView() }
+        .fileImporter(isPresented: $showImporter,
+                      allowedContentTypes: [.item]) { result in
+            if case .success(let url) = result {
+                upload(url)
+            }
+        }
+        .sheet(isPresented: $showBindList) {
+            NavigationStack {
+                List {
+                    if bindPaths.isEmpty {
+                        Text("Tidak ada bind mount aktif.")
+                    }
+                    ForEach(Array(bindPaths).sorted(), id: \.self) { item in
+                        HStack {
+                            Image(systemName: "link")
+                            Text(item).font(.caption.monospaced())
+                            Spacer()
+                            Button("Lepas") {
+                                unbind(FileEntry(name: item, path: item,
+                                                 isDir: true, size: 0))
+                                showBindList = false
+                            }
+                        }
+                    }
+                }
+                .navigationTitle("Bind mount aktif")
+            }
+        }
+        .sheet(isPresented: $showSafetyTemplates) {
+            SafetyTemplatesSheet(remote: remote) { message in
+                bindMessage = message
+                load()
+            }
+        }
+        .sheet(item: $previewEntry) { entry in
+            PreviewView(profile: profile, entry: entry)
+        }
+        .alert("Diff dengan file lain", isPresented: Binding(
+            get: { diffEntry != nil },
+            set: { if !$0 { diffEntry = nil } })) {
+            TextField("Path file pembanding", text: $diffPath)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+            Button("Batal", role: .cancel) { diffEntry = nil }
+            Button("Bandingkan") {
+                if let entry = diffEntry { runDiff(entry, other: diffPath) }
+                diffEntry = nil
+            }
+        } message: {
+            Text("File ini: \(diffEntry?.path ?? "")")
+        }
+        .sheet(item: $sendEntry) { entry in
+            NavigationStack {
+                List {
+                    Section("Folder tujuan") {
+                        TextField("/root", text: $sendPath)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                    }
+                    Section("Akun tujuan") {
+                        ForEach(store.profiles.filter { $0.id != profile.id }) { target in
+                            Button(target.name) {
+                                sendEntry = nil
+                                sendFile(entry, to: target, folder: sendPath)
+                            }
+                        }
+                    }
+                }
+                .navigationTitle("Kirim \(entry.name)")
+            }
+        }
+        .alert(moveIsMove ? "Pindah ke folder" : "Salin ke folder",
+               isPresented: Binding(
+                get: { moveEntry != nil },
+                set: { if !$0 { moveEntry = nil } })) {
+            TextField("Folder tujuan", text: $moveDest)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+            Button("Batal", role: .cancel) { moveEntry = nil }
+            Button(moveIsMove ? "Pindah" : "Salin") {
+                if let entry = moveEntry {
+                    moveCopy(entry, dest: moveDest, move: moveIsMove)
+                }
+                moveEntry = nil
+            }
+        } message: { Text(moveEntry?.path ?? "") }
+        .alert("Hasil diff", isPresented: Binding(
+            get: { diffText != nil },
+            set: { if !$0 { diffText = nil } })) {
+            Button("Salin") { UIPasteboard.general.string = diffText }
+            Button("Tutup", role: .cancel) { diffText = nil }
+        } message: { Text(diffText ?? "") }
+    }
 
-    init() { load() }
+    var withBindInfoAlerts: some View {
+        withCreationAlerts
+        .alert("Salin & Bind Mount", isPresented: Binding(
+            get: { bindMountTarget != nil },
+            set: { if !$0 { bindMountTarget = nil } })) {
+            Button("Batal", role: .cancel) { bindMountTarget = nil }
+            Button("Pasang") {
+                if let target = bindMountTarget { bindMount(target) }
+                bindMountTarget = nil
+            }
+        } message: {
+            Text("Folder \(bindMountTarget?.path ?? "") disalin ke workspace persisten lalu dipasang menimpa path aslinya, jadi bisa diedit lewat path asli. Sifatnya sementara, hilang saat VM ter-replace, salinan edit tetap ada di home. Lepas dengan menu Lepas Bind Mount. Folder konfigurasi internal dan binary runtime ditolak server.")
+        }
+        .alert("Bind Mount", isPresented: Binding(
+            get: { bindMessage != nil },
+            set: { if !$0 { bindMessage = nil } })) {
+            Button("OK") { bindMessage = nil }
+        } message: { Text(bindMessage ?? "") }
+        .alert("Get Info", isPresented: Binding(
+            get: { infoText != nil },
+            set: { if !$0 { infoText = nil } })) {
+            Button("Salin") { UIPasteboard.general.string = infoText }
+            Button("Tutup", role: .cancel) { infoText = nil }
+        } message: {
+            Text(infoText ?? "")
+        }
+    }
+
+    var withChmodRenameAlerts: some View {
+        withBindInfoAlerts
+        .alert("Permission (chmod)", isPresented: Binding(
+            get: { chmodTarget != nil },
+            set: { if !$0 { chmodTarget = nil } })) {
+            TextField("755", text: $chmodText)
+                .keyboardType(.numberPad)
+            Button("Batal", role: .cancel) { chmodTarget = nil }
+            Button("Terapkan") {
+                if let target = chmodTarget {
+                    applyChmod(target, mode: chmodText)
+                }
+                chmodTarget = nil
+            }
+        } message: {
+            Text("Mode oktal 3 digit untuk \(chmodTarget?.path ?? ""). Contoh folder 755, file 644.")
+        }
+        .alert("Rename", isPresented: Binding(
+            get: { renameTarget != nil },
+            set: { if !$0 { renameTarget = nil } })) {
+            TextField("Nama baru", text: $renameText)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+            Button("Batal", role: .cancel) { renameTarget = nil }
+            Button("Simpan") {
+                if let target = renameTarget {
+                    rename(target, to: renameText)
+                }
+                renameTarget = nil
+            }
+        } message: {
+            Text(renameTarget?.path ?? "")
+        }
+        .sheet(item: $shareURL) { url in
+            ShareSheet(url: url)
+        }
+        .overlay {
+            if let busyMessage {
+                VStack(spacing: 10) {
+                    ProgressView()
+                    Text(busyMessage).font(.caption)
+                }
+                .padding(20)
+                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
+            }
+        }
+        .sheet(isPresented: $showBookmarks) {
+            BookmarksSheet(scope: scope, profile: profile)
+        }
+        .overlay {
+            if loading && entries.isEmpty { ProgressView() }
+        }
+    }
+
+    @ViewBuilder
+    func row(_ entry: FileEntry, subtitle: String? = nil) -> some View {
+        let bookmarked = store.bookmarks.contains {
+            $0.scope == scope && $0.path == entry.path
+        }
+        Group {
+            if selecting {
+                Button {
+                    if selected.contains(entry.path) {
+                        selected.remove(entry.path)
+                    } else {
+                        selected.insert(entry.path)
+                    }
+                } label: {
+                    HStack {
+                        Image(systemName: selected.contains(entry.path)
+                              ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(selected.contains(entry.path)
+                                             ? .blue : .secondary)
+                        label(entry, bookmarked, subtitle)
+                    }
+                }
+                .buttonStyle(.plain)
+            } else if entry.isDir {
+                NavigationLink {
+                    BrowserView(profile: profile, path: entry.path)
+                } label: { label(entry, bookmarked, subtitle) }
+            } else {
+                NavigationLink {
+                    EditorView(profile: profile, entry: entry)
+                } label: { label(entry, bookmarked, subtitle) }
+            }
+        }
+        .contextMenu {
+            if entry.isDir {
+                Button {
+                    downloadFolder(entry)
+                } label: { Label("Download Folder", systemImage: "arrow.down.circle") }
+            }
+            Menu {
+                Button("tar.gz") { compress(entry, format: "tar.gz") }
+                Button("zip") { compress(entry, format: "zip") }
+            } label: { Label("Compress", systemImage: "archivebox") }
+            Button {
+                duplicate(entry)
+            } label: { Label("Duplicate", systemImage: "plus.square.on.square") }
+            Button {
+                UIPasteboard.general.string = entry.path
+            } label: { Label("Salin Path", systemImage: "link") }
+            Button {
+                showInfo(entry)
+            } label: { Label("Get Info", systemImage: "info.circle") }
+            Button {
+                chmodText = entry.isDir ? "755" : "644"
+                chmodTarget = entry
+            } label: { Label("Permission", systemImage: "lock.shield") }
+            Button {
+                selecting = true
+                selected.insert(entry.path)
+            } label: { Label("Select", systemImage: "checkmark.circle") }
+            if safetyFor(entry.path) != .red {
+                Button {
+                    bindMountTarget = entry
+                } label: { Label("Salin & Bind Mount", systemImage: "link.badge.plus") }
+                Button {
+                    unbind(entry)
+                } label: { Label("Lepas Bind Mount", systemImage: "link.badge.minus") }
+            }
+            if !entry.isDir {
+                if entry.name.lowercased().hasSuffix(".zip")
+                    || entry.name.lowercased().hasSuffix(".tar.gz")
+                    || entry.name.lowercased().hasSuffix(".tgz")
+                    || entry.name.lowercased().hasSuffix(".tar") {
+                    Button {
+                        extract(entry)
+                    } label: { Label("Ekstrak di sini", systemImage: "archivebox") }
+                }
+                Button {
+                    moveDest = path
+                    moveIsMove = true
+                    moveEntry = entry
+                } label: { Label("Pindah ke folder…", systemImage: "folder.badge.plus") }
+                Button {
+                    moveDest = path
+                    moveIsMove = false
+                    moveEntry = entry
+                } label: { Label("Salin ke folder…", systemImage: "doc.on.doc") }
+                Button {
+                    downloadFile(entry)
+                } label: { Label("Download File", systemImage: "arrow.down.circle") }
+                Button {
+                    sendPath = "/root"
+                    sendEntry = entry
+                } label: { Label("Kirim ke akun lain", systemImage: "paperplane") }
+                Button {
+                    previewEntry = entry
+                } label: { Label("Preview", systemImage: "eye") }
+                Button {
+                    diffPath = ""
+                    diffEntry = entry
+                } label: { Label("Diff dengan file lain", systemImage: "arrow.left.arrow.right") }
+            }
+            Button {
+                renameText = entry.name
+                renameTarget = entry
+            } label: { Label("Rename", systemImage: "pencil") }
+            Button {
+                toggleBookmark(entry)
+            } label: {
+                Label(bookmarked ? "Hapus bookmark" : "Bookmark",
+                      systemImage: bookmarked ? "bookmark.slash" : "bookmark")
+            }
+            Button(role: .destructive) { delete(entry) } label: {
+                Label("Hapus", systemImage: "trash")
+            }
+        }
+    }
+
+    func label(_ entry: FileEntry, _ bookmarked: Bool, _ subtitle: String? = nil) -> some View {
+        HStack(spacing: 12) {
+            ZStack(alignment: .bottomTrailing) {
+                Image(systemName: entry.isDir ? "folder.fill" : "doc.text")
+                    .foregroundStyle(entry.isDir ? .blue : .secondary)
+                    .font(.title3)
+                Circle().fill(safetyColor(safetyFor(entry.path)))
+                    .frame(width: 9, height: 9)
+                    .overlay(Circle().stroke(.background, lineWidth: 1.5))
+                    .offset(x: 4, y: 4)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(entry.name)
+                Text(subtitle ?? (entry.isDir ? "Folder" : ByteCountFormatter.string(
+                    fromByteCount: entry.size, countStyle: .file)))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if bookmarked {
+                Image(systemName: "star.fill").foregroundStyle(.yellow)
+            }
+        }
+    }
+
+    func upload(_ url: URL) {
+        busyMessage = "Mengunggah \(url.lastPathComponent)…"
+        Task {
+            do {
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                let data = try Data(contentsOf: url)
+                let target = path.hasSuffix("/")
+                    ? path + url.lastPathComponent
+                    : path + "/" + url.lastPathComponent
+                try await remote.upload(data, to: target)
+                load()
+            } catch { self.error = error.localizedDescription }
+            busyMessage = nil
+        }
+    }
+
+    func runDiff(_ entry: FileEntry, other: String) {
+        busyMessage = "Membandingkan…"
+        Task {
+            do {
+                let a = try await remote.readText(entry)
+                let b = try await remote.readText(FileEntry(
+                    name: (other as NSString).lastPathComponent,
+                    path: other, isDir: false, size: 0))
+                let hunks = DiffEngine.hunks(old: a, new: b)
+                if hunks.isEmpty {
+                    diffText = "Tidak ada perbedaan."
+                } else {
+                    diffText = hunks.map { hunk in
+                        (hunk.oldLines.map { "- " + $0 }
+                         + hunk.newLines.map { "+ " + $0 })
+                            .joined(separator: "\n")
+                    }.joined(separator: "\n---\n")
+                }
+            } catch { self.error = error.localizedDescription }
+            busyMessage = nil
+        }
+    }
 
     func load() {
-        if let data = Keychain.read("profiles_v1")
-            ?? UserDefaults.standard.data(forKey: "profiles_v1"),
-           let decoded = try? JSONDecoder().decode([HostProfile].self, from: data) {
-            profiles = decoded
-        }
-        if let data = UserDefaults.standard.data(forKey: "bookmarks_v1"),
-           let decoded = try? JSONDecoder().decode([Bookmark].self, from: data) {
-            bookmarks = decoded
-        }
-    }
-
-    func saveProfiles() {
-        if let data = try? JSONEncoder().encode(profiles) {
-            Keychain.write("profiles_v1", data)
-            UserDefaults.standard.removeObject(forKey: "profiles_v1")
+        loading = true
+        Task {
+            do {
+                entries = try await remote.list(path)
+                bindPaths = Set((try? await remote.bindMounts()) ?? [])
+                error = nil
+            } catch {
+                self.error = error.localizedDescription
+            }
+            loading = false
         }
     }
 
-    func upsert(_ profile: HostProfile) {
-        if let i = profiles.firstIndex(where: { $0.id == profile.id }) {
-            profiles[i] = profile
+    func create(dir: Bool) {
+        let target = path.hasSuffix("/") ? path + newName : path + "/" + newName
+        newName = ""
+        Task {
+            do {
+                if dir { try await remote.mkdir(target) }
+                else { try await remote.createFile(target) }
+                load()
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    func delete(_ entry: FileEntry) {
+        Task {
+            do {
+                try await remote.delete(entry.path)
+                load()
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    func runSearch() {
+        let query = search.trimmingCharacters(in: .whitespaces)
+        guard !query.isEmpty else { return }
+        searching = true
+        Task {
+            do {
+                if searchMode == 0 {
+                    searchResults = try await remote.searchFiles(root: path, query: query)
+                    searchSnippets = [:]
+                } else {
+                    let hits = try await remote.grepFiles(root: path, query: query)
+                    searchResults = hits.map { $0.0 }
+                    searchSnippets = Dictionary(
+                        hits.map { ($0.0.path, $0.1) },
+                        uniquingKeysWith: { first, _ in first })
+                }
+            } catch { self.error = error.localizedDescription }
+            searching = false
+        }
+    }
+
+    func bindMount(_ entry: FileEntry) {
+        busyMessage = "Menyalin & memasang bind mount…"
+        Task {
+            do {
+                bindMessage = try await remote.bindMount(entry.path)
+                load()
+            } catch { self.error = error.localizedDescription }
+            busyMessage = nil
+        }
+    }
+
+    func unbind(_ entry: FileEntry) {
+        busyMessage = "Melepas bind mount…"
+        Task {
+            do {
+                try await remote.unbind(entry.path)
+                bindMessage = "Bind mount \(entry.path) dilepas, kembali ke folder asli."
+                load()
+            } catch { self.error = error.localizedDescription }
+            busyMessage = nil
+        }
+    }
+
+    func showInfo(_ entry: FileEntry) {
+        Task {
+            do { infoText = try await remote.info(entry.path) }
+            catch { self.error = error.localizedDescription }
+        }
+    }
+
+    func applyChmod(_ entry: FileEntry, mode: String) {
+        let clean = mode.trimmingCharacters(in: .whitespaces)
+        guard clean.count == 3, clean.allSatisfy({ "01234567".contains($0) }) else {
+            error = "Mode harus 3 digit oktal, mis. 755"
+            return
+        }
+        Task {
+            do {
+                try await remote.chmod(entry.path, mode: clean)
+                load()
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    func deleteSelected() {
+        let targets = Array(selected)
+        selecting = false
+        selected = []
+        busyMessage = "Menghapus \(targets.count) item…"
+        Task {
+            for target in targets {
+                try? await remote.delete(target)
+            }
+            busyMessage = nil
+            load()
+        }
+    }
+
+    func compressSelected() {
+        let targets = Array(selected)
+        selecting = false
+        selected = []
+        busyMessage = "Mengompres \(targets.count) item…"
+        Task {
+            for target in targets {
+                _ = try? await remote.compress(target, format: "tar.gz")
+            }
+            busyMessage = nil
+            load()
+        }
+    }
+
+    func rename(_ entry: FileEntry, to newName: String) {
+        let name = newName.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty, name != entry.name, !name.contains("/") else { return }
+        let parent = (entry.path as NSString).deletingLastPathComponent
+        let dest = parent == "/" ? "/" + name : parent + "/" + name
+        Task {
+            do {
+                try await remote.rename(entry.path, dest)
+                load()
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    func compress(_ entry: FileEntry, format: String) {
+        busyMessage = "Mengompres \(entry.name)…"
+        Task {
+            do {
+                _ = try await remote.compress(entry.path, format: format)
+                load()
+            } catch { self.error = error.localizedDescription }
+            busyMessage = nil
+        }
+    }
+
+    func duplicate(_ entry: FileEntry) {
+        Task {
+            do {
+                try await remote.duplicate(entry.path)
+                load()
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    func extract(_ entry: FileEntry) {
+        busyMessage = "Mengekstrak \(entry.name)…"
+        Task {
+            do { try await remote.extract(entry.path); load() }
+            catch { self.error = error.localizedDescription }
+            busyMessage = nil
+        }
+    }
+
+    func moveCopy(_ entry: FileEntry, dest: String, move: Bool) {
+        busyMessage = move ? "Memindahkan…" : "Menyalin…"
+        Task {
+            do {
+                try await remote.moveCopy(entry.path, to: dest, move: move)
+                load()
+            } catch { self.error = error.localizedDescription }
+            busyMessage = nil
+        }
+    }
+
+    func downloadFile(_ entry: FileEntry) {
+        busyMessage = "Mengunduh \(entry.name)…"
+        Task {
+            do {
+                let data = try await remote.downloadData(entry.path)
+                let url = FileManager.default.temporaryDirectory
+                    .appendingPathComponent(entry.name)
+                try data.write(to: url)
+                shareURL = url
+            } catch { self.error = error.localizedDescription }
+            busyMessage = nil
+        }
+    }
+
+    func sendFile(_ entry: FileEntry, to target: HostProfile, folder: String) {
+        busyMessage = "Mengirim ke \(target.name)…"
+        Task {
+            do {
+                let data = try await remote.downloadData(entry.path)
+                let dest = folder.hasSuffix("/")
+                    ? folder + entry.name : folder + "/" + entry.name
+                try await Remote(profile: target).upload(data, to: dest)
+                bindMessage = "Terkirim ke \(target.name): \(dest)"
+            } catch { self.error = error.localizedDescription }
+            busyMessage = nil
+        }
+    }
+
+    func downloadFolder(_ entry: FileEntry) {
+        busyMessage = "Mengompres \(entry.name)…"
+        Task {
+            do {
+                let archive = try await remote.compress(entry.path, format: "zip")
+                busyMessage = "Mengunduh…"
+                let data = try await remote.downloadData(archive)
+                let url = FileManager.default.temporaryDirectory
+                    .appendingPathComponent((archive as NSString).lastPathComponent)
+                try data.write(to: url)
+                shareURL = url
+                load()
+            } catch { self.error = error.localizedDescription }
+            busyMessage = nil
+        }
+    }
+
+    func toggleBookmark(_ entry: FileEntry) {
+        if let i = store.bookmarks.firstIndex(where: {
+            $0.scope == scope && $0.path == entry.path
+        }) {
+            store.bookmarks.remove(at: i)
         } else {
-            profiles.append(profile)
+            store.bookmarks.append(Bookmark(
+                scope: scope, name: entry.name, path: entry.path, isDir: entry.isDir))
         }
-        saveProfiles()
-    }
-
-    func delete(_ profile: HostProfile) {
-        profiles.removeAll { $0.id == profile.id }
-        saveProfiles()
-    }
-
-    func saveBookmarks() {
-        if let data = try? JSONEncoder().encode(bookmarks) {
-            UserDefaults.standard.set(data, forKey: "bookmarks_v1")
-        }
-    }
-
-    var colorScheme: ColorScheme? {
-        switch theme {
-        case "light": return .light
-        case "dark": return .dark
-        default: return nil
-        }
+        store.saveBookmarks()
     }
 }
 
-// MARK: - Remote
-
-enum RemoteError: LocalizedError {
-    case message(String)
-    var errorDescription: String? {
-        switch self { case .message(let m): return m }
-    }
-}
-
-final class Remote {
+struct BookmarksSheet: View {
+    @EnvironmentObject var store: Store
+    let scope: String
     let profile: HostProfile
-    private var ssh: SSHClient?
-
-    init(profile: HostProfile) { self.profile = profile }
-
-    private var cleanBase: String {
-        profile.apiBase.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-    }
-
-    private func api(_ method: String, _ path: String, body: Data? = nil, isJSON: Bool = false) async throws -> Data {
-        guard let url = URL(string: cleanBase + path) else {
-            throw RemoteError.message("URL tidak valid")
-        }
-        var req = URLRequest(url: url)
-        req.httpMethod = method
-        req.setValue("Bearer \(profile.apiToken)", forHTTPHeaderField: "Authorization")
-        if isJSON {
-            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        }
-        req.httpBody = body
-        let (data, response) = try await URLSession.shared.data(for: req)
-        if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
-            let text = String(data: data, encoding: .utf8) ?? ""
-            throw RemoteError.message("HTTP \(http.statusCode) \(text)")
-        }
-        return data
-    }
-
-    static func pair(base: String, code: String) async throws -> String {
-        let clean = base.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard let url = URL(string: clean + "/api/pair") else {
-            throw RemoteError.message("URL tidak valid")
-        }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try JSONSerialization.data(withJSONObject: ["code": code])
-        let (data, response) = try await URLSession.shared.data(for: req)
-        if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
-            throw RemoteError.message("Pairing gagal HTTP \(http.statusCode)")
-        }
-        let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-        guard let token = json?["token"] as? String else {
-            throw RemoteError.message("Token tidak ada di respons")
-        }
-        return token
-    }
-
-    private func authMethod() throws -> SSHAuthenticationMethod {
-        let key = profile.privateKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !key.isEmpty {
-            if let ed = try? Curve25519.Signing.PrivateKey(sshEd25519: key) {
-                return .ed25519(username: profile.user, privateKey: ed)
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(store.bookmarks.filter { $0.scope == scope }) { bookmark in
+                    NavigationLink {
+                        if bookmark.isDir {
+                            BrowserView(profile: profile, path: bookmark.path)
+                        } else {
+                            EditorView(profile: profile, entry: FileEntry(
+                                name: bookmark.name, path: bookmark.path,
+                                isDir: false, size: 0))
+                        }
+                    } label: {
+                        Label(bookmark.name,
+                              systemImage: bookmark.isDir ? "folder" : "doc.text")
+                    }
+                }
+                .onDelete { offsets in
+                    let mine = store.bookmarks.filter { $0.scope == scope }
+                    for offset in offsets {
+                        store.bookmarks.removeAll { $0.id == mine[offset].id }
+                    }
+                    store.saveBookmarks()
+                }
             }
-            if let rsa = try? Insecure.RSA.PrivateKey(sshRsa: key) {
-                return .rsa(username: profile.user, privateKey: rsa)
-            }
-            throw RemoteError.message(
-                "Private key tidak terbaca: pakai format OpenSSH ed25519/RSA tanpa passphrase")
+            .navigationTitle("Bookmark")
         }
-        return .passwordBased(username: profile.user, password: profile.password)
-    }
-
-    func connectSSH() async throws -> SSHClient {
-        if let ssh, ssh.isConnected { return ssh }
-        let method = try authMethod()
-        let settings = SSHClientSettings(
-            host: profile.host,
-            port: profile.port,
-            authenticationMethod: { method },
-            hostKeyValidator: .acceptAnything())
-        let client = try await SSHClient.connect(to: settings)
-        ssh = client
-        return client
-    }
-
-    func list(_ path: String) async throws -> [FileEntry] {
-        if profile.isApi {
-            let encoded = path.addingPercentEncoding(
-                withAllowedCharacters: .urlQueryAllowed) ?? path
-            let data = try await api("GET", "/api/list?path=\(encoded)")
-            let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-            let items = json?["entries"] as? [[String: Any]] ?? []
-            return items.map {
-                FileEntry(
-                    name: $0["name"] as? String ?? "",
-                    path: $0["path"] as? String ?? "",
-                    isDir: $0["is_dir"] as? Bool ?? false,
-                    size: Int64($0["size"] as? Int ?? 0))
-            }
-        }
-        let client = try await connectSSH()
-        let sftp = try await client.openSFTP()
-        let names = try await sftp.listDirectory(atPath: path)
-        try? await sftp.close()
-        let components = names.flatMap(\.components)
-        return components.filter { $0.filename != "." && $0.filename != ".." }.map { file in
-            let full = path.hasSuffix("/") ? path + file.filename
-                                           : path + "/" + file.filename
-            let mode = file.attributes.permissions ?? 0
-            let isDir = (mode & 0o170000) == 0o040000 || file.longname.hasPrefix("d")
-            return FileEntry(
-                name: file.filename, path: full,
-                isDir: isDir,
-                size: Int64(file.attributes.size ?? 0))
-        }.sorted { ($0.isDir ? 0 : 1, $0.name.lowercased()) < ($1.isDir ? 0 : 1, $1.name.lowercased()) }
-    }
-
-    func readText(_ entry: FileEntry) async throws -> String {
-        if profile.isApi {
-            let encoded = entry.path.addingPercentEncoding(
-                withAllowedCharacters: .urlQueryAllowed) ?? entry.path
-            let data = try await api("GET", "/api/read?path=\(encoded)")
-            let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-            return json?["content"] as? String ?? ""
-        }
-        let client = try await connectSSH()
-        let sftp = try await client.openSFTP()
-        let buffer = try await sftp.withFile(filePath: entry.path, flags: .read) { file in
-            try await file.readAll()
-        }
-        try? await sftp.close()
-        return String(decoding: buffer.readableBytesView, as: UTF8.self)
-    }
-
-    func writeText(_ path: String, _ content: String) async throws {
-        if profile.isApi {
-            let body = try JSONSerialization.data(
-                withJSONObject: ["path": path, "content": content])
-            _ = try await api("PUT", "/api/write", body: body, isJSON: true)
-            return
-        }
-        let client = try await connectSSH()
-        let sftp = try await client.openSFTP()
-        try await sftp.withFile(
-            filePath: path, flags: [.write, .create, .truncate]
-        ) { file in
-            try await file.write(ByteBuffer(string: content))
-        }
-        try? await sftp.close()
-    }
-
-    func mkdir(_ path: String) async throws {
-        if profile.isApi {
-            let body = try JSONSerialization.data(withJSONObject: ["path": path])
-            _ = try await api("POST", "/api/mkdir", body: body, isJSON: true)
-            return
-        }
-        _ = try await run("mkdir -p \(shellQuote(path))")
-    }
-
-    func createFile(_ path: String) async throws {
-        if profile.isApi {
-            let body = try JSONSerialization.data(withJSONObject: ["path": path])
-            _ = try await api("POST", "/api/create", body: body, isJSON: true)
-            return
-        }
-        _ = try await run("touch \(shellQuote(path))")
-    }
-
-    func rename(_ from: String, _ to: String) async throws {
-        if profile.isApi {
-            let body = try JSONSerialization.data(
-                withJSONObject: ["from": from, "to": to])
-            _ = try await api("POST", "/api/rename", body: body, isJSON: true)
-            return
-        }
-        _ = try await run("mv \(shellQuote(from)) \(shellQuote(to))")
-    }
-
-    func delete(_ path: String) async throws {
-        if profile.isApi {
-            let encoded = path.addingPercentEncoding(
-                withAllowedCharacters: .urlQueryAllowed) ?? path
-            _ = try await api("DELETE", "/api/delete?path=\(encoded)")
-            return
-        }
-        _ = try await run("rm -rf \(shellQuote(path))")
-    }
-
-    func compress(_ path: String, format: String) async throws -> String {
-        if profile.isApi {
-            let body = try JSONSerialization.data(
-                withJSONObject: ["path": path, "format": format])
-            let data = try await api("POST", "/api/compress", body: body, isJSON: true)
-            let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-            return json?["path"] as? String ?? (path + "." + format)
-        }
-        let parent = (path as NSString).deletingLastPathComponent
-        let name = (path as NSString).lastPathComponent
-        let dest = path + "." + format
-        let command: String
-        if format == "zip" {
-            command = "cd \(shellQuote(parent)) && zip -qr \(shellQuote(name + ".zip")) \(shellQuote(name))"
-        } else {
-            command = "tar -czf \(shellQuote(dest)) -C \(shellQuote(parent)) \(shellQuote(name))"
-        }
-        _ = try await run(command)
-        return dest
-    }
-
-    func extract(_ path: String) async throws {
-        if profile.isApi {
-            let body = try JSONSerialization.data(withJSONObject: ["path": path])
-            _ = try await api("POST", "/api/extract", body: body, isJSON: true)
-            return
-        }
-        let parent = (path as NSString).deletingLastPathComponent
-        let lower = path.lowercased()
-        let command: String
-        if lower.hasSuffix(".zip") {
-            command = "unzip -o \(shellQuote(path)) -d \(shellQuote(parent))"
-        } else if lower.hasSuffix(".tar.gz") || lower.hasSuffix(".tgz") {
-            command = "tar -xzf \(shellQuote(path)) -C \(shellQuote(parent))"
-        } else {
-            command = "tar -xf \(shellQuote(path)) -C \(shellQuote(parent))"
-        }
-        _ = try await run(command)
-    }
-
-    func moveCopy(_ path: String, to dest: String, move: Bool) async throws {
-        if profile.isApi {
-            let body = try JSONSerialization.data(
-                withJSONObject: ["path": path, "dest": dest])
-            _ = try await api("POST", move ? "/api/move" : "/api/copy", body: body, isJSON: true)
-            return
-        }
-        _ = try await run(
-            "\(move ? "mv" : "cp -a") \(shellQuote(path)) \(shellQuote(dest))/")
-    }
-
-    func duplicate(_ path: String) async throws {
-        if profile.isApi {
-            throw RemoteError.message("Duplikat lewat API belum didukung, pakai Compress atau Terminal.")
-        }
-        _ = try await run("cp -a \(shellQuote(path)) \(shellQuote(path + " copy"))")
-    }
-
-    func downloadData(_ path: String) async throws -> Data {
-        if profile.isApi {
-            let encoded = path.addingPercentEncoding(
-                withAllowedCharacters: .urlQueryAllowed) ?? path
-            return try await api("GET", "/api/download?path=\(encoded)")
-        }
-        let client = try await connectSSH()
-        let sftp = try await client.openSFTP()
-        let buffer = try await sftp.withFile(filePath: path, flags: .read) { file in
-            try await file.readAll()
-        }
-        try? await sftp.close()
-        return Data(buffer.readableBytesView)
-    }
-
-    func searchFiles(root: String, query: String) async throws -> [FileEntry] {
-        if profile.isApi {
-            let q = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
-            let r = root.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? root
-            let data = try await api("GET", "/api/search?path=\(r)&q=\(q)")
-            let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-            let items = json?["results"] as? [[String: Any]] ?? []
-            return items.map { item in
-                let itemPath = item["path"] as? String ?? ""
-                return FileEntry(
-                    name: (itemPath as NSString).lastPathComponent,
-                    path: itemPath,
-                    isDir: item["is_dir"] as? Bool ?? false,
-                    size: (item["size"] as? NSNumber)?.int64Value ?? 0)
-            }
-        }
-        let out = try await run(
-            "find \(shellQuote(root)) -iname \(shellQuote("*" + query + "*")) -printf '%y %s %p\\n' 2>/dev/null | head -200")
-        return parseFind(out)
-    }
-
-    func grepFiles(root: String, query: String) async throws -> [(FileEntry, String)] {
-        if profile.isApi {
-            let q = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
-            let r = root.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? root
-            let data = try await api("GET", "/api/grep?path=\(r)&q=\(q)")
-            let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-            let items = json?["results"] as? [[String: Any]] ?? []
-            return items.map { item in
-                let itemPath = item["path"] as? String ?? ""
-                let line = (item["line"] as? NSNumber)?.intValue ?? 0
-                let snippet = item["snippet"] as? String ?? ""
-                return (FileEntry(
-                    name: (itemPath as NSString).lastPathComponent,
-                    path: itemPath, isDir: false, size: 0),
-                    "Baris \(line): \(snippet)")
-            }
-        }
-        let out = try await run(
-            "grep -rInI -m 3 --exclude-dir=.git --exclude-dir=node_modules "
-            + shellQuote(query) + " " + shellQuote(root)
-            + " 2>/dev/null | head -200")
-        return out.split(separator: "\n").compactMap { raw in
-            let line = String(raw)
-            guard let first = line.firstIndex(of: ":") else { return nil }
-            let rest = line[line.index(after: first)...]
-            guard let second = rest.firstIndex(of: ":") else { return nil }
-            let itemPath = String(line[..<first])
-            let number = String(rest[..<second])
-            let snippet = String(rest[rest.index(after: second)...])
-                .trimmingCharacters(in: .whitespaces)
-            return (FileEntry(
-                name: (itemPath as NSString).lastPathComponent,
-                path: itemPath, isDir: false, size: 0),
-                "Baris \(number): \(snippet)")
-        }
-    }
-
-    func parseFind(_ out: String) -> [FileEntry] {
-        out.split(separator: "\n").compactMap { raw in
-            let parts = raw.split(separator: " ", maxSplits: 2).map(String.init)
-            guard parts.count == 3 else { return nil }
-            return FileEntry(
-                name: (parts[2] as NSString).lastPathComponent,
-                path: parts[2], isDir: parts[0] == "d",
-                size: Int64(parts[1]) ?? 0)
-        }
-    }
-
-    func info(_ path: String) async throws -> String {
-        if profile.isApi {
-            let encoded = path.addingPercentEncoding(
-                withAllowedCharacters: .urlQueryAllowed) ?? path
-            let data = try await api("GET", "/api/info?path=\(encoded)")
-            let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
-            let size = (json["size"] as? NSNumber)?.int64Value ?? 0
-            let modified = (json["modified"] as? NSNumber)?.doubleValue ?? 0
-            let date = DateFormatter.localizedString(
-                from: Date(timeIntervalSince1970: modified),
-                dateStyle: .medium, timeStyle: .short)
-            return """
-            Path: \(json["path"] as? String ?? path)
-            Tipe: \((json["is_dir"] as? Bool ?? false) ? "Folder" : "File")
-            Ukuran: \(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
-            Permission: \(json["mode"] as? String ?? "-") (\(json["mode_text"] as? String ?? "-"))
-            Owner: \(json["owner"] as? String ?? "-"):\(json["group"] as? String ?? "-")
-            Diubah: \(date)
-            """
-        }
-        return try await run(
-            "stat -c 'Path: %n\\nTipe: %F\\nUkuran: %s byte\\nPermission: %a (%A)\\nOwner: %U:%G\\nDiubah: %y' "
-            + shellQuote(path))
-    }
-
-    func chmod(_ path: String, mode: String) async throws {
-        if profile.isApi {
-            let body = try JSONSerialization.data(
-                withJSONObject: ["path": path, "mode": mode])
-            _ = try await api("POST", "/api/chmod", body: body, isJSON: true)
-            return
-        }
-        _ = try await run("chmod \(mode) \(shellQuote(path))")
-    }
-
-    func upload(_ data: Data, to path: String) async throws {
-        if profile.isApi {
-            let encoded = path.addingPercentEncoding(
-                withAllowedCharacters: .urlQueryAllowed) ?? path
-            _ = try await api("PUT", "/api/upload?path=\(encoded)", body: data)
-            return
-        }
-        let client = try await connectSSH()
-        let sftp = try await client.openSFTP()
-        try await sftp.withFile(
-            filePath: path, flags: [.write, .create, .truncate]
-        ) { file in
-            try await file.write(ByteBuffer(bytes: [UInt8](data)))
-        }
-        try? await sftp.close()
-    }
-
-    func bindMounts() async throws -> [String] {
-        if profile.isApi {
-            let data = try await api("GET", "/api/bindmounts")
-            let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
-            let mounts = json["mounts"] as? [[String: Any]] ?? []
-            return mounts.compactMap { $0["path"] as? String }
-        }
-        let out = try await run(
-            "awk '$1 ~ /bindmount/ {print $2}' /proc/mounts")
-        return out.split(separator: "\n").map(String.init)
-            .filter { !$0.hasPrefix("[") }
-    }
-
-    func bindMount(_ path: String) async throws -> String {
-        if profile.isApi {
-            let body = try JSONSerialization.data(withJSONObject: ["path": path])
-            let data = try await api("POST", "/api/bindmount", body: body, isJSON: true)
-            let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
-            return "Terpasang. Salinan persisten: \(json["copy"] as? String ?? "-")"
-        }
-        let copy = "$HOME/workspace/bindmount/"
-            + path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                .replacingOccurrences(of: "/", with: "_")
-        return try await run(
-            "mkdir -p \"$(dirname \(shellQuote(copy)))\" && "
-            + "[ -e \(shellQuote(copy)) ] || cp -a \(shellQuote(path)) \(shellQuote(copy)); "
-            + "mount --bind \(shellQuote(copy)) \(shellQuote(path)) && echo Terpasang: \(copy)")
-    }
-
-    func unbind(_ path: String) async throws {
-        if profile.isApi {
-            let body = try JSONSerialization.data(withJSONObject: ["path": path])
-            _ = try await api("POST", "/api/unbind", body: body, isJSON: true)
-            return
-        }
-        _ = try await run("umount \(shellQuote(path))")
-    }
-
-    func patchBindmountFile(
-        targetPath: String,
-        content: String,
-        homeDir: String = "/home/hatch",
-        remount: Bool = true
-    ) async throws -> String {
-        let cleanTarget = targetPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard cleanTarget.hasPrefix("/") else {
-            throw RemoteError.message("Target path harus diawali '/'")
-        }
-        let cleanHome = homeDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? "/home/hatch"
-            : homeDir.trimmingCharacters(in: .whitespacesAndNewlines)
-        let sanitized = cleanTarget
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            .replacingOccurrences(of: "/", with: "_")
-        let copyPath = "\(cleanHome)/workspace/bindmount/\(sanitized)"
-        let backupName = (cleanTarget as NSString).lastPathComponent + ".orig"
-        let backupPath = "\(cleanHome)/workspace/hatch-patch-backup/\(backupName)"
-        let b64 = Data(content.utf8).base64EncodedString()
-
-        let script = """
-        set -euo pipefail
-        HOME_DIR=\(shellQuote(cleanHome))
-        TARGET=\(shellQuote(cleanTarget))
-        STATE_DIR="$HOME_DIR/workspace/bindmount"
-        STATE_JSON="$STATE_DIR/active.json"
-        COPY=\(shellQuote(copyPath))
-        BACKUP=\(shellQuote(backupPath))
-
-        mkdir -p "$STATE_DIR" "$(dirname "$BACKUP")"
-        if [ ! -e "$BACKUP" ] && [ -e "$TARGET" ]; then
-          cp -f "$TARGET" "$BACKUP" 2>/dev/null || true
-        fi
-
-        python3 - <<'PY'
-        import base64, json
-        from pathlib import Path
-        copy_path = Path(\(pythonString(copyPath)))
-        state_json = Path(\(pythonString(cleanHome + "/workspace/bindmount/active.json")))
-        target_str = \(pythonString(cleanTarget))
-        data = base64.b64decode(\(pythonString(b64)))
-        copy_path.write_bytes(data)
-        try:
-            items = [i for i in json.loads(state_json.read_text()) if isinstance(i, dict) and i.get("path") != target_str]
-        except Exception:
-            items = []
-        items.append({"path": target_str, "copy": str(copy_path)})
-        state_json.write_text(json.dumps(items, indent=2) + "\\n")
-        PY
-
-        if \(remount ? "true" : "false"); then
-          if findmnt -rn -M "$TARGET" >/dev/null 2>&1; then
-            umount "$TARGET" || true
-          fi
-          mount --bind "$COPY" "$TARGET"
-        fi
-        findmnt -rn -T "$TARGET" 2>/dev/null || ls -la "$COPY"
-        """
-
-        if profile.isApi {
-            let body = try JSONSerialization.data(withJSONObject: ["command": script])
-            let data = try await api("POST", "/api/exec", body: body, isJSON: true)
-            return String(data: data, encoding: .utf8) ?? "OK"
-        }
-        return try await run(script)
-    }
-
-    private func pythonString(_ value: String) -> String {
-        let data = (try? JSONEncoder().encode(value)) ?? Data()
-        return String(decoding: data, as: UTF8.self)
-    }
-
-    func fetchBindmountTemplates() async throws -> [BindmountTemplateStatus] {
-        guard profile.isApi else {
-            throw RemoteError.message("Template bind mount hanya tersedia via API.")
-        }
-        let data = try await api("GET", "/api/bindmount/templates")
-        let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
-        let items = json["templates"] as? [[String: Any]] ?? []
-        return items.map { o in
-            BindmountTemplateStatus(
-                key: o["key"] as? String ?? "",
-                target: o["target"] as? String ?? "",
-                template: o["template"] as? String ?? "",
-                templateExists: o["template_exists"] as? Bool ?? false,
-                copy: o["copy"] as? String ?? "",
-                copyExists: o["copy_exists"] as? Bool ?? false,
-                inActiveJson: o["in_active_json"] as? Bool ?? false,
-                mounted: o["mounted"] as? Bool ?? false
-            )
-        }
-    }
-
-    func applyBindmountTemplates(
-        presets: [SafetyBindmountPreset] = SafetyBindmountPreset.allCases,
-        remount: Bool = true
-    ) async throws -> Int {
-        guard profile.isApi else {
-            throw RemoteError.message("Template bind mount hanya tersedia via API.")
-        }
-        let body = try JSONSerialization.data(withJSONObject: [
-            "presets": presets.map(\.rawValue),
-            "remount": remount,
-        ])
-        let data = try await api("POST", "/api/bindmount/templates", body: body, isJSON: true)
-        let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
-        return (json["applied"] as? [Any])?.count ?? 0
-    }
-
-    func revertBindmountTemplates(
-        presets: [SafetyBindmountPreset] = SafetyBindmountPreset.allCases
-    ) async throws -> Int {
-        guard profile.isApi else {
-            throw RemoteError.message("Template bind mount hanya tersedia via API.")
-        }
-        let body = try JSONSerialization.data(withJSONObject: [
-            "presets": presets.map(\.rawValue),
-        ])
-        let data = try await api("POST", "/api/bindmount/templates/revert", body: body, isJSON: true)
-        let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
-        return (json["reverted"] as? [Any])?.count ?? 0
-    }
-
-    func syncSafetyCacheToPersistentDir(
-        remoteDir: String = "/var/lib/mjr-safety-cache",
-        customFiles: [CustomTemplateItem]
-    ) async throws -> Int {
-        var synced = 0
-        _ = try await run("mkdir -p \(shellQuote(remoteDir))")
-
-        for preset in SafetyBindmountPreset.allCases {
-            if let content = LocalTemplateStore.load(preset),
-               let data = content.data(using: .utf8) {
-                let dest = remoteDir.hasSuffix("/") ? remoteDir + preset.title : remoteDir + "/" + preset.title
-                try await upload(data, to: dest)
-                synced += 1
-            }
-        }
-
-        for item in customFiles {
-            if let data = LocalTemplateStore.loadCustomData(item) {
-                let dest = remoteDir.hasSuffix("/") ? remoteDir + item.fileName : remoteDir + "/" + item.fileName
-                try await upload(data, to: dest)
-                synced += 1
-            }
-        }
-        return synced
-    }
-
-    func installSystemdRestore(
-        serviceName: String = "mjr-safety-restore.service",
-        cacheDir: String = "/var/lib/mjr-safety-cache",
-        entries: [(source: String, target: String)]
-    ) async throws -> String {
-        let lines = entries.map { item in
-            "mkdir -p \"$(dirname \(shellQuote(item.target)))\" && cp -f \(shellQuote(item.source)) \(shellQuote(item.target))"
-        }.joined(separator: "\n")
-
-        let script = """
-        #!/usr/bin/env bash
-        set -euo pipefail
-        \(lines)
-        """
-
-        let unit = """
-        [Unit]
-        Description=Restore MJR Safety Templates
-        After=local-fs.target
-
-        [Service]
-        Type=oneshot
-        ExecStart=/usr/local/bin/mjr-restore-safety.sh
-
-        [Install]
-        WantedBy=multi-user.target
-        """
-
-        let cmd = """
-        mkdir -p \(shellQuote(cacheDir))
-        cat <<'EOF' > /usr/local/bin/mjr-restore-safety.sh
-        \(script)
-        EOF
-        chmod +x /usr/local/bin/mjr-restore-safety.sh
-        cat <<'EOF' > /etc/systemd/system/\(serviceName)
-        \(unit)
-        EOF
-        systemctl daemon-reload
-        systemctl enable \(serviceName)
-        systemctl is-enabled \(serviceName)
-        """
-
-        if profile.isApi {
-            let body = try JSONSerialization.data(withJSONObject: ["command": cmd])
-            let data = try await api("POST", "/api/exec", body: body, isJSON: true)
-            return String(data: data, encoding: .utf8) ?? "OK"
-        }
-        return try await run(cmd)
-    }
-
-    func systemdRestoreStatus(serviceName: String = "mjr-safety-restore.service") async throws -> String {
-        let cmd = "systemctl is-enabled \(serviceName) 2>&1; systemctl status \(serviceName) --no-pager 2>&1 | head -n 12"
-        if profile.isApi {
-            let body = try JSONSerialization.data(withJSONObject: ["command": cmd])
-            let data = try await api("POST", "/api/exec", body: body, isJSON: true)
-            return String(data: data, encoding: .utf8) ?? ""
-        }
-        return try await run(cmd)
-    }
-
-    func run(_ command: String) async throws -> String {
-        let wrapped = "{ " + command + "\n} 2>&1; echo \"[exit $?]\""
-        do {
-            let client = try await connectSSH()
-            let buffer = try await client.executeCommand(wrapped, mergeStreams: true)
-            return String(decoding: buffer.readableBytesView, as: UTF8.self)
-        } catch {
-            throw RemoteError.message(friendlyError(error))
-        }
-    }
-
-    func friendlyError(_ error: Error) -> String {
-        let text = String(describing: error)
-        if text.contains("NIOConnectionError") || text.contains("Connection refused")
-            || text.contains("timed out") || text.contains("Timeout") {
-            return "Tidak bisa terhubung ke \(profile.host):\(profile.port). "
-                + "Cek host dan port akun ini, lalu coba lagi."
-        }
-        if text.contains("Authentication") || text.contains("auth") {
-            return "Login ditolak server. Cek user, password, atau private key akun ini."
-        }
-        return error.localizedDescription
-    }
-
-    func shellQuote(_ value: String) -> String {
-        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 }
 
-// MARK: - Safety
+struct LegendView: View {
+    var body: some View {
+        NavigationStack {
+            List {
+                legend(.green, "Hijau",
+                       "relatif aman diedit sebagai file kerja biasa, tetap perhatikan isi proyeknya")
+                legend(.yellow, "Kuning",
+                       "boleh diubah, tetapi sebaiknya lewat Muse, dengan backup dan verifikasi. Salah edit bisa mengubah ingatan, perilaku, jadwal, atau automasi")
+                legend(.red, "Merah",
+                       "jangan edit/hapus manual. Ini state runtime, log, cache sesi, kredensial, atau file sistem. Gunakan tool/fitur resmi Muse.")
+            }
+            .navigationTitle("Legenda keamanan")
+        }
+    }
 
-enum Safety { case green, yellow, red }
-
-func safetyFor(_ path: String) -> Safety {
-    let name = (path as NSString).lastPathComponent
-    let redPrefixes = ["/proc", "/sys", "/dev", "/run", "/usr/lib", "/lib", "/bin",
-                       "/sbin", "/boot", "/etc", "/var/log", "/var/lib"]
-    if redPrefixes.contains(where: { path == $0 || path.hasPrefix($0 + "/") }) { return .red }
-    let segments = path.split(separator: "/").map(String.init)
-    let redSegments: Set<String> = [".ssh", ".cloudflared", ".gnupg", ".aws", "hostkeys",
-                                    ".mjr-files", ".cache", "cache", "logs", "log", "sessions"]
-    if segments.contains(where: { redSegments.contains($0) }) { return .red }
-    if name.hasPrefix("id_") || name.hasSuffix(".key") || name.hasSuffix(".pem")
-        || name.hasPrefix(".env") || name.contains("token") || name.contains("credential")
-        || name.contains("secret") || name == "devices.json" || name == "sftp_key"
-        || name.hasPrefix("sshd_config") { return .red }
-    let yellowSegments: Set<String> = ["mmemory", "ggoals", "ccron.d", "ssystem-cron.d",
-                                       "custom-skills", "custom-connectors", ".config", ".github"]
-    if segments.contains(where: { yellowSegments.contains($0) }) { return .yellow }
-    if name == "pubspec.yaml" || name.hasSuffix(".service") || name.hasSuffix(".socket")
-        || name == "restore-vm-ssh.sh" { return .yellow }
-    return .green
-}
-
-func safetyColor(_ safety: Safety) -> Color {
-    switch safety {
-    case .green: return Color(red: 0.18, green: 0.62, blue: 0.31)
-    case .yellow: return Color(red: 0.88, green: 0.66, blue: 0)
-    case .red: return Color(red: 0.84, green: 0.27, blue: 0.27)
+    func legend(_ safety: Safety, _ title: String, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Circle().fill(safetyColor(safety)).frame(width: 16, height: 16)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.headline)
+                Text(text).font(.subheadline).foregroundStyle(.secondary)
+            }
+        }
     }
 }
 
-@main
-struct MJRFilesApp: App {
-    @StateObject private var store = Store()
-    var body: some Scene {
-        WindowGroup {
-            RootView().environmentObject(store)
-                .preferredColorScheme(store.colorScheme)
+extension URL: @retroactive Identifiable {
+    public var id: String { absoluteString }
+}
+
+struct ShareSheet: UIViewControllerRepresentable {
+    let url: URL
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+    }
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
+struct PreviewView: View {
+    let profile: HostProfile
+    let entry: FileEntry
+    @State var image: UIImage?
+    @State var pdfURL: URL?
+    @State var error: String?
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let image {
+                    ScrollView([.horizontal, .vertical]) {
+                        Image(uiImage: image).resizable().scaledToFit()
+                    }
+                } else if let pdfURL {
+                    ShareLink(item: pdfURL) {
+                        Label("Buka / bagikan PDF", systemImage: "doc.richtext")
+                    }
+                } else if let error {
+                    Text(error).foregroundStyle(.red).padding()
+                } else {
+                    ProgressView("Memuat preview…")
+                }
+            }
+            .navigationTitle(entry.name)
+            .task {
+                do {
+                    let data = try await Remote(profile: profile)
+                        .downloadData(entry.path)
+                    if let loaded = UIImage(data: data) {
+                        image = loaded
+                    } else {
+                        let url = FileManager.default.temporaryDirectory
+                            .appendingPathComponent(entry.name)
+                        try data.write(to: url)
+                        pdfURL = url
+                    }
+                } catch { self.error = error.localizedDescription }
+            }
         }
     }
 }
