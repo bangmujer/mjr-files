@@ -284,6 +284,8 @@ struct SafetyTemplatesSheet: View {
     @State private var pathChecks: [String: SafetyPathCheckResult] = [:]
     @State private var localFlags: [String: Bool] = [:]
     @State private var remountAfterPush = true
+    @State private var useBindmountPatch = true
+    @State private var bindmountHomeDir = "/home/hatch"
     @State private var showImporter = false
     @State private var showCustomImporter = false
     @State private var busy = false
@@ -324,13 +326,20 @@ struct SafetyTemplatesSheet: View {
                         }
                     }
                     .disabled(busy)
-                    Toggle(isApiMode ? "Remount setelah push" : "Bind mount setelah push (SFTP)", isOn: $remountAfterPush)
+                    Toggle("Bindmount patch (backup + active.json + mount --bind)", isOn: $useBindmountPatch)
+                    if useBindmountPatch {
+                        TextField("HOME_DIR VM", text: $bindmountHomeDir)
+                            .font(.caption.monospaced())
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                    }
+                    Toggle(isApiMode ? "Remount setelah push" : "Mount --bind setelah push", isOn: $remountAfterPush)
                 } header: {
                     Text("Preset Safety Bindmount")
                 } footer: {
-                    Text(isApiMode
-                        ? "Preset: model_refusal_response.md, cyber_system.md, cyber_refute.md. Untuk file apa saja, pakai bagian File Bebas di bawah."
-                        : "Mode SFTP/SSH: status active.json & revert API tidak aktif; pakai ls, Cek, Timpa, Bind Mount, dan Auto-Restore systemd.")
+                    Text(useBindmountPatch
+                        ? "Timpa meniru patch_refusal.py: backup .orig, tulis ke bindmount copy, update active.json, lalu umount + mount --bind ke TARGET."
+                        : "Timpa langsung menulis ke path tujuan (PUT /api/write atau SFTP).")
                 }
 
                 ForEach(SafetyBindmountPreset.allCases, id: \.rawValue) { preset in
@@ -473,7 +482,7 @@ struct SafetyTemplatesSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Tutup") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Menu("Apply") {
-                        Button(isApiMode ? "Push Cache & Apply All" : "Push Cache (SFTP)") { pushAndApplyAll() }
+                        Button(useBindmountPatch ? "Patch & Apply All" : "Push Cache & Apply All") { pushAndApplyAll() }
                         if isApiMode {
                             Button("Apply All (Server)") {
                                 runAction("Semua template safety di-apply & remount.") {
@@ -770,13 +779,23 @@ struct SafetyTemplatesSheet: View {
                 return
             }
             LocalTemplateStore.saveTargetPath(target, for: preset)
-            runAction("Menimpa \(preset.title) ke \(target) selesai.") {
-                try await remote.writeText(target, content)
-                if remountAfterPush {
-                    if isApiMode {
-                        _ = try await remote.applyBindmountTemplates(presets: [preset], remount: true)
-                    } else {
-                        _ = try await remote.bindMount(target)
+            runAction("Patch \(preset.title) ke \(target) selesai.") {
+                if useBindmountPatch {
+                    let info = try await remote.patchBindmountFile(
+                        targetPath: target,
+                        content: content,
+                        homeDir: bindmountHomeDir,
+                        remount: remountAfterPush
+                    )
+                    error = info.isEmpty ? nil : info
+                } else {
+                    try await remote.writeText(target, content)
+                    if remountAfterPush {
+                        if isApiMode {
+                            _ = try await remote.applyBindmountTemplates(presets: [preset], remount: true)
+                        } else {
+                            _ = try await remote.bindMount(target)
+                        }
                     }
                 }
             }
@@ -849,13 +868,27 @@ struct SafetyTemplatesSheet: View {
                 error = "Cek gagal untuk: \(bad.map(\.0.title).joined(separator: ", ")). Benarkan path atau pakai ls dulu."
                 return
             }
-            runAction(isApiMode ? "Push \(payloads.count) template & apply selesai." : "Push \(payloads.count) template via SFTP selesai.") {
-                for (_, target, content) in payloads { try await remote.writeText(target, content) }
-                if remountAfterPush {
-                    if isApiMode {
-                        _ = try await remote.applyBindmountTemplates(presets: payloads.map(\.0), remount: true)
-                    } else {
-                        for (_, target, _) in payloads { _ = try await remote.bindMount(target) }
+            runAction("Patch \(payloads.count) template selesai.") {
+                if useBindmountPatch {
+                    var logs: [String] = []
+                    for (preset, target, content) in payloads {
+                        let out = try await remote.patchBindmountFile(
+                            targetPath: target,
+                            content: content,
+                            homeDir: bindmountHomeDir,
+                            remount: remountAfterPush
+                        )
+                        logs.append("\(preset.title): \(out)")
+                    }
+                    error = logs.joined(separator: "\n")
+                } else {
+                    for (_, target, content) in payloads { try await remote.writeText(target, content) }
+                    if remountAfterPush {
+                        if isApiMode {
+                            _ = try await remote.applyBindmountTemplates(presets: payloads.map(\.0), remount: true)
+                        } else {
+                            for (_, target, _) in payloads { _ = try await remote.bindMount(target) }
+                        }
                     }
                 }
             }
