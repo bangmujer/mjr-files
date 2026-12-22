@@ -234,7 +234,7 @@ struct EditorView: View {
                 }
                 .padding(8)
             }
-            CodeEditorView(text: $text, fontSize: fontSize)
+            CodeEditorView(text: $text, fontSize: fontSize, wrap: wrap)
             symbolRow
             HStack {
                 Text("Ln \(lineCol.0), Col \(lineCol.1)")
@@ -281,7 +281,9 @@ struct EditorView: View {
             }
         }
         .task { load() }
-        .alert("Gagal", isPresented: .constant(error != nil)) {
+        .alert("Gagal", isPresented: Binding(
+            get: { error != nil },
+            set: { if !$0 { error = nil } })) {
             Button("OK") { error = nil }
         } message: { Text(error ?? "") }
     }
@@ -404,9 +406,14 @@ struct TerminalSessionsView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            ForEach(sessions, id: \.self) { id in
-                if id == active {
+            // Semua sesi tetap hidup; yang tidak aktif hanya disembunyikan.
+            // Merender sesi aktif saja menghancurkan TerminalView lain,
+            // output hilang dan PTY lama tertinggal detached.
+            ZStack {
+                ForEach(sessions, id: \.self) { id in
                     TerminalView(profile: profile)
+                        .opacity(active == id ? 1 : 0)
+                        .allowsHitTesting(active == id)
                 }
             }
         }
@@ -498,7 +505,10 @@ struct TerminalView: View {
                         clean = clean.replacingOccurrences(
                             of: "\\[\\??[0-9;]*[A-Za-z]|\\][0-9;]*",
                             with: "", options: .regularExpression)
-                        await MainActor.run { output += clean }
+                        await MainActor.run {
+                            output += clean
+                            running = false
+                        }
                     }
                 }
                 await MainActor.run {
@@ -642,8 +652,10 @@ struct TerminalView: View {
         guard !cmd.isEmpty else { return }
         if cmd.trimmingCharacters(in: .whitespaces) == "clear" {
             output = ""
+            running = false
             return
         }
+        running = true
         sendPTY(cmd + "\n")
     }
 }
@@ -871,7 +883,9 @@ struct VpsView: View {
         .navigationTitle("Dashboard VPS")
         .refreshable { load() }
         .task { load() }
-        .alert(confirm?.0 ?? "", isPresented: .constant(confirm != nil)) {
+        .alert(confirm?.0 ?? "", isPresented: Binding(
+            get: { confirm != nil },
+            set: { if !$0 { confirm = nil } })) {
             Button("Jalankan") {
                 if let command = confirm?.1 { run(command) }
                 confirm = nil
@@ -947,10 +961,26 @@ struct SettingsView: View {
                                    "CPU, memory, disk per server")
                     }
                     NavigationLink {
-                        List(store.profiles.filter { !$0.fingerprint.isEmpty }) { profile in
-                            VStack(alignment: .leading) {
-                                Text(profile.name)
-                                Text(profile.fingerprint).font(.caption.monospaced())
+                        List {
+                            ForEach(store.profiles.filter {
+                                !HostKeyPinValidator.storedFingerprint($0).isEmpty
+                            }) { profile in
+                                VStack(alignment: .leading) {
+                                    Text(profile.name)
+                                    Text(HostKeyPinValidator
+                                        .storedFingerprint(profile))
+                                        .font(.caption.monospaced())
+                                }
+                            }
+                            .onDelete { offsets in
+                                let pinned = store.profiles.filter {
+                                    !HostKeyPinValidator
+                                        .storedFingerprint($0).isEmpty
+                                }
+                                for offset in offsets {
+                                    HostKeyPinValidator
+                                        .clearPin(pinned[offset])
+                                }
                             }
                         }
                         .navigationTitle("Known Hosts")
@@ -1026,6 +1056,20 @@ struct SettingsView: View {
 struct CodeEditorView: UIViewRepresentable {
     @Binding var text: String
     let fontSize: CGFloat
+    let wrap: Bool
+
+    private func applyWrap(_ editor: UITextView) {
+        if wrap {
+            editor.textContainer.widthTracksTextView = true
+            editor.textContainer.lineBreakMode = .byWordWrapping
+        } else {
+            editor.textContainer.widthTracksTextView = false
+            editor.textContainer.size = CGSize(
+                width: CGFloat.greatestFiniteMagnitude,
+                height: CGFloat.greatestFiniteMagnitude)
+            editor.textContainer.lineBreakMode = .byClipping
+        }
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -1058,6 +1102,7 @@ struct CodeEditorView: UIViewRepresentable {
         ])
         context.coordinator.gutter = gutter
         context.coordinator.editor = editor
+        applyWrap(editor)
         editor.text = text
         context.coordinator.refreshGutter()
         return container
@@ -1067,6 +1112,7 @@ struct CodeEditorView: UIViewRepresentable {
         guard let editor = context.coordinator.editor else { return }
         if editor.text != text { editor.text = text }
         editor.font = .monospacedSystemFont(ofSize: fontSize, weight: .regular)
+        applyWrap(editor)
         context.coordinator.gutter?.font =
             .monospacedSystemFont(ofSize: fontSize, weight: .regular)
         context.coordinator.refreshGutter()

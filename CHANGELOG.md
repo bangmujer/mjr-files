@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.3.11 — 2026-12-22
+
+- Audit iOS native: feedback Safety Templates tampil di dalam sheet,
+  sync cache systemd jalan di mode API, bind mount SFTP memakai $HOME
+  asli, nama file berisi &, #, + aman di query API, host key SSH
+  dipin trust-on-first-use (hapus pin di Settings > Known Hosts),
+  sesi terminal tidak hilang saat pindah tab sesi, toggle Wrap editor
+  berfungsi, import banyak file tidak lagi orphan saat satu gagal,
+  preset non-UTF8 ditolak dengan pesan jelas, dan segment kuning
+  legenda keamanan diperbaiki ejaannya.
+
 ## v0.3.10 — 2026-12-22
 
 - Perbaikan import Safety Templates di iOS: picker Files bisa dibuka

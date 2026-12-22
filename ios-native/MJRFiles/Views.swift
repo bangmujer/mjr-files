@@ -377,7 +377,8 @@ struct SafetyTemplatesSheet: View {
                     }
                     Button("Simpan Semua Path Preset") {
                         saveAllPaths()
-                        onDone("Semua path preset disimpan.")
+                        error = nil
+                        importMessage = "Semua path preset disimpan."
                     }
                     .disabled(busy)
                     Button("Cek Semua Path Preset") {
@@ -605,6 +606,11 @@ struct SafetyTemplatesSheet: View {
             .task {
                 refreshLocalState()
                 await refreshRemote()
+            }
+            .onDisappear {
+                // Minta parent memuat ulang daftar file/bind mount;
+                // pesan kosong berarti tanpa alert.
+                onDone("")
             }
         }
     }
@@ -977,7 +983,10 @@ struct SafetyTemplatesSheet: View {
             do {
                 try await block()
                 await refreshRemote()
-                onDone(message)
+                // Feedback di dalam sheet: alert parent ada di bawah
+                // sheet ini dan tidak akan kelihatan.
+                error = nil
+                importMessage = message
             } catch { self.error = error.localizedDescription }
         }
     }
@@ -1175,7 +1184,7 @@ struct BrowserView: View {
         }
         .sheet(isPresented: $showSafetyTemplates) {
             SafetyTemplatesSheet(remote: remote) { message in
-                bindMessage = message
+                if !message.isEmpty { bindMessage = message }
                 load()
             }
         }

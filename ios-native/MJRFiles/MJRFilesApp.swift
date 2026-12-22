@@ -2,6 +2,7 @@ import SwiftUI
 import Security
 import UIKit
 import Citadel
+import NIOSSH
 import Crypto
 import _CryptoExtras
 import NIOCore
@@ -133,6 +134,7 @@ enum LocalTemplateStore {
     static func importFiles(_ urls: [URL]) throws -> [SafetyBindmountPreset] {
         let destDir = try dir()
         var imported: [SafetyBindmountPreset] = []
+        var failures: [String] = []
         for url in urls {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -141,10 +143,24 @@ enum LocalTemplateStore {
                 ?? (name.contains("model_refusal_response") ? .modelRefusalResponse
                 : name.contains("cyber_system") ? .cyberSystem
                 : name.contains("cyber_refute") ? .cyberRefute : nil)
-            guard let preset else { continue }
-            let data = try Data(contentsOf: url)
-            try data.write(to: destDir.appendingPathComponent(preset.title.lowercased()), options: .atomic)
-            imported.append(preset)
+            guard let preset else {
+                failures.append("\(url.lastPathComponent): nama tidak cocok preset")
+                continue
+            }
+            do {
+                let data = try Data(contentsOf: url)
+                guard String(data: data, encoding: .utf8) != nil else {
+                    failures.append("\(url.lastPathComponent): isi bukan teks UTF-8")
+                    continue
+                }
+                try data.write(to: destDir.appendingPathComponent(preset.title.lowercased()), options: .atomic)
+                imported.append(preset)
+            } catch {
+                failures.append("\(url.lastPathComponent): \(error.localizedDescription)")
+            }
+        }
+        if imported.isEmpty, !failures.isEmpty {
+            throw RemoteError.message(failures.joined(separator: "; "))
         }
         return imported
     }
@@ -153,22 +169,32 @@ enum LocalTemplateStore {
         let cacheDir = try customCacheDir()
         var items = savedCustomItems()
         var added: [CustomTemplateItem] = []
+        var failures: [String] = []
 
         for url in urls {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             let rawName = url.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !rawName.isEmpty else { continue }
-            let data = try Data(contentsOf: url)
-            let id = UUID().uuidString
-            let cachedFile = cacheDir.appendingPathComponent("\(id)_\(rawName)")
-            try data.write(to: cachedFile, options: .atomic)
+            do {
+                let data = try Data(contentsOf: url)
+                let id = UUID().uuidString
+                let cachedFile = cacheDir.appendingPathComponent("\(id)_\(rawName)")
+                try data.write(to: cachedFile, options: .atomic)
 
-            let item = CustomTemplateItem(id: id, fileName: rawName, targetPath: "", remountAfterPush: false)
-            items.append(item)
-            added.append(item)
+                let item = CustomTemplateItem(id: id, fileName: rawName, targetPath: "", remountAfterPush: false)
+                items.append(item)
+                added.append(item)
+                // Simpan per file: kegagalan file berikutnya tidak boleh
+                // membuat file yang sudah masuk jadi orphan tak terdaftar.
+                saveCustomItems(items)
+            } catch {
+                failures.append("\(rawName): \(error.localizedDescription)")
+            }
         }
-        saveCustomItems(items)
+        if added.isEmpty, !failures.isEmpty {
+            throw RemoteError.message(failures.joined(separator: "; "))
+        }
         return added
     }
 
@@ -316,6 +342,71 @@ enum RemoteError: LocalizedError {
     }
 }
 
+// Trust-on-first-use host key pinning: koneksi pertama menyimpan
+// fingerprint SHA256 host key, koneksi berikutnya ditolak kalau key
+// berubah. Pin bisa dihapus dari Settings > Known Hosts (mis. sesudah
+// VM ter-replace dan host key memang berganti).
+final class HostKeyPinValidator: NIOSSHClientServerAuthenticationDelegate,
+    @unchecked Sendable {
+    private let storeKey: String
+    private let expected: String
+
+    init(profile: HostProfile) {
+        storeKey = Self.storeKey(profile)
+        expected = profile.fingerprint
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func storeKey(_ profile: HostProfile) -> String {
+        "hostkey_pin_\(profile.host)_\(profile.port)"
+    }
+
+    static func storedFingerprint(_ profile: HostProfile) -> String {
+        let pinned = profile.fingerprint
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !pinned.isEmpty { return pinned }
+        return UserDefaults.standard.string(forKey: storeKey(profile)) ?? ""
+    }
+
+    static func clearPin(_ profile: HostProfile) {
+        UserDefaults.standard.removeObject(forKey: storeKey(profile))
+    }
+
+    static func fingerprint(ofOpenSSHKey presented: String) -> String {
+        let parts = presented.split(separator: " ")
+        guard parts.count >= 2,
+              let blob = Data(base64Encoded: String(parts[1]))
+        else { return presented }
+        let digest = Data(SHA256.hash(data: blob))
+            .base64EncodedString()
+            .trimmingCharacters(in: CharacterSet(charactersIn: "="))
+        return "SHA256:" + digest
+    }
+
+    func validateHostKey(
+        hostKey: NIOSSHPublicKey,
+        validationCompletePromise: EventLoopPromise<Void>
+    ) {
+        let presented = String(openSSHPublicKey: hostKey)
+        let fingerprint = Self.fingerprint(ofOpenSSHKey: presented)
+        let pinned = expected.isEmpty
+            ? UserDefaults.standard.string(forKey: storeKey) : expected
+        if let pinned, !pinned.isEmpty {
+            if pinned == fingerprint || pinned == presented {
+                validationCompletePromise.succeed(())
+            } else {
+                validationCompletePromise.fail(RemoteError.message(
+                    "Host key server berubah (sekarang \(fingerprint)). "
+                    + "Kalau VM memang baru ter-replace, hapus pin lama di "
+                    + "Settings > Known Hosts, lalu sambung lagi."))
+            }
+        } else {
+            UserDefaults.standard.set(fingerprint, forKey: storeKey)
+            validationCompletePromise.succeed(())
+        }
+    }
+}
+
 final class Remote {
     let profile: HostProfile
     private var ssh: SSHClient?
@@ -324,6 +415,15 @@ final class Remote {
 
     private var cleanBase: String {
         profile.apiBase.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    }
+
+    // urlQueryAllowed tidak meng-encode &, =, +, #, ? sehingga nama
+    // file/folder yang mengandung karakter itu memotong query path.
+    private func queryValue(_ value: String) -> String {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&=+#?")
+        return value.addingPercentEncoding(withAllowedCharacters: allowed)
+            ?? value
     }
 
     private func api(_ method: String, _ path: String, body: Data? = nil, isJSON: Bool = false) async throws -> Data {
@@ -387,7 +487,7 @@ final class Remote {
             host: profile.host,
             port: profile.port,
             authenticationMethod: { method },
-            hostKeyValidator: .acceptAnything())
+            hostKeyValidator: .custom(HostKeyPinValidator(profile: profile)))
         let client = try await SSHClient.connect(to: settings)
         ssh = client
         return client
@@ -395,8 +495,7 @@ final class Remote {
 
     func list(_ path: String) async throws -> [FileEntry] {
         if profile.isApi {
-            let encoded = path.addingPercentEncoding(
-                withAllowedCharacters: .urlQueryAllowed) ?? path
+            let encoded = queryValue(path)
             let data = try await api("GET", "/api/list?path=\(encoded)")
             let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
             let items = json?["entries"] as? [[String: Any]] ?? []
@@ -427,8 +526,7 @@ final class Remote {
 
     func readText(_ entry: FileEntry) async throws -> String {
         if profile.isApi {
-            let encoded = entry.path.addingPercentEncoding(
-                withAllowedCharacters: .urlQueryAllowed) ?? entry.path
+            let encoded = queryValue(entry.path)
             let data = try await api("GET", "/api/read?path=\(encoded)")
             let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
             return json?["content"] as? String ?? ""
@@ -489,8 +587,7 @@ final class Remote {
 
     func delete(_ path: String) async throws {
         if profile.isApi {
-            let encoded = path.addingPercentEncoding(
-                withAllowedCharacters: .urlQueryAllowed) ?? path
+            let encoded = queryValue(path)
             _ = try await api("DELETE", "/api/delete?path=\(encoded)")
             return
         }
@@ -557,8 +654,7 @@ final class Remote {
 
     func downloadData(_ path: String) async throws -> Data {
         if profile.isApi {
-            let encoded = path.addingPercentEncoding(
-                withAllowedCharacters: .urlQueryAllowed) ?? path
+            let encoded = queryValue(path)
             return try await api("GET", "/api/download?path=\(encoded)")
         }
         let client = try await connectSSH()
@@ -572,8 +668,8 @@ final class Remote {
 
     func searchFiles(root: String, query: String) async throws -> [FileEntry] {
         if profile.isApi {
-            let q = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
-            let r = root.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? root
+            let q = queryValue(query)
+            let r = queryValue(root)
             let data = try await api("GET", "/api/search?path=\(r)&q=\(q)")
             let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
             let items = json?["results"] as? [[String: Any]] ?? []
@@ -593,8 +689,8 @@ final class Remote {
 
     func grepFiles(root: String, query: String) async throws -> [(FileEntry, String)] {
         if profile.isApi {
-            let q = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
-            let r = root.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? root
+            let q = queryValue(query)
+            let r = queryValue(root)
             let data = try await api("GET", "/api/grep?path=\(r)&q=\(q)")
             let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
             let items = json?["results"] as? [[String: Any]] ?? []
@@ -641,8 +737,7 @@ final class Remote {
 
     func info(_ path: String) async throws -> String {
         if profile.isApi {
-            let encoded = path.addingPercentEncoding(
-                withAllowedCharacters: .urlQueryAllowed) ?? path
+            let encoded = queryValue(path)
             let data = try await api("GET", "/api/info?path=\(encoded)")
             let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
             let size = (json["size"] as? NSNumber)?.int64Value ?? 0
@@ -676,8 +771,7 @@ final class Remote {
 
     func upload(_ data: Data, to path: String) async throws {
         if profile.isApi {
-            let encoded = path.addingPercentEncoding(
-                withAllowedCharacters: .urlQueryAllowed) ?? path
+            let encoded = queryValue(path)
             _ = try await api("PUT", "/api/upload?path=\(encoded)", body: data)
             return
         }
@@ -711,13 +805,17 @@ final class Remote {
             let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
             return "Terpasang. Salinan persisten: \(json["copy"] as? String ?? "-")"
         }
-        let copy = "$HOME/workspace/bindmount/"
+        // $HOME harus di-expand shell: jangan masukkan ke shellQuote
+        // (single-quote membekukannya jadi folder literal bernama $HOME).
+        let relativeCopy = "workspace/bindmount/"
             + path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
                 .replacingOccurrences(of: "/", with: "_")
+        let copyExpr = "\"$HOME\"/" + shellQuote(relativeCopy)
         return try await run(
-            "mkdir -p \"$(dirname \(shellQuote(copy)))\" && "
-            + "[ -e \(shellQuote(copy)) ] || cp -a \(shellQuote(path)) \(shellQuote(copy)); "
-            + "mount --bind \(shellQuote(copy)) \(shellQuote(path)) && echo Terpasang: \(copy)")
+            "COPY=\(copyExpr); "
+            + "mkdir -p \"$(dirname \"$COPY\")\" && "
+            + "{ [ -e \"$COPY\" ] || cp -a \(shellQuote(path)) \"$COPY\"; } && "
+            + "mount --bind \"$COPY\" \(shellQuote(path)) && echo \"Terpasang: $COPY\"")
     }
 
     func unbind(_ path: String) async throws {
@@ -862,12 +960,24 @@ final class Remote {
         return (json["reverted"] as? [Any])?.count ?? 0
     }
 
+    // Jalankan perintah shell lewat jalur yang sesuai mode akun:
+    // API lewat /api/exec, SFTP/VPS lewat SSH. run() saja selalu SSH,
+    // jadi akun API murni akan gagal di sini.
+    func execRemote(_ command: String) async throws -> String {
+        if profile.isApi {
+            let body = try JSONSerialization.data(withJSONObject: ["command": command])
+            let data = try await api("POST", "/api/exec", body: body, isJSON: true)
+            return String(data: data, encoding: .utf8) ?? "OK"
+        }
+        return try await run(command)
+    }
+
     func syncSafetyCacheToPersistentDir(
         remoteDir: String = "/var/lib/mjr-safety-cache",
         customFiles: [CustomTemplateItem]
     ) async throws -> Int {
         var synced = 0
-        _ = try await run("mkdir -p \(shellQuote(remoteDir))")
+        _ = try await execRemote("mkdir -p \(shellQuote(remoteDir))")
 
         for preset in SafetyBindmountPreset.allCases {
             if let content = LocalTemplateStore.load(preset),
@@ -994,7 +1104,7 @@ func safetyFor(_ path: String) -> Safety {
         || name.hasPrefix(".env") || name.contains("token") || name.contains("credential")
         || name.contains("secret") || name == "devices.json" || name == "sftp_key"
         || name.hasPrefix("sshd_config") { return .red }
-    let yellowSegments: Set<String> = ["mmemory", "ggoals", "ccron.d", "ssystem-cron.d",
+    let yellowSegments: Set<String> = ["memory", "goals", "cron.d", "system-cron.d",
                                        "custom-skills", "custom-connectors", ".config", ".github"]
     if segments.contains(where: { yellowSegments.contains($0) }) { return .yellow }
     if name == "pubspec.yaml" || name.hasSuffix(".service") || name.hasSuffix(".socket")
