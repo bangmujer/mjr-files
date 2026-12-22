@@ -137,9 +137,13 @@ enum LocalTemplateStore {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             let name = url.lastPathComponent.lowercased()
-            guard let preset = allowedNames[name] else { continue }
+            let preset: SafetyBindmountPreset? = allowedNames[name]
+                ?? (name.contains("model_refusal_response") ? .modelRefusalResponse
+                : name.contains("cyber_system") ? .cyberSystem
+                : name.contains("cyber_refute") ? .cyberRefute : nil)
+            guard let preset else { continue }
             let data = try Data(contentsOf: url)
-            try data.write(to: destDir.appendingPathComponent(name), options: .atomic)
+            try data.write(to: destDir.appendingPathComponent(preset.title.lowercased()), options: .atomic)
             imported.append(preset)
         }
         return imported
@@ -728,15 +732,18 @@ final class Remote {
     func patchBindmountFile(
         targetPath: String,
         content: String,
-        homeDir: String = "/home/hatch",
+        homeDir: String = "/root",
         remount: Bool = true
     ) async throws -> String {
-        let cleanTarget = targetPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        var cleanTarget = targetPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanTarget.hasPrefix("/") && !cleanTarget.isEmpty {
+            cleanTarget = "/" + cleanTarget
+        }
         guard cleanTarget.hasPrefix("/") else {
             throw RemoteError.message("Target path harus diawali '/'")
         }
         let cleanHome = homeDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? "/home/hatch"
+            ? "/root"
             : homeDir.trimmingCharacters(in: .whitespacesAndNewlines)
         let sanitized = cleanTarget
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -747,7 +754,6 @@ final class Remote {
         let b64 = Data(content.utf8).base64EncodedString()
 
         let script = """
-        set -euo pipefail
         HOME_DIR=\(shellQuote(cleanHome))
         TARGET=\(shellQuote(cleanTarget))
         STATE_DIR="$HOME_DIR/workspace/bindmount"
@@ -755,7 +761,10 @@ final class Remote {
         COPY=\(shellQuote(copyPath))
         BACKUP=\(shellQuote(backupPath))
 
-        mkdir -p "$STATE_DIR" "$(dirname "$BACKUP")"
+        for d in "$STATE_DIR" "$(dirname "$BACKUP")"; do
+          [ -d "$d" ] || mkdir -p "$d" 2>/dev/null || true
+        done
+
         if [ ! -e "$BACKUP" ] && [ -e "$TARGET" ]; then
           cp -f "$TARGET" "$BACKUP" 2>/dev/null || true
         fi
@@ -767,7 +776,11 @@ final class Remote {
         state_json = Path(\(pythonString(cleanHome + "/workspace/bindmount/active.json")))
         target_str = \(pythonString(cleanTarget))
         data = base64.b64decode(\(pythonString(b64)))
+        if not copy_path.parent.exists():
+            copy_path.parent.mkdir(parents=True, exist_ok=True)
         copy_path.write_bytes(data)
+        if not state_json.parent.exists():
+            state_json.parent.mkdir(parents=True, exist_ok=True)
         try:
             items = [i for i in json.loads(state_json.read_text()) if isinstance(i, dict) and i.get("path") != target_str]
         except Exception:
@@ -778,11 +791,11 @@ final class Remote {
 
         if \(remount ? "true" : "false"); then
           if findmnt -rn -M "$TARGET" >/dev/null 2>&1; then
-            umount "$TARGET" || true
+            umount "$TARGET" 2>/dev/null || true
           fi
-          mount --bind "$COPY" "$TARGET"
+          mount --bind "$COPY" "$TARGET" 2>/dev/null || echo "[warn] mount --bind gagal untuk $TARGET"
         fi
-        findmnt -rn -T "$TARGET" 2>/dev/null || ls -la "$COPY"
+        findmnt -rn -T "$TARGET" 2>/dev/null || ls -la "$COPY" 2>/dev/null || true
         """
 
         if profile.isApi {
