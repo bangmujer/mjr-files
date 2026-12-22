@@ -7,6 +7,8 @@
   tiap baris menampilkan path lengkapnya.
 - Timpa: TARGET.touch() dihapus untuk target yang sudah ada;
   di filesystem read-only touch gagal EROFS sebelum mount.
+- Metrics sekarang otomatis: diambil saat tab dibuka dan
+  refresh tiap 10 detik, tombol jadi Refresh manual.
 - Terminal diganti emulator SwiftTerm (xterm-256color): warna
   prompt/output, aplikasi full-screen (htop/vim/less) jalan,
   ketik langsung di terminal tanpa kolom perintah terpisah dan

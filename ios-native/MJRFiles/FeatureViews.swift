@@ -763,26 +763,36 @@ struct MetricCard: View {
                          sub: stats?.diskTotal ?? "-")
             }
             if let error { Text(error).foregroundStyle(.red).font(.caption) }
-            Button(busy ? "Mengambil…" : "Ambil metrik") { load() }
+            Button(busy ? "Mengambil…" : "Refresh") { load() }
                 .buttonStyle(.borderedProminent)
                 .disabled(busy)
         }
         .padding(16)
         .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 20))
+        // Metrik diambil otomatis saat tab dibuka, lalu refresh
+        // tiap 10 detik selama kartu ini tampil.
+        .task {
+            while !Task.isCancelled {
+                await loadAsync()
+                try? await Task.sleep(for: .seconds(10))
+            }
+        }
     }
 
     func load() {
+        Task { await loadAsync() }
+    }
+
+    func loadAsync() async {
+        if busy { return }
         busy = true
-        Task.detached {
-            do {
-                let result = try await fetchStats(profile)
-                await MainActor.run { stats = result; error = nil; busy = false }
-            } catch {
-                await MainActor.run {
-                    self.error = error.localizedDescription; busy = false
-                }
-            }
+        do {
+            let result = try await fetchStats(profile)
+            stats = result; error = nil
+        } catch {
+            self.error = error.localizedDescription
         }
+        busy = false
     }
 }
 
