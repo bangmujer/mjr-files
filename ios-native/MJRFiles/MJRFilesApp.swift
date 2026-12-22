@@ -884,10 +884,30 @@ final class Remote {
         TEXT = base64.b64decode(\(pythonString(b64))).decode("utf-8")
         COPY.write_text(TEXT.lstrip())
 
+        assert TARGET.is_absolute(), "TARGET harus path absolut: " + str(TARGET)
         try:
-            items = [i for i in json.loads(STATE_JSON.read_text()) if isinstance(i, dict) and i.get("path") != str(TARGET)]
+            raw_items = json.loads(STATE_JSON.read_text())
         except Exception:
-            items = []
+            raw_items = []
+        items = []
+        for i in raw_items:
+            if not isinstance(i, dict):
+                continue
+            old = str(i.get("path", ""))
+            if chr(92) in old:
+                # Entri rusak dari bug escape slash: mount-nya nyangkut
+                # di file ber-backslash relatif cwd. Lepas dan hapus.
+                stray = Path(old)
+                if not stray.is_absolute():
+                    stray = Path.cwd() / stray
+                subprocess.run(["umount", str(stray)], capture_output=True)
+                try:
+                    stray.unlink()
+                except Exception:
+                    pass
+                continue
+            if old != str(TARGET):
+                items.append(i)
         items.append({"path": str(TARGET), "copy": str(COPY)})
         STATE_JSON.write_text(json.dumps(items, indent=2) + "\\n")
 
@@ -913,7 +933,10 @@ final class Remote {
               + " uid=" + str(os.getuid())
               + " home=" + str(HOME_DIR)
               + " ns=" + ns
+              + " target=" + str(TARGET)
               + " copy=" + str(COPY)
+              + " target_size=" + str(TARGET.stat().st_size if TARGET.exists() else -1)
+              + " copy_size=" + str(COPY.stat().st_size if COPY.exists() else -1)
               + " target_sha=" + sha(TARGET)
               + " copy_sha=" + sha(COPY))
         print("MJR_PATCH_OK")
@@ -953,7 +976,13 @@ final class Remote {
 
     private func pythonString(_ value: String) -> String {
         let data = (try? JSONEncoder().encode(value)) ?? Data()
+        // JSONEncoder meng-escape "/" menjadi "\/" (valid di JSON,
+        // tapi di literal string Python itu escape tidak dikenal dan
+        // backslash-nya dipertahankan apa adanya, sehingga TARGET
+        // menjadi path ber-backslash yang salah total). Kembalikan
+        // slash-nya supaya literal Python-nya bersih.
         return String(decoding: data, as: UTF8.self)
+            .replacingOccurrences(of: "\\/", with: "/")
     }
 
     func fetchBindmountTemplates() async throws -> [BindmountTemplateStatus] {

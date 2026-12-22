@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.3.15 — 2026-12-23
+
+- Perbaiki Timpa yang mount ke path salah: pythonString memakai
+  JSONEncoder yang meng-escape "/" menjadi "\/", dan di literal
+  Python backslash itu dipertahankan sehingga TARGET menjadi path
+  ber-backslash relatif cwd (mount nyangkut di /root, file asli
+  tidak berubah). Slash sekarang dikembalikan sebelum script
+  dikirim, entri active.json ber-backslash dari bug ini dibersihkan
+  (umount + hapus file nyangkut), dan MJR_DIAG sekarang menyertakan
+  path target serta size target vs copy.
+
 ## v0.3.14 — 2026-12-22
 
 - Timpa lewat SSH: script dikirim base64 dan dijalankan eksplisit
