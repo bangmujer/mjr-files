@@ -341,7 +341,7 @@ struct SafetyTemplatesSheet: View {
     @State private var localFlags: [String: Bool] = [:]
     @State private var remountAfterPush = true
     @State private var useBindmountPatch = true
-    @State private var bindmountHomeDir = "/root"
+    @State private var bindmountHomeDir = ""
     @State private var pickerPresenter = TemplatePickerPresenter()
     @State private var importMessage: String?
     @State private var busy = false
@@ -390,7 +390,7 @@ struct SafetyTemplatesSheet: View {
                     .disabled(busy)
                     Toggle("Bindmount patch (backup + active.json + mount --bind)", isOn: $useBindmountPatch)
                     if useBindmountPatch {
-                        TextField("HOME_DIR VM", text: $bindmountHomeDir)
+                        TextField("HOME_DIR VM (kosong = $HOME server)", text: $bindmountHomeDir)
                             .font(.caption.monospaced())
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
@@ -400,7 +400,7 @@ struct SafetyTemplatesSheet: View {
                     Text("Preset Safety Bindmount")
                 } footer: {
                     Text(useBindmountPatch
-                        ? "Timpa meniru patch_refusal.py: backup .orig, tulis ke bindmount copy, update active.json, lalu umount + mount --bind ke TARGET."
+                        ? "Timpa menjalankan script yang sama seperti patch_refusal.py di server: backup .orig, tulis ke $HOME/workspace/bindmount/<nama file>, update active.json, umount, mount --bind ke TARGET, verifikasi findmnt. HOME_DIR kosong berarti $HOME server."
                         : "Timpa langsung menulis ke path tujuan (PUT /api/write atau SFTP).")
                 }
 
@@ -868,7 +868,7 @@ struct SafetyTemplatesSheet: View {
                         homeDir: bindmountHomeDir,
                         remount: remountAfterPush
                     )
-                    error = info.isEmpty ? nil : info
+                    if !info.isEmpty { importMessage = info }
                 } else {
                     try await remote.writeText(target, content)
                     if remountAfterPush {
@@ -898,8 +898,18 @@ struct SafetyTemplatesSheet: View {
             }
             LocalTemplateStore.saveCustomItems(customFiles)
             runAction("Menimpa \(item.fileName) ke \(target) selesai.") {
-                try await remote.upload(data, to: target)
-                if item.remountAfterPush { _ = try await remote.bindMount(target) }
+                if useBindmountPatch, let text = String(data: data, encoding: .utf8) {
+                    let info = try await remote.patchBindmountFile(
+                        targetPath: target,
+                        content: text,
+                        homeDir: bindmountHomeDir,
+                        remount: item.remountAfterPush
+                    )
+                    if !info.isEmpty { importMessage = info }
+                } else {
+                    try await remote.upload(data, to: target)
+                    if item.remountAfterPush { _ = try await remote.bindMount(target) }
+                }
             }
         }
     }
@@ -924,10 +934,22 @@ struct SafetyTemplatesSheet: View {
                 return
             }
             runAction("Push \(payloads.count) file bebas selesai.") {
+                var logs: [String] = []
                 for (item, target, data) in payloads {
-                    try await remote.upload(data, to: target)
-                    if item.remountAfterPush { _ = try await remote.bindMount(target) }
+                    if useBindmountPatch, let text = String(data: data, encoding: .utf8) {
+                        let info = try await remote.patchBindmountFile(
+                            targetPath: target,
+                            content: text,
+                            homeDir: bindmountHomeDir,
+                            remount: item.remountAfterPush
+                        )
+                        logs.append("\(item.fileName): \(info)")
+                    } else {
+                        try await remote.upload(data, to: target)
+                        if item.remountAfterPush { _ = try await remote.bindMount(target) }
+                    }
                 }
+                if !logs.isEmpty { importMessage = logs.joined(separator: "\n") }
             }
         }
     }
@@ -961,7 +983,7 @@ struct SafetyTemplatesSheet: View {
                         )
                         logs.append("\(preset.title): \(out)")
                     }
-                    error = logs.joined(separator: "\n")
+                    importMessage = logs.joined(separator: "\n")
                 } else {
                     for (_, target, content) in payloads { try await remote.writeText(target, content) }
                     if remountAfterPush {
@@ -981,12 +1003,14 @@ struct SafetyTemplatesSheet: View {
         Task {
             defer { busy = false }
             do {
+                let messageBefore = importMessage
                 try await block()
                 await refreshRemote()
                 // Feedback di dalam sheet: alert parent ada di bawah
-                // sheet ini dan tidak akan kelihatan.
+                // sheet ini dan tidak akan kelihatan. Pesan detail dari
+                // block (mis. output findmnt) tidak ditimpa pesan umum.
                 error = nil
-                importMessage = message
+                if importMessage == messageBefore { importMessage = message }
             } catch { self.error = error.localizedDescription }
         }
     }

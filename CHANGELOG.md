@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.3.12 — 2026-12-22
+
+- Timpa Safety Templates sekarang menjalankan script yang sama
+  seperti patch_refusal.py di server (backup .orig, copy di
+  $HOME/workspace/bindmount/<nama file>, active.json, umount,
+  mount --bind, verifikasi findmnt) dan kegagalan mount dilaporkan
+  sebagai error. HOME_DIR kosong berarti $HOME server, bukan /root.
+  Lewat SSH user biasa script dinaikkan dengan sudo karena
+  mount --bind butuh root; jalur API yang sudah jalan tidak berubah.
+
 ## v0.3.11 — 2026-12-22
 
 - Audit iOS native: feedback Safety Templates tampil di dalam sheet,

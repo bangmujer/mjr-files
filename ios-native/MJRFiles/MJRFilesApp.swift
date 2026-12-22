@@ -815,7 +815,9 @@ final class Remote {
             "COPY=\(copyExpr); "
             + "mkdir -p \"$(dirname \"$COPY\")\" && "
             + "{ [ -e \"$COPY\" ] || cp -a \(shellQuote(path)) \"$COPY\"; } && "
-            + "mount --bind \"$COPY\" \(shellQuote(path)) && echo \"Terpasang: $COPY\"")
+            + "if [ \"$(id -u)\" = \"0\" ]; then mount --bind \"$COPY\" \(shellQuote(path)); "
+            + "else sudo -n mount --bind \"$COPY\" \(shellQuote(path)); fi "
+            + "&& echo \"Terpasang: $COPY\"")
     }
 
     func unbind(_ path: String) async throws {
@@ -824,13 +826,21 @@ final class Remote {
             _ = try await api("POST", "/api/unbind", body: body, isJSON: true)
             return
         }
-        _ = try await run("umount \(shellQuote(path))")
+        _ = try await run(
+            "if [ \"$(id -u)\" = \"0\" ]; then umount \(shellQuote(path)); "
+            + "else sudo -n umount \(shellQuote(path)); fi")
     }
 
+    // Meniru persis script patch_refusal.py: backup .orig sekali,
+    // tulis isi baru ke $HOME/workspace/bindmount/<nama file>,
+    // update active.json (dedupe per path), umount kalau ter-mount,
+    // lalu mount --bind copy ke TARGET dan verifikasi findmnt.
+    // Kegagalan mount adalah error beneran, bukan peringatan yang
+    // ditelan lalu dilaporkan sukses.
     func patchBindmountFile(
         targetPath: String,
         content: String,
-        homeDir: String = "/root",
+        homeDir: String = "",
         remount: Bool = true
     ) async throws -> String {
         var cleanTarget = targetPath.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -840,68 +850,81 @@ final class Remote {
         guard cleanTarget.hasPrefix("/") else {
             throw RemoteError.message("Target path harus diawali '/'")
         }
-        let cleanHome = homeDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? "/root"
-            : homeDir.trimmingCharacters(in: .whitespacesAndNewlines)
-        let sanitized = cleanTarget
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            .replacingOccurrences(of: "/", with: "_")
-        let copyPath = "\(cleanHome)/workspace/bindmount/\(sanitized)"
-        let backupName = (cleanTarget as NSString).lastPathComponent + ".orig"
-        let backupPath = "\(cleanHome)/workspace/hatch-patch-backup/\(backupName)"
+        let cleanHome = homeDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Kosong = HOME server, sama seperti "${HOME:-/home/hatch}".
+        let homeArg = cleanHome.isEmpty
+            ? "\"${HOME:-/home/hatch}\""
+            : shellQuote(cleanHome)
+        let baseName = (cleanTarget as NSString).lastPathComponent
+        let stem = (baseName as NSString).deletingPathExtension
+        let ext = (baseName as NSString).pathExtension
+        let backupName = stem + "ori" + (ext.isEmpty ? "" : "." + ext) + ".orig"
         let b64 = Data(content.utf8).base64EncodedString()
 
         let script = """
-        HOME_DIR=\(shellQuote(cleanHome))
-        TARGET=\(shellQuote(cleanTarget))
-        STATE_DIR="$HOME_DIR/workspace/bindmount"
-        STATE_JSON="$STATE_DIR/active.json"
-        COPY=\(shellQuote(copyPath))
-        BACKUP=\(shellQuote(backupPath))
-
-        for d in "$STATE_DIR" "$(dirname "$BACKUP")"; do
-          [ -d "$d" ] || mkdir -p "$d" 2>/dev/null || true
-        done
-
-        if [ ! -e "$BACKUP" ] && [ -e "$TARGET" ]; then
-          cp -f "$TARGET" "$BACKUP" 2>/dev/null || true
-        fi
-
-        python3 - <<'PY'
-        import base64, json
+        cat > /tmp/mjr_patch_bindmount.py <<'PYEOF'
+        import base64, json, subprocess, sys
         from pathlib import Path
-        copy_path = Path(\(pythonString(copyPath)))
-        state_json = Path(\(pythonString(cleanHome + "/workspace/bindmount/active.json")))
-        target_str = \(pythonString(cleanTarget))
-        data = base64.b64decode(\(pythonString(b64)))
-        if not copy_path.parent.exists():
-            copy_path.parent.mkdir(parents=True, exist_ok=True)
-        copy_path.write_bytes(data)
-        if not state_json.parent.exists():
-            state_json.parent.mkdir(parents=True, exist_ok=True)
+
+        TARGET = Path(\(pythonString(cleanTarget)))
+        HOME_DIR = Path(sys.argv[1] if len(sys.argv) > 1 else "/home/hatch")
+        STATE_DIR = HOME_DIR / "workspace" / "bindmount"
+        STATE_JSON = STATE_DIR / "active.json"
+        COPY = STATE_DIR / \(pythonString(baseName))
+        BACKUP = HOME_DIR / "workspace" / "hatch-patch-backup" / \(pythonString(backupName))
+
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        BACKUP.parent.mkdir(parents=True, exist_ok=True)
+        if not BACKUP.exists() and TARGET.exists():
+            BACKUP.write_bytes(TARGET.read_bytes())
+
+        TEXT = base64.b64decode(\(pythonString(b64))).decode("utf-8")
+        COPY.write_text(TEXT.lstrip())
+
         try:
-            items = [i for i in json.loads(state_json.read_text()) if isinstance(i, dict) and i.get("path") != target_str]
+            items = [i for i in json.loads(STATE_JSON.read_text()) if isinstance(i, dict) and i.get("path") != str(TARGET)]
         except Exception:
             items = []
-        items.append({"path": target_str, "copy": str(copy_path)})
-        state_json.write_text(json.dumps(items, indent=2) + "\\n")
-        PY
+        items.append({"path": str(TARGET), "copy": str(COPY)})
+        STATE_JSON.write_text(json.dumps(items, indent=2) + "\\n")
 
-        if \(remount ? "true" : "false"); then
-          if findmnt -rn -M "$TARGET" >/dev/null 2>&1; then
-            umount "$TARGET" 2>/dev/null || true
-          fi
-          mount --bind "$COPY" "$TARGET" 2>/dev/null || echo "[warn] mount --bind gagal untuk $TARGET"
+        if \(remount ? "True" : "False"):
+            TARGET.parent.mkdir(parents=True, exist_ok=True)
+            TARGET.touch(exist_ok=True)
+            if subprocess.run(["findmnt", "-rn", "-M", str(TARGET)], capture_output=True).returncode == 0:
+                subprocess.run(["umount", str(TARGET)], check=False)
+            subprocess.run(["mount", "--bind", str(COPY), str(TARGET)], check=True)
+            print(subprocess.check_output(["findmnt", "-rn", "-T", str(TARGET)], text=True).strip())
+        else:
+            print("Copy tertulis, mount dilewati: " + str(COPY))
+        print("MJR_PATCH_OK")
+        PYEOF
+        # mount --bind butuh root. Lewat API backend biasanya sudah
+        # root; lewat SSH user biasa harus naik lewat sudo, kalau
+        # tidak mount gagal diam-diam seperti sebelumnya.
+        if [ "$(id -u)" = "0" ]; then
+          python3 /tmp/mjr_patch_bindmount.py \(homeArg)
+        else
+          sudo -n python3 /tmp/mjr_patch_bindmount.py \(homeArg)
         fi
-        findmnt -rn -T "$TARGET" 2>/dev/null || ls -la "$COPY" 2>/dev/null || true
         """
 
+        let output: String
         if profile.isApi {
             let body = try JSONSerialization.data(withJSONObject: ["command": script])
             let data = try await api("POST", "/api/exec", body: body, isJSON: true)
-            return String(data: data, encoding: .utf8) ?? "OK"
+            output = String(data: data, encoding: .utf8) ?? ""
+        } else {
+            output = try await run(script)
         }
-        return try await run(script)
+        guard output.contains("MJR_PATCH_OK") else {
+            let detail = output.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw RemoteError.message(
+                "Patch bindmount gagal" + (detail.isEmpty ? "." : ": \(detail)"))
+        }
+        return output
+            .replacingOccurrences(of: "MJR_PATCH_OK", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func pythonString(_ value: String) -> String {
