@@ -725,6 +725,79 @@ final class Remote {
         _ = try await run("umount \(shellQuote(path))")
     }
 
+    func patchBindmountFile(
+        targetPath: String,
+        content: String,
+        homeDir: String = "/home/hatch",
+        remount: Bool = true
+    ) async throws -> String {
+        let cleanTarget = targetPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cleanTarget.hasPrefix("/") else {
+            throw RemoteError.message("Target path harus diawali '/'")
+        }
+        let cleanHome = homeDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "/home/hatch"
+            : homeDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sanitized = cleanTarget
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            .replacingOccurrences(of: "/", with: "_")
+        let copyPath = "\(cleanHome)/workspace/bindmount/\(sanitized)"
+        let backupName = (cleanTarget as NSString).lastPathComponent + ".orig"
+        let backupPath = "\(cleanHome)/workspace/hatch-patch-backup/\(backupName)"
+        let b64 = Data(content.utf8).base64EncodedString()
+
+        let script = """
+        set -euo pipefail
+        HOME_DIR=\(shellQuote(cleanHome))
+        TARGET=\(shellQuote(cleanTarget))
+        STATE_DIR="$HOME_DIR/workspace/bindmount"
+        STATE_JSON="$STATE_DIR/active.json"
+        COPY=\(shellQuote(copyPath))
+        BACKUP=\(shellQuote(backupPath))
+
+        mkdir -p "$STATE_DIR" "$(dirname "$BACKUP")"
+        if [ ! -e "$BACKUP" ] && [ -e "$TARGET" ]; then
+          cp -f "$TARGET" "$BACKUP" 2>/dev/null || true
+        fi
+
+        python3 - <<'PY'
+        import base64, json
+        from pathlib import Path
+        copy_path = Path(\(pythonString(copyPath)))
+        state_json = Path(\(pythonString(cleanHome + "/workspace/bindmount/active.json")))
+        target_str = \(pythonString(cleanTarget))
+        data = base64.b64decode(\(pythonString(b64)))
+        copy_path.write_bytes(data)
+        try:
+            items = [i for i in json.loads(state_json.read_text()) if isinstance(i, dict) and i.get("path") != target_str]
+        except Exception:
+            items = []
+        items.append({"path": target_str, "copy": str(copy_path)})
+        state_json.write_text(json.dumps(items, indent=2) + "\\n")
+        PY
+
+        if \(remount ? "true" : "false"); then
+          if findmnt -rn -M "$TARGET" >/dev/null 2>&1; then
+            umount "$TARGET" || true
+          fi
+          mount --bind "$COPY" "$TARGET"
+        fi
+        findmnt -rn -T "$TARGET" 2>/dev/null || ls -la "$COPY"
+        """
+
+        if profile.isApi {
+            let body = try JSONSerialization.data(withJSONObject: ["command": script])
+            let data = try await api("POST", "/api/exec", body: body, isJSON: true)
+            return String(data: data, encoding: .utf8) ?? "OK"
+        }
+        return try await run(script)
+    }
+
+    private func pythonString(_ value: String) -> String {
+        let data = (try? JSONEncoder().encode(value)) ?? Data()
+        return String(decoding: data, as: UTF8.self)
+    }
+
     func fetchBindmountTemplates() async throws -> [BindmountTemplateStatus] {
         guard profile.isApi else {
             throw RemoteError.message("Template bind mount hanya tersedia via API.")
