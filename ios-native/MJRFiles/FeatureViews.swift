@@ -6,6 +6,9 @@ import NIOSSH
 import NIOCore
 import SwiftTerm
 
+// SwiftTerm juga punya struct Color; kunci ke SwiftUI.Color di file ini.
+private typealias Color = SwiftUI.Color
+
 // MARK: - Diff sebelum simpan
 
 struct DiffHunk: Identifiable {
