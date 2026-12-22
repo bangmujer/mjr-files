@@ -273,6 +273,19 @@ private enum BrowseTarget: Identifiable {
     }
 }
 
+private enum TemplateImportKind {
+    case preset
+    case custom
+}
+
+private let safetyImportTypes: [UTType] = [
+    .plainText,
+    .text,
+    UTType(filenameExtension: "md") ?? .plainText,
+    .data,
+    .item
+]
+
 struct SafetyTemplatesSheet: View {
     let remote: Remote
     let onDone: (String) -> Void
@@ -285,9 +298,9 @@ struct SafetyTemplatesSheet: View {
     @State private var localFlags: [String: Bool] = [:]
     @State private var remountAfterPush = true
     @State private var useBindmountPatch = true
-    @State private var bindmountHomeDir = "/home/hatch"
+    @State private var bindmountHomeDir = "/root"
     @State private var showImporter = false
-    @State private var showCustomImporter = false
+    @State private var importKind: TemplateImportKind = .preset
     @State private var busy = false
     @State private var error: String?
 
@@ -311,7 +324,10 @@ struct SafetyTemplatesSheet: View {
                 }
 
                 Section {
-                    Button { showImporter = true } label: {
+                    Button {
+                        importKind = .preset
+                        showImporter = true
+                    } label: {
                         Label("Import Preset .md dari Files", systemImage: "square.and.arrow.down")
                     }
                     Button("Simpan Semua Path Preset") {
@@ -395,7 +411,10 @@ struct SafetyTemplatesSheet: View {
                 }
 
                 Section("File Bebas (Apa Saja)") {
-                    Button { showCustomImporter = true } label: {
+                    Button {
+                        importKind = .custom
+                        showImporter = true
+                    } label: {
                         Label("Import File Apa Saja dari Files", systemImage: "doc.badge.plus")
                     }
                     if !customFiles.isEmpty {
@@ -494,24 +513,35 @@ struct SafetyTemplatesSheet: View {
                     .disabled(busy)
                 }
             }
-            .fileImporter(isPresented: $showImporter, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
-                if case .success(let urls) = result {
+            .fileImporter(
+                isPresented: $showImporter,
+                allowedContentTypes: safetyImportTypes,
+                allowsMultipleSelection: true
+            ) { result in
+                switch result {
+                case .success(let urls):
                     do {
-                        let imported = try LocalTemplateStore.importFiles(urls)
-                        refreshLocalState()
-                        error = imported.isEmpty ? "Tidak ada file dengan nama preset yang cocok." : nil
-                        if !imported.isEmpty { onDone("Diimpor: \(imported.map(\.title).joined(separator: ", "))") }
-                    } catch { self.error = error.localizedDescription }
-                }
-            }
-            .fileImporter(isPresented: $showCustomImporter, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
-                if case .success(let urls) = result {
-                    do {
-                        let added = try LocalTemplateStore.importCustomFiles(urls)
-                        customFiles = LocalTemplateStore.savedCustomItems()
-                        error = added.isEmpty ? "Tidak ada file yang berhasil diimpor." : nil
-                        if !added.isEmpty { onDone("Diimpor \(added.count) file bebas.") }
-                    } catch { self.error = error.localizedDescription }
+                        if importKind == .preset {
+                            let imported = try LocalTemplateStore.importFiles(urls)
+                            refreshLocalState()
+                            if imported.isEmpty {
+                                let picked = urls.map(\.lastPathComponent).joined(separator: ", ")
+                                error = "Nama file tidak cocok preset (\(picked)). Gunakan: model_refusal_response.md, cyber_system.md, atau cyber_refute.md."
+                            } else {
+                                error = nil
+                                onDone("Diimpor: \(imported.map(\.title).joined(separator: ", "))")
+                            }
+                        } else {
+                            let added = try LocalTemplateStore.importCustomFiles(urls)
+                            customFiles = LocalTemplateStore.savedCustomItems()
+                            error = added.isEmpty ? "Tidak ada file yang berhasil diimpor." : nil
+                            if !added.isEmpty { onDone("Diimpor \(added.count) file bebas.") }
+                        }
+                    } catch {
+                        self.error = "Gagal impor: \(error.localizedDescription)"
+                    }
+                case .failure(let err):
+                    self.error = "File picker gagal: \(err.localizedDescription)"
                 }
             }
             .sheet(item: $browseTarget) { target in
