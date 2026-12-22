@@ -32,10 +32,15 @@ struct ProfileRow: View {
     var body: some View {
         let (icon, color) = profileIcon(profile)
         HStack(spacing: 12) {
-            Image(systemName: icon)
-                .foregroundStyle(.white)
-                .frame(width: 42, height: 42)
-                .background(color.gradient, in: RoundedRectangle(cornerRadius: 10))
+            if profile.isApi {
+                Image(systemName: icon)
+                    .foregroundStyle(.white)
+                    .frame(width: 46, height: 46)
+                    .background(color.gradient, in: RoundedRectangle(cornerRadius: 12))
+            } else {
+                OSLogoView(osId: UserDefaults.standard
+                    .string(forKey: "osid_\(profile.id)") ?? "")
+            }
             VStack(alignment: .leading, spacing: 2) {
                 Text(profile.name).font(.headline)
                 Text(profile.detail)
@@ -43,6 +48,49 @@ struct ProfileRow: View {
                     .foregroundStyle(.secondary)
             }
         }
+    }
+}
+
+struct LocalFilesView: View {
+    @State var files: [URL] = []
+    var body: some View {
+        List(files, id: \.path) { url in
+            HStack(spacing: 12) {
+                Image(systemName: "doc")
+                    .foregroundStyle(.blue)
+                    .frame(width: 40, height: 40)
+                    .background(Color.blue.opacity(0.12),
+                                in: RoundedRectangle(cornerRadius: 10))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(url.lastPathComponent).lineLimit(1)
+                    Text(sizeText(url)).font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .overlay {
+            if files.isEmpty {
+                ContentUnavailableView("Local kosong",
+                    systemImage: "folder",
+                    description: Text("File unduhan dari app muncul di sini."))
+            }
+        }
+        .navigationTitle("Local")
+        .task { reload() }
+        .refreshable { reload() }
+    }
+    func reload() {
+        let docs = FileManager.default.urls(
+            for: .documentDirectory, in: .userDomainMask).first
+        files = (try? FileManager.default.contentsOfDirectory(
+            at: docs ?? URL(fileURLWithPath: "/"),
+            includingPropertiesForKeys: [.fileSizeKey])) ?? []
+    }
+    func sizeText(_ url: URL) -> String {
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?
+            .fileSize ?? 0
+        return ByteCountFormatter.string(
+            fromByteCount: Int64(size), countStyle: .file)
     }
 }
 
@@ -96,6 +144,22 @@ struct HostsView: View {
         NavigationStack {
             List {
                 Section {
+                    NavigationLink {
+                        LocalFilesView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "laptopcomputer.and.iphone")
+                                .foregroundStyle(.blue)
+                                .frame(width: 46, height: 46)
+                                .background(Color.blue.opacity(0.15),
+                                            in: RoundedRectangle(cornerRadius: 12))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Local").font(.headline)
+                                Text("Downloads and files on this device")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                     ForEach(store.profiles) { profile in
                         NavigationLink {
                             BrowserView(profile: profile, path: profile.path)
@@ -115,7 +179,7 @@ struct HostsView: View {
                     Text("\(store.profiles.count) akun")
                 }
             }
-            .navigationTitle("Hosts")
+            .navigationTitle("SFTP")
             .toolbar {
                 Button {
                     adding = true
@@ -1060,6 +1124,10 @@ struct BrowserView: View {
     @State var moveDest = "/root"
     @State var moveIsMove = true
     @State var selected: Set<String> = []
+    @State var gridMode = false
+    @State var sortMode = 0
+    @State var showGoTo = false
+    @State var goToPath = "/"
 
     var remote: Remote { Remote(profile: profile) }
     var scope: String { "\(profile.name)|\(profile.detail)" }
@@ -1069,6 +1137,21 @@ struct BrowserView: View {
             (showHidden || !$0.name.hasPrefix("."))
                 && (search.isEmpty || $0.name.localizedCaseInsensitiveContains(search))
         }
+        .sorted {
+            if $0.isDir != $1.isDir { return $0.isDir }
+            if sortMode == 1 { return $0.size > $1.size }
+            return $0.name.localizedCaseInsensitiveCompare($1.name)
+                == .orderedAscending
+        }
+    }
+
+    var footerText: String {
+        let dirs = visible.filter(\.isDir).count
+        let files = visible.count - dirs
+        let total = visible.reduce(Int64(0)) { $0 + $1.size }
+        let size = ByteCountFormatter.string(
+            fromByteCount: total, countStyle: .file)
+        return "\(dirs) folders · \(files) files · \(size)"
     }
 
     var body: some View { withChmodRenameAlerts }
@@ -1112,10 +1195,24 @@ struct BrowserView: View {
                         row(entry, subtitle: searchSnippets[entry.path])
                     }
                 }
+            } else if gridMode {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 84))],
+                          spacing: 14) {
+                    ForEach(visible) { entry in
+                        gridCell(entry)
+                    }
+                }
+                .listRowSeparator(.hidden)
             } else {
                 ForEach(visible) { entry in
                     row(entry)
                 }
+            }
+            Section {
+                Text(footerText)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .listRowSeparator(.hidden)
             }
         }
         .scrollDismissesKeyboard(.interactively)
@@ -1142,7 +1239,36 @@ struct BrowserView: View {
                     Image(systemName: "shield")
                 }
                 Menu {
-                    Toggle("Tampilkan tersembunyi", isOn: $showHidden)
+                    Button {
+                        selecting = true
+                    } label: { Label("Select", systemImage: "checkmark.circle") }
+                    Button {
+                        showBookmarks = true
+                    } label: { Label("Bookmarks & Recent", systemImage: "bookmark") }
+                    Button {
+                        goToPath = path
+                        showGoTo = true
+                    } label: { Label("Go to Folder…", systemImage: "arrow.right.circle") }
+                    Divider()
+                    Button {
+                        gridMode = false
+                    } label: { Label("List", systemImage: "list.bullet") }
+                    Button {
+                        gridMode = true
+                    } label: { Label("Grid", systemImage: "square.grid.2x2") }
+                    Menu {
+                        Button("Name") { sortMode = 0 }
+                        Button("Size") { sortMode = 1 }
+                    } label: { Label("Sort By", systemImage: "arrow.up.arrow.down") }
+                    Divider()
+                    Toggle("Show Hidden Files", isOn: $showHidden)
+                    Button {
+                        UIPasteboard.general.string = path
+                    } label: { Label("Copy Folder Path", systemImage: "doc.on.doc") }
+                    Button {
+                        diskUsage()
+                    } label: { Label("Disk Usage", systemImage: "chart.bar") }
+                    Divider()
                     Button("Folder baru") { creatingDir = true }
                     Button("File baru") { creatingFile = true }
                     Button("Bookmark folder ini") {
@@ -1157,7 +1283,9 @@ struct BrowserView: View {
                     Button("Safety Templates") {
                         showSafetyTemplates = true
                     }
-                    Button("Muat ulang") { load() }
+                    Button { load() } label: {
+                        Label("Refresh", systemImage: "arrow.clockwise")
+                    }
                 } label: { Image(systemName: "ellipsis.circle") }
             }
         }
@@ -1170,6 +1298,16 @@ struct BrowserView: View {
         .alert("Folder baru", isPresented: $creatingDir) {
             TextField("Nama", text: $newName)
             Button("Buat") { create(dir: true) }
+            Button("Batal", role: .cancel) {}
+        }
+        .alert("Go to Folder", isPresented: $showGoTo) {
+            TextField("/path/folder", text: $goToPath)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+            Button("Go") {
+                let target = goToPath.trimmingCharacters(in: .whitespaces)
+                if !target.isEmpty { path = target; load() }
+            }
             Button("Batal", role: .cancel) {}
         }
         .alert("File baru", isPresented: $creatingFile) {
@@ -1533,6 +1671,38 @@ struct BrowserView: View {
                 }
             } catch { self.error = error.localizedDescription }
             busyMessage = nil
+        }
+    }
+
+    @ViewBuilder
+    func gridCell(_ entry: FileEntry) -> some View {
+        let cell = VStack(spacing: 6) {
+            Image(systemName: entry.isDir ? "folder.fill" : "doc.fill")
+                .font(.system(size: 34))
+                .foregroundStyle(entry.isDir ? .blue : .secondary)
+            Text(entry.name).font(.caption).lineLimit(2)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        if entry.isDir {
+            NavigationLink {
+                BrowserView(profile: profile, path: entry.path)
+            } label: { cell }
+            .buttonStyle(.plain)
+        } else {
+            NavigationLink {
+                EditorView(profile: profile, entry: entry)
+            } label: { cell }
+            .buttonStyle(.plain)
+        }
+    }
+
+    func diskUsage() {
+        Task {
+            do {
+                infoText = try await remote.run(
+                    "du -sh \(remote.shellQuote(path)) 2>/dev/null; df -h \(remote.shellQuote(path)) | tail -1")
+            } catch { self.error = error.localizedDescription }
         }
     }
 

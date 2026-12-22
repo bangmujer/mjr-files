@@ -12,6 +12,10 @@
   grafik batang mini, uptime, dan logo distro terdeteksi
   otomatis dari /etc/os-release (Ubuntu oranye). Diambil
   otomatis saat tab dibuka, refresh tiap 5 detik.
+- SFTP gaya NeoServer: daftar server dengan baris Local dan
+  logo OS, menu browser Select/Bookmarks & Recent/Go to
+  Folder/List/Grid/Sort By/Show Hidden Files/Copy Folder
+  Path/Disk Usage/Refresh, footer jumlah folder/file/ukuran.
 - Container gaya NeoServer: kartu per server otomatis terisi
   status Connecting/Connected/No Docker/Offline, versi Docker,
   Running/Stopped/Total, cores, memory, dan jumlah image,
