@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.3.14 — 2026-12-22
+
+- Timpa lewat SSH: script dikirim base64 dan dijalankan eksplisit
+  dengan /bin/sh, tidak lagi tergantung shell login root. Output
+  Timpa sekarang menyertakan baris diagnostik MJR_DIAG (hostname,
+  uid, home, mount namespace, path copy, sha target vs copy) supaya
+  hasil jalur API dan SSH bisa dibandingkan persis.
+
 ## v0.3.13 — 2026-12-22
 
 - HOME_DIR kosong pada Timpa sekarang berarti /home/hatch persis,

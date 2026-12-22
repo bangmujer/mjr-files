@@ -866,7 +866,7 @@ final class Remote {
 
         let script = """
         cat > /tmp/mjr_patch_bindmount.py <<'PYEOF'
-        import base64, json, subprocess, sys
+        import base64, hashlib, json, os, socket, subprocess, sys
         from pathlib import Path
 
         TARGET = Path(\(pythonString(cleanTarget)))
@@ -900,6 +900,22 @@ final class Remote {
             print(subprocess.check_output(["findmnt", "-rn", "-T", str(TARGET)], text=True).strip())
         else:
             print("Copy tertulis, mount dilewati: " + str(COPY))
+        try:
+            ns = os.readlink("/proc/self/ns/mnt")
+        except Exception:
+            ns = "?"
+        def sha(path):
+            try:
+                return hashlib.sha256(path.read_bytes()).hexdigest()[:12]
+            except Exception:
+                return "-"
+        print("MJR_DIAG host=" + socket.gethostname()
+              + " uid=" + str(os.getuid())
+              + " home=" + str(HOME_DIR)
+              + " ns=" + ns
+              + " copy=" + str(COPY)
+              + " target_sha=" + sha(TARGET)
+              + " copy_sha=" + sha(COPY))
         print("MJR_PATCH_OK")
         PYEOF
         # mount --bind butuh root. Lewat API backend biasanya sudah
@@ -918,7 +934,12 @@ final class Remote {
             let data = try await api("POST", "/api/exec", body: body, isJSON: true)
             output = String(data: data, encoding: .utf8) ?? ""
         } else {
-            output = try await run(script)
+            // Jalur SSH: kirim script sebagai base64 dan jalankan
+            // eksplisit dengan /bin/sh, supaya tidak tergantung shell
+            // login root (fish/zsh/dll) yang sintaks heredoc-nya beda
+            // dari /bin/sh yang dipakai backend API.
+            let encoded = Data(script.utf8).base64EncodedString()
+            output = try await run("echo \(encoded) | base64 -d | /bin/sh")
         }
         guard output.contains("MJR_PATCH_OK") else {
             let detail = output.trimmingCharacters(in: .whitespacesAndNewlines)
