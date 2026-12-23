@@ -612,15 +612,20 @@ final class Remote {
         }
         let parent = (path as NSString).deletingLastPathComponent
         let name = (path as NSString).lastPathComponent
+        // Folder EROFS: arsip tidak bisa ditulis di sebelah sumber,
+        // jadi fallback ke ~/workspace/backup-erofs yang writable.
+        let fallbackDir = "/home/hatch/workspace/backup-erofs"
         let dest = path + "." + format
+        let fallbackDest = fallbackDir + "/" + name + "." + format
         let command: String
         if format == "zip" {
-            command = "cd \(shellQuote(parent)) && zip -qr \(shellQuote(name + ".zip")) \(shellQuote(name))"
+            command = "if [ -w \(shellQuote(parent)) ]; then cd \(shellQuote(parent)) && zip -qr \(shellQuote(name + ".zip")) \(shellQuote(name)) && echo \(shellQuote(dest)); else mkdir -p \(shellQuote(fallbackDir)) && cd \(shellQuote(parent)) && zip -qr \(shellQuote(fallbackDest)) \(shellQuote(name)) && echo \(shellQuote(fallbackDest)); fi"
         } else {
-            command = "tar -czf \(shellQuote(dest)) -C \(shellQuote(parent)) \(shellQuote(name))"
+            command = "if [ -w \(shellQuote(parent)) ]; then tar -czf \(shellQuote(dest)) -C \(shellQuote(parent)) \(shellQuote(name)) && echo \(shellQuote(dest)); else mkdir -p \(shellQuote(fallbackDir)) && tar -czf \(shellQuote(fallbackDest)) -C \(shellQuote(parent)) \(shellQuote(name)) && echo \(shellQuote(fallbackDest)); fi"
         }
-        _ = try await run(command)
-        return dest
+        let out = try await run(command)
+        let written = out.split(separator: "\n").last.map(String.init) ?? dest
+        return written.trimmingCharacters(in: .whitespaces)
     }
 
     func extract(_ path: String) async throws {

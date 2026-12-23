@@ -1,0 +1,466 @@
+package com.bangmujer.mjrfiles
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.util.Base64
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.security.MessageDigest
+import java.util.UUID
+
+data class HostProfile(
+    var id: String = UUID.randomUUID().toString(),
+    var name: String = "",
+    var type: String = "sftp",
+    var apiBase: String = "https://files.mjr-dev.my.id",
+    var apiToken: String = "",
+    var host: String = "",
+    var port: Int = 22,
+    var user: String = "root",
+    var password: String = "",
+    var privateKey: String = "",
+    var path: String = "/",
+    var fingerprint: String = ""
+) {
+    val isApi: Boolean get() = type == "api"
+    val detail: String
+        get() = if (isApi) apiBase.removePrefix("https://").removePrefix("http://")
+        else "$user@$host:$port"
+}
+
+data class FileEntry(val name: String, val path: String, val isDir: Boolean, val size: Long)
+data class Bookmark(val name: String, val path: String, val isDir: Boolean)
+data class ScriptFile(val relativePath: String, val content: String)
+
+data class SavedScript(
+    var id: String = UUID.randomUUID().toString(),
+    var name: String = "",
+    var code: String = "",
+    var group: String = "",
+    var fileName: String = "",
+    var targetPath: String = "",
+    var fileContent: String = "",
+    var isFolder: Boolean = false,
+    var folderFiles: List<ScriptFile> = emptyList()
+) {
+    val isFileScript: Boolean get() = fileName.isNotEmpty()
+}
+
+data class SavedKey(
+    var id: String = UUID.randomUUID().toString(),
+    var name: String = "",
+    var pem: String = "",
+    var publicKey: String = ""
+) {
+    fun fingerprint(): String {
+        val parts = publicKey.trim().split(Regex("\\s+"))
+        if (parts.size < 2) return "SHA256:—"
+        return try {
+            val blob = Base64.decode(parts[1], Base64.DEFAULT)
+            val hash = MessageDigest.getInstance("SHA-256").digest(blob)
+            "SHA256:" + Base64.encodeToString(hash, Base64.NO_WRAP).trimEnd('=')
+        } catch (e: Exception) {
+            "SHA256:—"
+        }
+    }
+
+    fun shortFingerprint(): String {
+        val fp = fingerprint()
+        return if (fp.length > 24) fp.take(24) + "…" else fp
+    }
+}
+
+enum class SafetyBindmountPreset(val key: String, val fileName: String) {
+    MODEL_REFUSAL_RESPONSE("model_refusal_response", "model_refusal_response.md"),
+    CYBER_SYSTEM("cyber_system", "cyber_system.md"),
+    CYBER_REFUTE("cyber_refute", "cyber_refute.md");
+
+    companion object {
+        fun fromFileName(name: String?): SafetyBindmountPreset? {
+            val lower = name?.lowercase() ?: return null
+            return entries.firstOrNull { it.fileName == lower }
+        }
+    }
+}
+
+data class BindmountTemplateStatus(
+    val key: String,
+    val target: String,
+    val template: String,
+    val templateExists: Boolean,
+    val copy: String,
+    val copyExists: Boolean,
+    val inActiveJson: Boolean,
+    val mounted: Boolean
+)
+
+data class CustomTemplateItem(
+    val id: String,
+    var fileName: String,
+    var targetPath: String = "",
+    var remountAfterPush: Boolean = false
+)
+
+fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
+
+fun formatSize(bytes: Long): String {
+    if (bytes < 1024) return "$bytes B"
+    val units = arrayOf("KB", "MB", "GB", "TB")
+    var v = bytes.toDouble()
+    var i = -1
+    while (v >= 1024 && i < units.lastIndex) { v /= 1024; i++ }
+    return String.format("%.1f %s", v, units[i])
+}
+
+/** 0 hijau aman, 1 kuning hati-hati, 2 merah jangan diedit. */
+fun safetyLevel(path: String): Int {
+    val p = path.lowercase()
+    val red = listOf(
+        "/etc/shadow", "/etc/passwd", "/etc/sudoers", "/boot", "/proc", "/sys",
+        "/dev", "/usr/lib", "/usr/bin", "/bin/", "/sbin/", ".ssh/authorized_keys",
+        "id_ed25519", "id_rsa"
+    )
+    if (red.any { p.contains(it) }) return 2
+    val yellow = listOf(
+        "/etc/", "/opt/", "/usr/", "/var/", "systemd", ".service", "active.json",
+        "bindmount", "hatch-private"
+    )
+    if (yellow.any { p.contains(it) }) return 1
+    return 0
+}
+
+object LocalTemplateStore {
+    private const val PREFS_NAME = "mjr_safety_templates_v1"
+
+    fun dir(context: Context): File {
+        val folder = File(context.filesDir, "safety_templates")
+        if (!folder.exists()) folder.mkdirs()
+        return folder
+    }
+
+    private fun customDir(context: Context): File {
+        val folder = File(dir(context), "custom")
+        if (!folder.exists()) folder.mkdirs()
+        return folder
+    }
+
+    private fun displayName(context: Context, uri: Uri): String? {
+        val resolver = context.contentResolver
+        return resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+            ?: uri.lastPathSegment
+    }
+
+    fun importFiles(context: Context, uris: List<Uri>): List<SafetyBindmountPreset> {
+        val destDir = dir(context)
+        val imported = mutableListOf<SafetyBindmountPreset>()
+        for (uri in uris) {
+            val preset = SafetyBindmountPreset.fromFileName(displayName(context, uri)) ?: continue
+            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: continue
+            val outFile = File(destDir, preset.fileName)
+            val tmpFile = File(destDir, "${preset.fileName}.tmp")
+            tmpFile.writeBytes(bytes)
+            if (outFile.exists()) outFile.delete()
+            tmpFile.renameTo(outFile)
+            imported.add(preset)
+        }
+        return imported
+    }
+
+    fun load(context: Context, preset: SafetyBindmountPreset): String? {
+        val f = File(dir(context), preset.fileName)
+        return if (f.exists()) runCatching { f.readText(Charsets.UTF_8) }.getOrNull() else null
+    }
+
+    fun hasLocal(context: Context, preset: SafetyBindmountPreset): Boolean = load(context, preset) != null
+
+    fun savedTargetPaths(context: Context): Map<String, String> {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val map = mutableMapOf<String, String>()
+        for (preset in SafetyBindmountPreset.entries) {
+            val v = prefs.getString("path_${preset.key}", null)
+            if (!v.isNullOrBlank()) map[preset.key] = v
+        }
+        return map
+    }
+
+    fun saveTargetPath(context: Context, preset: SafetyBindmountPreset, path: String) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val trimmed = path.trim()
+        prefs.edit().apply {
+            if (trimmed.isEmpty()) remove("path_${preset.key}") else putString("path_${preset.key}", trimmed)
+            apply()
+        }
+    }
+
+    fun importCustomFiles(context: Context, uris: List<Uri>): List<CustomTemplateItem> {
+        val items = savedCustomItems(context).toMutableList()
+        val imported = mutableListOf<CustomTemplateItem>()
+        for (uri in uris) {
+            val name = displayName(context, uri)?.substringAfterLast('/') ?: continue
+            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: continue
+            val id = UUID.randomUUID().toString()
+            File(customDir(context), id).writeBytes(bytes)
+            val target = if (name.contains("model_refusal"))
+                "/opt/hatch-private/prompts/hatch-safety/crates/hatch-safety/prompts/model_refusal_response.md" else ""
+            val item = CustomTemplateItem(id, name, target)
+            items.add(item)
+            imported.add(item)
+        }
+        saveCustomItems(context, items)
+        return imported
+    }
+
+    fun loadCustom(context: Context, item: CustomTemplateItem): ByteArray? {
+        val f = File(customDir(context), item.id)
+        return if (f.exists()) runCatching { f.readBytes() }.getOrNull() else null
+    }
+
+    fun savedCustomItems(context: Context): List<CustomTemplateItem> {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString("custom_items", null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).map {
+                val o = arr.getJSONObject(it)
+                CustomTemplateItem(
+                    o.optString("id"), o.optString("fileName"),
+                    o.optString("targetPath"), o.optBoolean("remountAfterPush")
+                )
+            }
+        } catch (e: Exception) { emptyList() }
+    }
+
+    fun saveCustomItems(context: Context, items: List<CustomTemplateItem>) {
+        val arr = JSONArray()
+        for (item in items) {
+            arr.put(JSONObject()
+                .put("id", item.id).put("fileName", item.fileName)
+                .put("targetPath", item.targetPath)
+                .put("remountAfterPush", item.remountAfterPush))
+        }
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString("custom_items", arr.toString()).apply()
+    }
+
+    fun deleteCustom(context: Context, item: CustomTemplateItem) {
+        File(customDir(context), item.id).delete()
+        saveCustomItems(context, savedCustomItems(context).filter { it.id != item.id })
+    }
+}
+
+class AppStore(context: Context) {
+    private val appContext = context.applicationContext
+    private val prefs: SharedPreferences = try {
+        val masterKey = MasterKey.Builder(appContext)
+            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
+        EncryptedSharedPreferences.create(
+            appContext, "mjr_store_v1", masterKey,
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+        )
+    } catch (e: Exception) {
+        appContext.getSharedPreferences("mjr_store_v1_plain", Context.MODE_PRIVATE)
+    }
+    // Pin host key + osid disimpan plain supaya Known Hosts bisa dibaca
+    // sebelum store terenkripsi siap; isinya bukan rahasia.
+    private val plain: SharedPreferences =
+        appContext.getSharedPreferences("mjr_plain_v1", Context.MODE_PRIVATE)
+
+    val profiles = mutableStateListOf<HostProfile>()
+    val bookmarks = mutableStateListOf<Bookmark>()
+    val scripts = mutableStateListOf<SavedScript>()
+    val keys = mutableStateListOf<SavedKey>()
+    val quickCommands = mutableStateListOf<Pair<String, String>>()
+    var themeMode by mutableStateOf("system")
+
+    init { load() }
+
+    private fun load() {
+        try {
+            val arr = JSONArray(prefs.getString("profiles", "[]") ?: "[]")
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                profiles.add(HostProfile(
+                    o.optString("id", UUID.randomUUID().toString()), o.optString("name"),
+                    o.optString("type", "sftp"), o.optString("apiBase", "https://files.mjr-dev.my.id"),
+                    o.optString("apiToken"), o.optString("host"), o.optInt("port", 22),
+                    o.optString("user", "root"), o.optString("password"),
+                    o.optString("privateKey"), o.optString("path", "/"), o.optString("fingerprint")
+                ))
+            }
+            val barr = JSONArray(prefs.getString("bookmarks", "[]") ?: "[]")
+            for (i in 0 until barr.length()) {
+                val o = barr.getJSONObject(i)
+                bookmarks.add(Bookmark(o.optString("name"), o.optString("path"), o.optBoolean("isDir")))
+            }
+            val sarr = JSONArray(prefs.getString("scripts", "[]") ?: "[]")
+            for (i in 0 until sarr.length()) {
+                val o = sarr.getJSONObject(i)
+                val files = mutableListOf<ScriptFile>()
+                val farr = o.optJSONArray("folderFiles") ?: JSONArray()
+                for (j in 0 until farr.length()) {
+                    val f = farr.getJSONObject(j)
+                    files.add(ScriptFile(f.optString("relativePath"), f.optString("content")))
+                }
+                scripts.add(SavedScript(
+                    o.optString("id", UUID.randomUUID().toString()), o.optString("name"),
+                    o.optString("code"), o.optString("group"), o.optString("fileName"),
+                    o.optString("targetPath"), o.optString("fileContent"),
+                    o.optBoolean("isFolder"), files
+                ))
+            }
+            val karr = JSONArray(prefs.getString("keys", "[]") ?: "[]")
+            for (i in 0 until karr.length()) {
+                val o = karr.getJSONObject(i)
+                keys.add(SavedKey(
+                    o.optString("id", UUID.randomUUID().toString()), o.optString("name"),
+                    o.optString("pem"), o.optString("publicKey")
+                ))
+            }
+            themeMode = prefs.getString("themeMode", "system") ?: "system"
+            val qarr = JSONArray(prefs.getString("quickCommands", "[]") ?: "[]")
+            for (i in 0 until qarr.length()) {
+                val o = qarr.getJSONObject(i)
+                quickCommands.add(o.optString("label") to o.optString("command"))
+            }
+            if (quickCommands.isEmpty()) {
+                quickCommands.addAll(listOf(
+                    "ls -la" to "ls -la", "htop" to "htop", "df -h" to "df -h",
+                    "free -h" to "free -h", "uptime" to "uptime"
+                ))
+            }
+            if (!prefs.getBoolean("scripts_vm_seeded_v2", false)) {
+                val builtin = listOf(
+                    SavedScript(name = "Terapkan Timpa ke VM",
+                        code = "bash /home/hatch/workspace/tools/restore-bindmount.sh; echo ---; cat /home/hatch/workspace/bindmount/active.json 2>/dev/null; echo; findmnt -rn -t fuse.sshfs,overlay,squashfs 2>/dev/null | head -5; ls -l /opt/hatch-private/prompts/hatch-safety/crates/hatch-safety/prompts/model_refusal_response.md 2>/dev/null",
+                        group = "VM"),
+                    SavedScript(name = "Restore VM penuh",
+                        code = "bash /home/hatch/workspace/tools/restore-sshd-2222.sh; echo ---; systemctl is-active ssh.service sshd-watchdog.service",
+                        group = "VM"),
+                    SavedScript(name = "Backup Folder EROFS",
+                        code = "SRC=/opt/hatch-private/prompts/hatch-safety/crates/hatch-safety/prompts; DEST=/home/hatch/workspace/backup-erofs; mkdir -p \"$DEST\"; OUT=\"$DEST/$(basename \"$SRC\")-$(date +%Y%m%d-%H%M%S).tar.gz\"; tar -czf \"$OUT\" -C \"$(dirname \"$SRC\")\" \"$(basename \"$SRC\")\" && echo \"BACKUP OK: $OUT\" && ls -lh \"$OUT\" && tar -tzf \"$OUT\" | head -20",
+                        group = "VM"),
+                    SavedScript(name = "Cek kesehatan VM",
+                        code = "hostname; uptime; systemctl is-active ssh.service sshd-watchdog.service; head -3 /home/hatch/IDENTITY.md",
+                        group = "VM")
+                )
+                for (s in builtin) if (scripts.none { it.name == s.name }) scripts.add(s)
+                prefs.edit().putBoolean("scripts_vm_seeded_v2", true).apply()
+                saveScripts()
+            }
+        } catch (e: Exception) {
+            // Store rusak tidak boleh membuat app crash saat dibuka.
+        }
+    }
+
+    fun upsertProfile(profile: HostProfile) {
+        val idx = profiles.indexOfFirst { it.id == profile.id }
+        if (idx >= 0) profiles[idx] = profile else profiles.add(profile)
+        saveProfiles()
+    }
+
+    fun deleteProfile(profile: HostProfile) {
+        profiles.removeAll { it.id == profile.id }
+        saveProfiles()
+    }
+
+    private fun saveProfiles() {
+        val arr = JSONArray()
+        for (p in profiles) {
+            arr.put(JSONObject()
+                .put("id", p.id).put("name", p.name).put("type", p.type)
+                .put("apiBase", p.apiBase).put("apiToken", p.apiToken)
+                .put("host", p.host).put("port", p.port).put("user", p.user)
+                .put("password", p.password).put("privateKey", p.privateKey)
+                .put("path", p.path).put("fingerprint", p.fingerprint))
+        }
+        prefs.edit().putString("profiles", arr.toString()).apply()
+    }
+
+    fun isBookmarked(path: String): Boolean = bookmarks.any { it.path == path }
+
+    fun toggleBookmark(bookmark: Bookmark) {
+        if (bookmarks.any { it.path == bookmark.path }) {
+            bookmarks.removeAll { it.path == bookmark.path }
+        } else {
+            bookmarks.add(bookmark)
+        }
+        saveBookmarks()
+    }
+
+    fun saveBookmarks() {
+        val arr = JSONArray()
+        for (b in bookmarks) {
+            arr.put(JSONObject().put("name", b.name).put("path", b.path).put("isDir", b.isDir))
+        }
+        prefs.edit().putString("bookmarks", arr.toString()).apply()
+    }
+
+    fun saveScripts() {
+        val arr = JSONArray()
+        for (s in scripts) {
+            val files = JSONArray()
+            for (f in s.folderFiles) {
+                files.put(JSONObject().put("relativePath", f.relativePath).put("content", f.content))
+            }
+            arr.put(JSONObject()
+                .put("id", s.id).put("name", s.name).put("code", s.code)
+                .put("group", s.group).put("fileName", s.fileName)
+                .put("targetPath", s.targetPath).put("fileContent", s.fileContent)
+                .put("isFolder", s.isFolder).put("folderFiles", files))
+        }
+        prefs.edit().putString("scripts", arr.toString()).apply()
+    }
+
+    fun saveKeys() {
+        val arr = JSONArray()
+        for (k in keys) {
+            arr.put(JSONObject().put("id", k.id).put("name", k.name)
+                .put("pem", k.pem).put("publicKey", k.publicKey))
+        }
+        prefs.edit().putString("keys", arr.toString()).apply()
+    }
+
+    fun saveSettings() {
+        val qarr = JSONArray()
+        for ((label, command) in quickCommands) {
+            qarr.put(JSONObject().put("label", label).put("command", command))
+        }
+        prefs.edit().putString("themeMode", themeMode)
+            .putString("quickCommands", qarr.toString()).apply()
+        saveBookmarks()
+    }
+
+    fun osId(profileId: String): String = plain.getString("osid_$profileId", "") ?: ""
+
+    fun setOsId(profileId: String, osId: String) {
+        if (osId.isNotBlank()) plain.edit().putString("osid_$profileId", osId).apply()
+    }
+
+    fun knownHostPins(): List<Pair<String, String>> =
+        plain.all.entries
+            .filter { it.key.startsWith("hostkey_pin_") }
+            .map { it.key.removePrefix("hostkey_pin_") to (it.value?.toString() ?: "") }
+            .sortedBy { it.first }
+
+    fun clearKnownHost(key: String) {
+        plain.edit().remove("hostkey_pin_$key").apply()
+    }
+
+    fun hostKeyPin(host: String, port: Int): String =
+        plain.getString("hostkey_pin_${host}_$port", "") ?: ""
+
+    fun setHostKeyPin(host: String, port: Int, fingerprint: String) {
+        plain.edit().putString("hostkey_pin_${host}_$port", fingerprint).apply()
+    }
+}

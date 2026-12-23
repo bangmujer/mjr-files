@@ -1,149 +1,2143 @@
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+
 package com.bangmujer.mjrfiles
 
-import android.content.Context
 import android.net.Uri
+import android.os.Bundle
 import android.provider.OpenableColumns
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.UUID
 
-enum class SafetyBindmountPreset(val key: String, val fileName: String) {
-    MODEL_REFUSAL_RESPONSE("model_refusal_response", "model_refusal_response.md"),
-    CYBER_SYSTEM("cyber_system", "cyber_system.md"),
-    CYBER_REFUTE("cyber_refute", "cyber_refute.md");
+// ---------------------------------------------------------------------------
+// Helpers lokal
+// ---------------------------------------------------------------------------
 
-    companion object {
-        fun fromFileName(name: String?): SafetyBindmountPreset? {
-            val lower = name?.lowercase() ?: return null
-            return entries.firstOrNull { it.fileName == lower }
+private fun parentPath(path: String): String {
+    val clean = path.trimEnd('/').ifEmpty { "/" }
+    if (clean == "/") return "/"
+    val idx = clean.lastIndexOf('/')
+    return if (idx <= 0) "/" else clean.substring(0, idx)
+}
+
+private fun joinPath(dir: String, name: String): String =
+    if (dir.endsWith("/")) dir + name else "$dir/$name"
+
+private fun baseName(path: String): String =
+    path.trimEnd('/').substringAfterLast('/').ifEmpty { "/" }
+
+private fun errText(e: Throwable): String =
+    e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+
+private fun safetyColor(level: Int): Color = when (level) {
+    0 -> Color(0xFF2E9E4F)
+    1 -> Color(0xFFE0A800)
+    else -> Color(0xFFD32F2F)
+}
+
+private fun displayName(context: android.content.Context, uri: Uri): String {
+    val queried = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+    }.getOrNull()
+    return queried ?: uri.lastPathSegment?.substringAfterLast('/') ?: "upload.bin"
+}
+
+// ---------------------------------------------------------------------------
+// Root: tema + 5 tab + back stack manual
+// ---------------------------------------------------------------------------
+
+private enum class MainTab(val label: String, val icon: ImageVector) {
+    Metrics("Metrics", Icons.Default.Speed),
+    Terminal("Terminal", Icons.Default.Terminal),
+    Sftp("SFTP", Icons.Default.Folder),
+    Container("Container", Icons.Default.Widgets),
+    More("More", Icons.Default.MoreHoriz)
+}
+
+private sealed interface RootScreen {
+    data object Local : RootScreen
+    data class Browser(val profile: HostProfile) : RootScreen
+    data class TerminalSession(val profile: HostProfile) : RootScreen
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val store = AppStore(applicationContext)
+        setContent {
+            val dark = when (store.themeMode.lowercase()) {
+                "dark" -> true
+                "light" -> false
+                else -> isSystemInDarkTheme()
+            }
+            MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
+                Surface(modifier = Modifier.fillMaxSize()) {
+                    AppRoot(store)
+                }
+            }
         }
     }
 }
 
-data class BindmountTemplateStatus(
-    val key: String,
-    val target: String,
-    val template: String,
-    val templateExists: Boolean,
-    val copy: String,
-    val copyExists: Boolean,
-    val inActiveJson: Boolean,
-    val mounted: Boolean
-)
-
-object LocalTemplateStore {
-    private const val PREFS_NAME = "mjr_safety_templates_v1"
-
-    fun dir(context: Context): File {
-        val folder = File(context.filesDir, "safety_templates")
-        if (!folder.exists()) folder.mkdirs()
-        return folder
-    }
-
-    fun importFiles(context: Context, uris: List<Uri>): List<SafetyBindmountPreset> {
-        val destDir = dir(context)
-        val imported = mutableListOf<SafetyBindmountPreset>()
-        val resolver = context.contentResolver
-
-        for (uri in uris) {
-            val displayName = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                ?.use { cursor ->
-                    if (cursor.moveToFirst()) cursor.getString(0) else null
-                } ?: uri.lastPathSegment
-
-            val preset = SafetyBindmountPreset.fromFileName(displayName) ?: continue
-            val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: continue
-            val outFile = File(destDir, preset.fileName)
-            val tmpFile = File(destDir, "${preset.fileName}.tmp")
-            tmpFile.writeBytes(bytes)
-            if (outFile.exists()) outFile.delete()
-            tmpFile.renameTo(outFile)
-            imported.add(preset)
-        }
-        return imported
-    }
-
-    fun load(context: Context, preset: SafetyBindmountPreset): String? {
-        val f = File(dir(context), preset.fileName)
-        return if (f.exists()) runCatching { f.readText(Charsets.UTF_8) }.getOrNull() else null
-    }
-
-    fun hasLocal(context: Context, preset: SafetyBindmountPreset): Boolean =
-        load(context, preset) != null
-
-    fun savedTargetPaths(context: Context): Map<String, String> {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val map = mutableMapOf<String, String>()
-        for (preset in SafetyBindmountPreset.entries) {
-            val v = prefs.getString("path_${preset.key}", null)
-            if (!v.isNullOrBlank()) map[preset.key] = v
-        }
-        return map
-    }
-
-    fun saveTargetPath(context: Context, preset: SafetyBindmountPreset, path: String) {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val trimmed = path.trim()
-        prefs.edit().apply {
-            if (trimmed.isEmpty()) remove("path_${preset.key}")
-            else putString("path_${preset.key}", trimmed)
-            apply()
-        }
-    }
-}
-
-interface SafetyTemplateApi {
-    suspend fun fetchTemplates(): List<BindmountTemplateStatus>
-    suspend fun writeText(path: String, content: String)
-    suspend fun applyTemplates(presets: List<SafetyBindmountPreset>, remount: Boolean = true): Int
-    suspend fun revertTemplates(presets: List<SafetyBindmountPreset>): Int
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SafetyTemplatesSheet(
-    api: SafetyTemplateApi,
+private fun AppRoot(store: AppStore) {
+    var tab by remember { mutableStateOf(MainTab.Sftp) }
+    var stack by remember { mutableStateOf<List<RootScreen>>(emptyList()) }
+
+    fun push(screen: RootScreen) { stack = stack + screen }
+    fun pop() { if (stack.isNotEmpty()) stack = stack.dropLast(1) }
+
+    BackHandler(enabled = stack.isNotEmpty()) { pop() }
+
+    val top = stack.lastOrNull()
+    if (top != null) {
+        when (top) {
+            is RootScreen.Local -> LocalFilesScreen(onBack = { pop() })
+            is RootScreen.Browser -> BrowserScreen(
+                store = store,
+                profile = top.profile,
+                onBack = { pop() },
+                openTerminal = { push(RootScreen.TerminalSession(it)) }
+            )
+            is RootScreen.TerminalSession -> TerminalSessionScreen(
+                store = store,
+                profile = top.profile,
+                onBack = { pop() }
+            )
+        }
+    } else {
+        Scaffold(
+            bottomBar = {
+                NavigationBar {
+                    MainTab.entries.forEach { item ->
+                        NavigationBarItem(
+                            selected = tab == item,
+                            onClick = { tab = item },
+                            icon = { Icon(item.icon, contentDescription = item.label) },
+                            label = { Text(item.label) }
+                        )
+                    }
+                }
+            }
+        ) { padding ->
+            Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+                when (tab) {
+                    MainTab.Metrics -> MetricsScreen(store)
+                    MainTab.Terminal -> TerminalScreen(
+                        store = store,
+                        openSession = { push(RootScreen.TerminalSession(it)) }
+                    )
+                    MainTab.Sftp -> HostsScreen(
+                        store = store,
+                        openBrowser = { push(RootScreen.Browser(it)) },
+                        openLocal = { push(RootScreen.Local) }
+                    )
+                    MainTab.Container -> ContainerScreen(store)
+                    MainTab.More -> MoreScreen(store)
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Hosts (tab SFTP)
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun OsLogo(store: AppStore, profile: HostProfile) {
+    if (profile.isApi) {
+        Box(
+            modifier = Modifier.size(46.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color(0xFF1E88E5)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Default.Cloud, contentDescription = null, tint = Color.White)
+        }
+    } else {
+        val osId = store.osId(profile.id).lowercase()
+        val (color, initial) = when {
+            osId.contains("ubuntu") -> Color(0xFFE95420) to "U"
+            osId.contains("debian") -> Color(0xFFA80030) to "D"
+            osId.contains("arch") -> Color(0xFF1793D1) to "A"
+            osId.contains("fedora") -> Color(0xFF51A2DA) to "F"
+            osId.contains("centos") -> Color(0xFF932279) to "C"
+            osId.contains("alpine") -> Color(0xFF0D597F) to "Al"
+            osId.contains("opensuse") || osId.contains("suse") -> Color(0xFF73BA25) to "S"
+            osId.contains("rhel") || osId.contains("redhat") -> Color(0xFFEE0000) to "R"
+            osId.contains("rocky") -> Color(0xFF10B981) to "Rk"
+            osId.contains("alma") -> Color(0xFF0F4266) to "Al"
+            osId.isNotBlank() -> Color(0xFF546E7A) to osId.take(1).uppercase()
+            else -> Color(0xFF2E9E4F) to profile.name.take(1).uppercase().ifEmpty { "?" }
+        }
+        Box(
+            modifier = Modifier.size(46.dp).clip(CircleShape).background(color),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(initial, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+        }
+    }
+}
+
+@Composable
+fun HostsScreen(
+    store: AppStore,
+    openBrowser: (HostProfile) -> Unit,
+    openLocal: () -> Unit
+) {
+    var editing by remember { mutableStateOf<HostProfile?>(null) }
+    var adding by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf<HostProfile?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var deleting by remember { mutableStateOf<HostProfile?>(null) }
+    var menuFor by remember { mutableStateOf<String?>(null) }
+
+    if (adding || editing != null) {
+        ProfileEditorScreen(
+            store = store,
+            initial = editing,
+            onDone = { adding = false; editing = null }
+        )
+    } else {
+        Scaffold(
+            topBar = { TopAppBar(title = { Text("SFTP") }) },
+            floatingActionButton = {
+                FloatingActionButton(onClick = { adding = true }) {
+                    Icon(Icons.Default.Add, contentDescription = "Akun baru")
+                }
+            }
+        ) { padding ->
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().padding(padding),
+                contentPadding = PaddingValues(vertical = 8.dp)
+            ) {
+                item {
+                    Text(
+                        "${store.profiles.size} akun",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                    )
+                }
+                item {
+                    ListItem(
+                        headlineContent = { Text("Local", fontWeight = FontWeight.SemiBold) },
+                        supportingContent = { Text("Downloads and files on this device") },
+                        leadingContent = {
+                            Box(
+                                modifier = Modifier.size(46.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0xFF1E88E5).copy(alpha = 0.15f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Default.PhoneAndroid, contentDescription = null, tint = Color(0xFF1E88E5))
+                            }
+                        },
+                        modifier = Modifier.clickable { openLocal() }
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(start = 78.dp))
+                }
+                if (store.profiles.isEmpty()) {
+                    item {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(32.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.Dns, contentDescription = null, modifier = Modifier.size(44.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Belum ada akun", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "Ketuk + untuk menambah Backend API, SFTP, atau VPS.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+                items(store.profiles, key = { it.id }) { profile ->
+                    ListItem(
+                        headlineContent = { Text(profile.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        supportingContent = {
+                            Text(profile.detail, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        },
+                        leadingContent = { OsLogo(store, profile) },
+                        trailingContent = {
+                            Box {
+                                IconButton(onClick = { menuFor = profile.id }) {
+                                    Icon(Icons.Default.MoreVert, contentDescription = "Menu akun")
+                                }
+                                DropdownMenu(
+                                    expanded = menuFor == profile.id,
+                                    onDismissRequest = { menuFor = null }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Ganti Nama") },
+                                        leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                                        onClick = {
+                                            menuFor = null
+                                            renameText = profile.name
+                                            renaming = profile
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Atur ulang") },
+                                        leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                                        onClick = { menuFor = null; editing = profile }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Hapus") },
+                                        leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
+                                        onClick = { menuFor = null; deleting = profile }
+                                    )
+                                }
+                            }
+                        },
+                        modifier = Modifier.clickable { openBrowser(profile) }
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(start = 78.dp))
+                }
+            }
+        }
+    }
+
+    renaming?.let { profile ->
+        TextInputDialog(
+            title = "Ganti Nama Akun",
+            label = "Nama",
+            initial = renameText,
+            confirmLabel = "Simpan",
+            message = "Contoh: SFTP - Scout, Backend - Vex. Nama ini tampil di Hosts, Terminal, Metrics, dan Container.",
+            onDismiss = { renaming = null },
+            onConfirm = { name ->
+                if (name.isNotBlank()) store.upsertProfile(profile.copy(name = name.trim()))
+                renaming = null
+            }
+        )
+    }
+    deleting?.let { profile ->
+        ConfirmDialog(
+            title = "Hapus akun?",
+            message = "Akun \"${profile.name}\" (${profile.detail}) dihapus dari daftar.",
+            confirmLabel = "Hapus",
+            onDismiss = { deleting = null },
+            onConfirm = { store.deleteProfile(profile); deleting = null }
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Local files (filesDir/downloads)
+// ---------------------------------------------------------------------------
+
+@Composable
+fun LocalFilesScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var files by remember { mutableStateOf<List<File>>(emptyList()) }
+    var refreshTick by remember { mutableIntStateOf(0) }
+    var deleting by remember { mutableStateOf<File?>(null) }
+    val snackbar = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(refreshTick) {
+        files = withContext(Dispatchers.IO) {
+            val dir = File(context.filesDir, "downloads")
+            if (!dir.exists()) dir.mkdirs()
+            dir.listFiles()?.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() })) ?: emptyList()
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Local") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Kembali") }
+                },
+                actions = {
+                    IconButton(onClick = { refreshTick++ }) {
+                        Icon(Icons.Default.Refresh, contentDescription = "Refresh")
+                    }
+                }
+            )
+        },
+        snackbarHost = { SnackbarHost(snackbar) }
+    ) { padding ->
+        if (files.isEmpty()) {
+            Column(
+                modifier = Modifier.fillMaxSize().padding(padding).padding(32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(44.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(8.dp))
+                Text("Local kosong", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "File unduhan dari app muncul di sini.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        } else {
+            LazyColumn(modifier = Modifier.fillMaxSize().padding(padding)) {
+                items(files, key = { it.absolutePath }) { file ->
+                    ListItem(
+                        headlineContent = { Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        supportingContent = {
+                            Text(if (file.isDirectory) "Folder" else formatSize(file.length()))
+                        },
+                        leadingContent = {
+                            Box(
+                                modifier = Modifier.size(40.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFF1E88E5).copy(alpha = 0.12f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    if (file.isDirectory) Icons.Default.Folder else Icons.Default.Description,
+                                    contentDescription = null,
+                                    tint = Color(0xFF1E88E5)
+                                )
+                            }
+                        },
+                        trailingContent = {
+                            Row {
+                                IconButton(onClick = {
+                                    clipboard.setText(AnnotatedString(file.absolutePath))
+                                    scope.launch { snackbar.showSnackbar("Path disalin") }
+                                }) { Icon(Icons.Default.ContentCopy, contentDescription = "Salin path") }
+                                IconButton(onClick = { deleting = file }) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Hapus")
+                                }
+                            }
+                        }
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(start = 72.dp))
+                }
+            }
+        }
+    }
+
+    deleting?.let { file ->
+        ConfirmDialog(
+            title = "Hapus file lokal?",
+            message = file.name,
+            confirmLabel = "Hapus",
+            onDismiss = { deleting = null },
+            onConfirm = {
+                scope.launch {
+                    withContext(Dispatchers.IO) { file.deleteRecursively() }
+                    deleting = null
+                    refreshTick++
+                }
+            }
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Profile editor
+// ---------------------------------------------------------------------------
+
+@Composable
+fun ProfileEditorScreen(store: AppStore, initial: HostProfile?, onDone: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var name by remember { mutableStateOf(initial?.name ?: "SFTP") }
+    var type by remember { mutableStateOf(initial?.type ?: "sftp") }
+    var apiBase by remember { mutableStateOf(initial?.apiBase ?: "") }
+    var apiToken by remember { mutableStateOf(initial?.apiToken ?: "") }
+    var pairCode by remember { mutableStateOf("") }
+    var host by remember { mutableStateOf(initial?.host ?: "") }
+    var port by remember { mutableStateOf((initial?.port ?: 22).toString()) }
+    var user by remember { mutableStateOf(initial?.user ?: "") }
+    var password by remember { mutableStateOf(initial?.password ?: "") }
+    var showPassword by remember { mutableStateOf(false) }
+    var privateKey by remember { mutableStateOf(initial?.privateKey ?: "") }
+    var path by remember { mutableStateOf(initial?.path ?: "/root") }
+    var fingerprint by remember { mutableStateOf(initial?.fingerprint ?: "") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var info by remember { mutableStateOf<String?>(null) }
+
+    BackHandler { onDone() }
+
+    fun doPair(thenSave: Boolean) {
+        if (apiBase.isBlank()) { error = "Alamat Backend API masih kosong."; return }
+        if (pairCode.isBlank()) { error = "Kode pairing masih kosong."; return }
+        busy = true; error = null; info = null
+        scope.launch {
+            try {
+                apiToken = Remote.pair(apiBase.trim(), pairCode.trim())
+                info = "Pairing berhasil, token tersimpan."
+                pairCode = ""
+                if (thenSave) {
+                    store.upsertProfile(buildProfile(initial, name, type, apiBase, apiToken, host, port, user, password, privateKey, path, fingerprint))
+                    onDone()
+                }
+            } catch (e: Exception) {
+                error = errText(e)
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun save() {
+        if (name.isBlank()) { error = "Nama masih kosong."; return }
+        if (type == "api") {
+            if (apiBase.isBlank()) { error = "Alamat Backend API masih kosong."; return }
+            if (pairCode.isNotBlank()) { doPair(thenSave = true); return }
+        } else {
+            if (host.isBlank()) { error = "Host masih kosong."; return }
+            if (user.isBlank()) { error = "User masih kosong."; return }
+        }
+        store.upsertProfile(buildProfile(initial, name, type, apiBase, apiToken, host, port, user, password, privateKey, path, fingerprint))
+        onDone()
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(if (initial == null) "Akun baru" else name.ifBlank { "Atur ulang" }) },
+                navigationIcon = {
+                    IconButton(onClick = onDone) { Icon(Icons.Default.Close, contentDescription = "Batal") }
+                },
+                actions = {
+                    TextButton(onClick = { save() }, enabled = !busy) {
+                        Text(if (busy) "Menyimpan…" else "Simpan")
+                    }
+                }
+            )
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier.fillMaxSize().padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                listOf("api" to "Backend API", "sftp" to "SFTP", "vps" to "VPS").forEachIndexed { index, (value, label) ->
+                    SegmentedButton(
+                        selected = type == value,
+                        onClick = { type = value },
+                        shape = SegmentedButtonDefaults.itemShape(index = index, count = 3)
+                    ) { Text(label) }
+                }
+            }
+            OutlinedTextField(
+                value = name, onValueChange = { name = it },
+                label = { Text("Nama") }, singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            if (type == "api") {
+                Text("Backend API", style = MaterialTheme.typography.titleSmall)
+                OutlinedTextField(
+                    value = apiBase, onValueChange = { apiBase = it },
+                    label = { Text("Alamat") }, placeholder = { Text("https://host:port") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)
+                )
+                OutlinedTextField(
+                    value = pairCode, onValueChange = { pairCode = it.filter { c -> c.isDigit() } },
+                    label = { Text("Kode pairing 6 digit") }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword)
+                )
+                Button(
+                    onClick = { doPair(thenSave = false) },
+                    enabled = !busy && apiBase.isNotBlank() && pairCode.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.Link, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Pair")
+                }
+                if (apiToken.isNotBlank()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color(0xFF2E9E4F))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Sudah terhubung", color = Color(0xFF2E9E4F))
+                    }
+                }
+                OutlinedTextField(
+                    value = apiToken, onValueChange = { apiToken = it },
+                    label = { Text("Token manual (opsional)") }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                )
+                OutlinedTextField(
+                    value = path, onValueChange = { path = it },
+                    label = { Text("Folder awal") }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
+                Text("SSH", style = MaterialTheme.typography.titleSmall)
+                OutlinedTextField(
+                    value = host, onValueChange = { host = it },
+                    label = { Text("Host") }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = port,
+                        onValueChange = { port = it.filter { c -> c.isDigit() } },
+                        label = { Text("Port") }, singleLine = true,
+                        modifier = Modifier.weight(1f),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                    )
+                    OutlinedTextField(
+                        value = user, onValueChange = { user = it },
+                        label = { Text("User") }, singleLine = true,
+                        modifier = Modifier.weight(2f)
+                    )
+                }
+                OutlinedTextField(
+                    value = password, onValueChange = { password = it },
+                    label = { Text("Password (kosongkan bila pakai key)") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showPassword = !showPassword }) {
+                            Icon(
+                                if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = "Lihat password"
+                            )
+                        }
+                    }
+                )
+                OutlinedTextField(
+                    value = path, onValueChange = { path = it },
+                    label = { Text("Folder awal") }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = fingerprint, onValueChange = { fingerprint = it },
+                    label = { Text("Fingerprint host key (opsional)") }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                )
+                Text("Private key PEM", style = MaterialTheme.typography.titleSmall)
+                OutlinedTextField(
+                    value = privateKey, onValueChange = { privateKey = it },
+                    placeholder = { Text("-----BEGIN OPENSSH PRIVATE KEY-----") },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp),
+                    textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                )
+            }
+
+            if (busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            info?.let { Text(it, color = Color(0xFF2E9E4F), style = MaterialTheme.typography.bodySmall) }
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        }
+    }
+}
+
+private fun buildProfile(
+    initial: HostProfile?,
+    name: String, type: String, apiBase: String, apiToken: String,
+    host: String, port: String, user: String, password: String,
+    privateKey: String, path: String, fingerprint: String
+): HostProfile {
+    val cleanPath = path.trim().ifEmpty { "/root" }
+    return if (initial != null) {
+        initial.copy(
+            name = name.trim(), type = type,
+            apiBase = apiBase.trim(), apiToken = apiToken.trim(),
+            host = host.trim(), port = port.toIntOrNull() ?: 22,
+            user = user.trim(), password = password,
+            privateKey = privateKey, path = cleanPath,
+            fingerprint = fingerprint.trim()
+        )
+    } else {
+        HostProfile(
+            id = UUID.randomUUID().toString(),
+            name = name.trim(), type = type,
+            apiBase = apiBase.trim(), apiToken = apiToken.trim(),
+            host = host.trim(), port = port.toIntOrNull() ?: 22,
+            user = user.trim(), password = password,
+            privateKey = privateKey, path = cleanPath,
+            fingerprint = fingerprint.trim()
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Browser file (SFTP / Backend API)
+// ---------------------------------------------------------------------------
+
+@Composable
+fun BrowserScreen(
+    store: AppStore,
+    profile: HostProfile,
+    onBack: () -> Unit,
+    openTerminal: (HostProfile) -> Unit
+) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+    val remote = remember(profile.id) { Remote(profile, store) }
+    val snackbar = remember { SnackbarHostState() }
+
+    var path by remember { mutableStateOf(profile.path.ifBlank { "/" }) }
+    var entries by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
+    var loading by remember { mutableStateOf(false) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+    var busyMessage by remember { mutableStateOf<String?>(null) }
+    var refreshTick by remember { mutableIntStateOf(0) }
+
+    var showHidden by remember { mutableStateOf(true) }
+    var gridMode by remember { mutableStateOf(false) }
+    var sortBySize by remember { mutableStateOf(false) }
+    var selecting by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var bindPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    var search by remember { mutableStateOf("") }
+    var searchByContent by remember { mutableStateOf(false) }
+    var searching by remember { mutableStateOf(false) }
+    var searchResults by remember { mutableStateOf<List<FileEntry>?>(null) }
+    var searchSnippets by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+
+    var editorEntry by remember { mutableStateOf<FileEntry?>(null) }
+    var showSafety by remember { mutableStateOf(false) }
+    var showBookmarks by remember { mutableStateOf(false) }
+    var showLegend by remember { mutableStateOf(false) }
+    var showBindList by remember { mutableStateOf(false) }
+    var titleMenu by remember { mutableStateOf(false) }
+    var mainMenu by remember { mutableStateOf(false) }
+
+    var actionEntry by remember { mutableStateOf<FileEntry?>(null) }
+    var renameEntry by remember { mutableStateOf<FileEntry?>(null) }
+    var moveEntry by remember { mutableStateOf<FileEntry?>(null) }
+    var moveIsMove by remember { mutableStateOf(true) }
+    var chmodEntry by remember { mutableStateOf<FileEntry?>(null) }
+    var deleteEntry by remember { mutableStateOf<FileEntry?>(null) }
+    var bindEntry by remember { mutableStateOf<FileEntry?>(null) }
+    var infoDialog by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var creatingDir by remember { mutableStateOf(false) }
+    var creatingFile by remember { mutableStateOf(false) }
+    var goToOpen by remember { mutableStateOf(false) }
+    var confirmDeleteSelected by remember { mutableStateOf(false) }
+
+    fun snack(message: String) { scope.launch { snackbar.showSnackbar(message) } }
+    fun fail(e: Throwable) { errorText = errText(e) }
+
+    fun runOp(message: String?, reload: Boolean = true, block: suspend () -> String?) {
+        scope.launch {
+            if (message != null) busyMessage = message
+            try {
+                val result = block()
+                if (!result.isNullOrBlank()) snack(result)
+                if (reload) refreshTick++
+            } catch (e: Exception) {
+                fail(e)
+            } finally {
+                busyMessage = null
+            }
+        }
+    }
+
+    LaunchedEffect(path, refreshTick) {
+        loading = true
+        try {
+            entries = remote.list(path)
+            bindPaths = runCatching { remote.bindMounts() }.getOrDefault(emptyList()).toSet()
+            errorText = null
+        } catch (e: Exception) {
+            fail(e)
+            entries = emptyList()
+        } finally {
+            loading = false
+        }
+    }
+
+    // Back: tutup layar dalam dulu, lalu naik folder, terakhir keluar browser.
+    BackHandler(enabled = editorEntry != null || showSafety) {
+        editorEntry = null
+        showSafety = false
+    }
+    BackHandler(enabled = editorEntry == null && !showSafety && path != "/" && path != profile.path) {
+        path = parentPath(path)
+    }
+
+    val uploadLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            val destDir = path
+            runOp("Mengunggah ${uris.size} file…") {
+                var count = 0
+                for (uri in uris) {
+                    val name = displayName(context, uri)
+                    val bytes = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    } ?: throw IllegalStateException("Gagal membaca $name")
+                    remote.upload(bytes, joinPath(destDir, name))
+                    count++
+                }
+                "$count file terunggah ke $destDir"
+            }
+        }
+    }
+
+    fun openEntry(entry: FileEntry) {
+        if (selecting) {
+            selected = if (entry.path in selected) selected - entry.path else selected + entry.path
+        } else if (entry.isDir) {
+            searchResults = null
+            search = ""
+            path = entry.path
+        } else {
+            editorEntry = entry
+        }
+    }
+
+    fun runSearch() {
+        val query = search.trim()
+        if (query.isEmpty()) { searchResults = null; return }
+        searching = true
+        scope.launch {
+            try {
+                if (searchByContent) {
+                    val hits = remote.grepFiles(path, query)
+                    searchResults = hits.map { it.first }
+                    searchSnippets = hits.associate { it.first.path to it.second }
+                } else {
+                    searchResults = remote.searchFiles(path, query)
+                    searchSnippets = emptyMap()
+                }
+                errorText = null
+            } catch (e: Exception) {
+                fail(e)
+            } finally {
+                searching = false
+            }
+        }
+    }
+
+    fun toggleBookmarkOf(entry: FileEntry) {
+        val was = store.isBookmarked(entry.path)
+        store.toggleBookmark(Bookmark(name = entry.name, path = entry.path, isDir = entry.isDir))
+        snack(if (was) "Bookmark dihapus" else "Bookmark ditambah: ${entry.path}")
+    }
+
+    val visible = remember(entries, showHidden, sortBySize, search, searchResults) {
+        val base = searchResults ?: entries.filter {
+            (showHidden || !it.name.startsWith(".")) &&
+                (search.isBlank() || it.name.contains(search.trim(), ignoreCase = true))
+        }
+        base.sortedWith(
+            compareByDescending<FileEntry> { it.isDir }
+                .thenByDescending { if (sortBySize) it.size else 0L }
+                .thenBy { it.name.lowercase() }
+        )
+    }
+    val folderCount = visible.count { it.isDir }
+    val fileCount = visible.size - folderCount
+    val totalSize = visible.sumOf { it.size }
+    val folderTitle = baseName(path)
+    val breadcrumbs = remember(path) {
+        val crumbs = mutableListOf("/" to "/")
+        var current = ""
+        for (part in path.split('/').filter { it.isNotEmpty() }) {
+            current += "/$part"
+            crumbs.add(part to current)
+        }
+        crumbs
+    }
+
+    if (showSafety) {
+        SafetyTemplatesScreen(store = store, profile = profile, onBack = { showSafety = false; refreshTick++ })
+    } else if (editorEntry != null) {
+        EditorScreen(store = store, profile = profile, entry = editorEntry!!, onBack = { editorEntry = null })
+    } else {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    navigationIcon = {
+                        IconButton(onClick = {
+                            if (path != "/" && path != profile.path) path = parentPath(path) else onBack()
+                        }) { Icon(Icons.Default.ArrowBack, contentDescription = "Kembali") }
+                    },
+                    title = {
+                        Box {
+                            Row(
+                                modifier = Modifier.clickable { titleMenu = true }.padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(folderTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Icon(Icons.Default.ArrowDropDown, contentDescription = "Breadcrumb")
+                            }
+                            DropdownMenu(expanded = titleMenu, onDismissRequest = { titleMenu = false }) {
+                                breadcrumbs.forEach { (name, crumbPath) ->
+                                    DropdownMenuItem(
+                                        text = { Text(name, fontFamily = FontFamily.Monospace) },
+                                        leadingIcon = {
+                                            Icon(
+                                                if (crumbPath == "/") Icons.Default.Storage else Icons.Default.Folder,
+                                                contentDescription = null
+                                            )
+                                        },
+                                        onClick = { titleMenu = false; searchResults = null; path = crumbPath }
+                                    )
+                                }
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text("Copy Path") },
+                                    leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
+                                    onClick = {
+                                        titleMenu = false
+                                        clipboard.setText(AnnotatedString(path))
+                                        snack("Path disalin: $path")
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Bookmarks & Recent") },
+                                    leadingIcon = { Icon(Icons.Default.Bookmark, contentDescription = null) },
+                                    onClick = { titleMenu = false; showBookmarks = true }
+                                )
+                            }
+                        }
+                    },
+                    actions = {
+                        IconButton(onClick = {
+                            toggleBookmarkOf(FileEntry(name = folderTitle, path = path, isDir = true, size = 0L))
+                        }) {
+                            Icon(
+                                if (store.isBookmarked(path)) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                contentDescription = "Bookmark folder ini"
+                            )
+                        }
+                        IconButton(onClick = { openTerminal(profile) }) {
+                            Icon(Icons.Default.Terminal, contentDescription = "Terminal")
+                        }
+                        IconButton(onClick = { showSafety = true }) {
+                            Icon(Icons.Default.Shield, contentDescription = "Safety Templates")
+                        }
+                        Box {
+                            IconButton(onClick = { mainMenu = true }) {
+                                Icon(Icons.Default.MoreVert, contentDescription = "Menu")
+                            }
+                            DropdownMenu(expanded = mainMenu, onDismissRequest = { mainMenu = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("Select") },
+                                    leadingIcon = { Icon(Icons.Default.CheckCircle, contentDescription = null) },
+                                    onClick = { mainMenu = false; selecting = true }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Bookmarks & Recent") },
+                                    leadingIcon = { Icon(Icons.Default.Bookmark, contentDescription = null) },
+                                    onClick = { mainMenu = false; showBookmarks = true }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Go to Folder…") },
+                                    leadingIcon = { Icon(Icons.Default.ArrowForward, contentDescription = null) },
+                                    onClick = { mainMenu = false; goToOpen = true }
+                                )
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text(if (gridMode) "List" else "Grid") },
+                                    leadingIcon = {
+                                        Icon(if (gridMode) Icons.Default.ViewList else Icons.Default.GridView, contentDescription = null)
+                                    },
+                                    onClick = { mainMenu = false; gridMode = !gridMode }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Sort By: ${if (sortBySize) "Size" else "Name"}") },
+                                    leadingIcon = { Icon(Icons.Default.Sort, contentDescription = null) },
+                                    onClick = { mainMenu = false; sortBySize = !sortBySize }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Show Hidden Files") },
+                                    leadingIcon = {
+                                        Icon(if (showHidden) Icons.Default.Visibility else Icons.Default.VisibilityOff, contentDescription = null)
+                                    },
+                                    trailingIcon = {
+                                        Switch(checked = showHidden, onCheckedChange = { showHidden = it })
+                                    },
+                                    onClick = { showHidden = !showHidden }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Copy Folder Path") },
+                                    leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
+                                    onClick = {
+                                        mainMenu = false
+                                        clipboard.setText(AnnotatedString(path))
+                                        snack("Path disalin: $path")
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Disk Usage") },
+                                    leadingIcon = { Icon(Icons.Default.Storage, contentDescription = null) },
+                                    onClick = {
+                                        mainMenu = false
+                                        runOp("Menghitung disk usage…", reload = false) {
+                                            val out = remote.run(
+                                                "du -sh ${shellQuote(path)} 2>/dev/null; df -h ${shellQuote(path)} | tail -1"
+                                            )
+                                            infoDialog = "Disk Usage" to out
+                                            null
+                                        }
+                                    }
+                                )
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text("Refresh") },
+                                    leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null) },
+                                    onClick = { mainMenu = false; refreshTick++ }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Folder baru") },
+                                    leadingIcon = { Icon(Icons.Default.CreateNewFolder, contentDescription = null) },
+                                    onClick = { mainMenu = false; creatingDir = true }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("File baru") },
+                                    leadingIcon = { Icon(Icons.Default.NoteAdd, contentDescription = null) },
+                                    onClick = { mainMenu = false; creatingFile = true }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Bookmark folder ini") },
+                                    leadingIcon = { Icon(Icons.Default.BookmarkBorder, contentDescription = null) },
+                                    onClick = {
+                                        mainMenu = false
+                                        toggleBookmarkOf(FileEntry(name = folderTitle, path = path, isDir = true, size = 0L))
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Upload dari HP") },
+                                    leadingIcon = { Icon(Icons.Default.Upload, contentDescription = null) },
+                                    onClick = { mainMenu = false; uploadLauncher.launch(arrayOf("*/*")) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Bind mount aktif (${bindPaths.size})") },
+                                    leadingIcon = { Icon(Icons.Default.Link, contentDescription = null) },
+                                    onClick = { mainMenu = false; showBindList = true }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Legenda keamanan") },
+                                    leadingIcon = { Icon(Icons.Default.Shield, contentDescription = null) },
+                                    onClick = { mainMenu = false; showLegend = true }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Safety Templates") },
+                                    leadingIcon = { Icon(Icons.Default.Security, contentDescription = null) },
+                                    onClick = { mainMenu = false; showSafety = true }
+                                )
+                            }
+                        }
+                    }
+                )
+            },
+            snackbarHost = { SnackbarHost(snackbar) }
+        ) { padding ->
+            Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+                if (loading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                Text(
+                    path,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                )
+                OutlinedTextField(
+                    value = search,
+                    onValueChange = {
+                        search = it
+                        if (it.isBlank()) searchResults = null
+                    },
+                    placeholder = { Text("Cari nama atau isi teks") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (search.isNotEmpty()) {
+                            IconButton(onClick = { search = ""; searchResults = null }) {
+                                Icon(Icons.Default.Close, contentDescription = "Bersihkan")
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
+                )
+                if (search.isNotBlank()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = !searchByContent,
+                            onClick = { searchByContent = false },
+                            label = { Text("Nama file") }
+                        )
+                        FilterChip(
+                            selected = searchByContent,
+                            onClick = { searchByContent = true },
+                            label = { Text("Isi teks") }
+                        )
+                        Spacer(Modifier.weight(1f))
+                        Button(onClick = { runSearch() }, enabled = !searching) {
+                            Text(if (searching) "Mencari…" else "Cari")
+                        }
+                    }
+                    Text(
+                        "Pencarian mencakup folder ini dan subfoldernya.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
+                    )
+                }
+                if (selecting) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("${selected.size} dipilih", fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.weight(1f))
+                        TextButton(
+                            enabled = selected.isNotEmpty(),
+                            onClick = {
+                                val targets = selected.toList()
+                                selecting = false; selected = emptySet()
+                                runOp("Mengompres ${targets.size} item…") {
+                                    var ok = 0
+                                    for (target in targets) {
+                                        runCatching { remote.compress(target, "tar.gz") }.onSuccess { ok++ }
+                                    }
+                                    "$ok/${targets.size} item terkompres (tar.gz)"
+                                }
+                            }
+                        ) { Text("Compress") }
+                        TextButton(
+                            enabled = selected.isNotEmpty(),
+                            onClick = { confirmDeleteSelected = true }
+                        ) { Text("Hapus", color = MaterialTheme.colorScheme.error) }
+                        TextButton(onClick = { selecting = false; selected = emptySet() }) { Text("Selesai") }
+                    }
+                }
+                if (searchResults != null) {
+                    Text(
+                        "Hasil pencarian (${searchResults!!.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                    )
+                }
+
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    if (visible.isEmpty() && !loading) {
+                        Column(
+                            modifier = Modifier.fillMaxSize().padding(32.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(44.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                if (searchResults != null) "Tidak ada hasil" else "Folder kosong",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                        }
+                    } else if (gridMode && searchResults == null) {
+                        LazyVerticalGrid(
+                            columns = GridCells.Adaptive(minSize = 92.dp),
+                            contentPadding = PaddingValues(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            items(visible, key = { it.path }) { entry ->
+                                FileGridCell(
+                                    entry = entry,
+                                    bookmarked = store.isBookmarked(entry.path),
+                                    selectedMark = if (selecting) entry.path in selected else null,
+                                    onClick = { openEntry(entry) },
+                                    onLongClick = { actionEntry = entry }
+                                )
+                            }
+                        }
+                    } else {
+                        LazyColumn(modifier = Modifier.fillMaxSize()) {
+                            items(visible, key = { it.path }) { entry ->
+                                FileRow(
+                                    entry = entry,
+                                    subtitle = searchSnippets[entry.path],
+                                    bookmarked = store.isBookmarked(entry.path),
+                                    selectedMark = if (selecting) entry.path in selected else null,
+                                    onClick = { openEntry(entry) },
+                                    onLongClick = { actionEntry = entry },
+                                    onMenu = { actionEntry = entry }
+                                )
+                                HorizontalDivider(modifier = Modifier.padding(start = 64.dp))
+                            }
+                        }
+                    }
+                    if (loading && entries.isEmpty()) {
+                        CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                    }
+                }
+
+                Text(
+                    "$folderCount folders · $fileCount files · ${formatSize(totalSize)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
+                )
+            }
+        }
+    }
+
+    // ---- Dialog & sheet browser ----
+    busyMessage?.let { message ->
+        Dialog(onDismissRequest = {}, properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false)) {
+            Card {
+                Row(
+                    modifier = Modifier.padding(20.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    CircularProgressIndicator()
+                    Text(message)
+                }
+            }
+        }
+    }
+    errorText?.let { message ->
+        AlertDialog(
+            onDismissRequest = { errorText = null },
+            title = { Text("Error") },
+            text = { Text(message, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall) },
+            confirmButton = { TextButton(onClick = { errorText = null }) { Text("OK") } }
+        )
+    }
+    infoDialog?.let { (title, body) ->
+        AlertDialog(
+            onDismissRequest = { infoDialog = null },
+            title = { Text(title) },
+            text = {
+                Text(
+                    body.ifBlank { "(kosong)" },
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.verticalScroll(rememberScrollState())
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    clipboard.setText(AnnotatedString(body))
+                    infoDialog = null
+                    snack("Disalin")
+                }) { Text("Salin") }
+            },
+            dismissButton = { TextButton(onClick = { infoDialog = null }) { Text("Tutup") } }
+        )
+    }
+    if (creatingDir) {
+        TextInputDialog(
+            title = "Folder baru", label = "Nama", initial = "", confirmLabel = "Buat",
+            onDismiss = { creatingDir = false },
+            onConfirm = { name ->
+                creatingDir = false
+                if (name.isNotBlank()) runOp(null) {
+                    remote.mkdir(joinPath(path, name.trim()))
+                    "Folder dibuat: ${name.trim()}"
+                }
+            }
+        )
+    }
+    if (creatingFile) {
+        TextInputDialog(
+            title = "File baru", label = "Nama", initial = "", confirmLabel = "Buat",
+            onDismiss = { creatingFile = false },
+            onConfirm = { name ->
+                creatingFile = false
+                if (name.isNotBlank()) runOp(null) {
+                    remote.createFile(joinPath(path, name.trim()))
+                    "File dibuat: ${name.trim()}"
+                }
+            }
+        )
+    }
+    if (goToOpen) {
+        TextInputDialog(
+            title = "Go to Folder", label = "/path/folder", initial = path, confirmLabel = "Go",
+            onDismiss = { goToOpen = false },
+            onConfirm = { target ->
+                goToOpen = false
+                if (target.isNotBlank()) { searchResults = null; path = target.trim() }
+            }
+        )
+    }
+    renameEntry?.let { entry ->
+        TextInputDialog(
+            title = "Rename", label = "Nama baru", initial = entry.name, confirmLabel = "Simpan",
+            message = entry.path,
+            onDismiss = { renameEntry = null },
+            onConfirm = { name ->
+                renameEntry = null
+                val clean = name.trim()
+                if (clean.isNotEmpty() && clean != entry.name && !clean.contains('/')) {
+                    runOp(null) {
+                        remote.rename(entry.path, joinPath(parentPath(entry.path), clean))
+                        "Rename selesai: $clean"
+                    }
+                }
+            }
+        )
+    }
+    moveEntry?.let { entry ->
+        TextInputDialog(
+            title = if (moveIsMove) "Pindah ke folder" else "Salin ke folder",
+            label = "Folder tujuan", initial = path,
+            confirmLabel = if (moveIsMove) "Pindah" else "Salin",
+            message = entry.path,
+            onDismiss = { moveEntry = null },
+            onConfirm = { dest ->
+                moveEntry = null
+                if (dest.isNotBlank()) runOp(if (moveIsMove) "Memindahkan…" else "Menyalin…") {
+                    remote.moveCopy(entry.path, dest.trim(), moveIsMove)
+                    if (moveIsMove) "Dipindah ke ${dest.trim()}" else "Disalin ke ${dest.trim()}"
+                }
+            }
+        )
+    }
+    chmodEntry?.let { entry ->
+        TextInputDialog(
+            title = "Permission (chmod)", label = "Mode oktal",
+            initial = if (entry.isDir) "755" else "644", confirmLabel = "Terapkan",
+            message = "Mode oktal 3 digit untuk ${entry.path}. Contoh folder 755, file 644.",
+            onDismiss = { chmodEntry = null },
+            onConfirm = { mode ->
+                chmodEntry = null
+                val clean = mode.trim()
+                if (clean.length == 3 && clean.all { it in '0'..'7' }) {
+                    runOp(null) { remote.chmod(entry.path, clean); "chmod $clean diterapkan" }
+                } else {
+                    errorText = "Mode harus 3 digit oktal, mis. 755"
+                }
+            }
+        )
+    }
+    deleteEntry?.let { entry ->
+        ConfirmDialog(
+            title = "Hapus?",
+            message = "${entry.path}\n\nItem ini dihapus permanen dari server.",
+            confirmLabel = "Hapus",
+            onDismiss = { deleteEntry = null },
+            onConfirm = {
+                deleteEntry = null
+                runOp("Menghapus ${entry.name}…") { remote.delete(entry.path); "Terhapus: ${entry.name}" }
+            }
+        )
+    }
+    bindEntry?.let { entry ->
+        ConfirmDialog(
+            title = "Salin & Bind Mount",
+            message = "Folder ${entry.path} disalin ke workspace persisten lalu dipasang menimpa path aslinya, jadi bisa diedit lewat path asli. Sifatnya sementara, hilang saat VM ter-replace, salinan edit tetap ada di home. Lepas dengan menu Lepas Bind Mount. Folder konfigurasi internal dan binary runtime ditolak server.",
+            confirmLabel = "Pasang",
+            onDismiss = { bindEntry = null },
+            onConfirm = {
+                bindEntry = null
+                runOp("Menyalin & memasang bind mount…") {
+                    val out = remote.bindMount(entry.path)
+                    if (out is String && out.isNotBlank()) out else "Bind mount terpasang: ${entry.path}"
+                }
+            }
+        )
+    }
+    if (confirmDeleteSelected) {
+        ConfirmDialog(
+            title = "Hapus ${selected.size} item?",
+            message = selected.sorted().joinToString("\n"),
+            confirmLabel = "Hapus",
+            onDismiss = { confirmDeleteSelected = false },
+            onConfirm = {
+                confirmDeleteSelected = false
+                val targets = selected.toList()
+                selecting = false; selected = emptySet()
+                runOp("Menghapus ${targets.size} item…") {
+                    var ok = 0
+                    for (target in targets) runCatching { remote.delete(target) }.onSuccess { ok++ }
+                    "$ok/${targets.size} item terhapus"
+                }
+            }
+        )
+    }
+    if (showBookmarks) {
+        BookmarksDialog(
+            store = store,
+            onDismiss = { showBookmarks = false },
+            onOpen = { bookmark ->
+                showBookmarks = false
+                if (bookmark.isDir) {
+                    searchResults = null
+                    path = bookmark.path
+                } else {
+                    editorEntry = FileEntry(name = bookmark.name, path = bookmark.path, isDir = false, size = 0L)
+                }
+            }
+        )
+    }
+    if (showLegend) {
+        AlertDialog(
+            onDismissRequest = { showLegend = false },
+            title = { Text("Legenda keamanan") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    LegendRow(0, "Hijau", "relatif aman diedit sebagai file kerja biasa, tetap perhatikan isi proyeknya")
+                    LegendRow(1, "Kuning", "boleh diubah, tetapi sebaiknya lewat Muse, dengan backup dan verifikasi. Salah edit bisa mengubah ingatan, perilaku, jadwal, atau automasi")
+                    LegendRow(2, "Merah", "jangan edit/hapus manual. Ini state runtime, log, cache sesi, kredensial, atau file sistem. Gunakan tool/fitur resmi Muse.")
+                }
+            },
+            confirmButton = { TextButton(onClick = { showLegend = false }) { Text("Tutup") } }
+        )
+    }
+    if (showBindList) {
+        AlertDialog(
+            onDismissRequest = { showBindList = false },
+            title = { Text("Bind mount aktif") },
+            text = {
+                if (bindPaths.isEmpty()) {
+                    Text("Tidak ada bind mount aktif.")
+                } else {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        bindPaths.sorted().forEach { item ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    item,
+                                    fontFamily = FontFamily.Monospace,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = {
+                                    showBindList = false
+                                    runOp("Melepas bind mount…") {
+                                        remote.unbind(item)
+                                        "Bind mount $item dilepas, kembali ke folder asli."
+                                    }
+                                }) { Text("Lepas") }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showBindList = false }) { Text("Tutup") } }
+        )
+    }
+    actionEntry?.let { entry ->
+        val bookmarked = store.isBookmarked(entry.path)
+        val isArchive = !entry.isDir && listOf(".zip", ".tar.gz", ".tgz", ".tar")
+            .any { entry.name.lowercase().endsWith(it) }
+        ActionSheetDialog(
+            title = entry.name,
+            subtitle = entry.path,
+            actions = buildList {
+                add("Rename" to { renameEntry = entry })
+                add("Pindah ke folder…" to { moveIsMove = true; moveEntry = entry })
+                add("Salin ke folder…" to { moveIsMove = false; moveEntry = entry })
+                add("Duplicate" to {
+                    runOp(null) { remote.duplicate(entry.path); "Duplikat dibuat: ${entry.name}" }
+                })
+                add("Compress zip" to {
+                    runOp("Mengompres ${entry.name}…") { remote.compress(entry.path, "zip"); "Arsip zip dibuat" }
+                })
+                add("Compress tar.gz" to {
+                    runOp("Mengompres ${entry.name}…") { remote.compress(entry.path, "tar.gz"); "Arsip tar.gz dibuat" }
+                })
+                if (isArchive) add("Ekstrak di sini" to {
+                    runOp("Mengekstrak ${entry.name}…") { remote.extract(entry.path); "Ekstrak selesai" }
+                })
+                add("Get Info" to {
+                    runOp("Memuat info…", reload = false) {
+                        infoDialog = "Get Info" to remote.info(entry.path)
+                        null
+                    }
+                })
+                add("Permission (chmod)" to { chmodEntry = entry })
+                add((if (bookmarked) "Hapus bookmark" else "Bookmark") to { toggleBookmarkOf(entry) })
+                add("Salin Path" to {
+                    clipboard.setText(AnnotatedString(entry.path))
+                    snack("Path disalin: ${entry.path}")
+                })
+                add("Select" to { selecting = true; selected = selected + entry.path })
+                if (safetyLevel(entry.path) < 2) {
+                    if (entry.path in bindPaths) {
+                        add("Lepas Bind Mount" to {
+                            runOp("Melepas bind mount…") {
+                                remote.unbind(entry.path)
+                                "Bind mount ${entry.path} dilepas, kembali ke folder asli."
+                            }
+                        })
+                    } else {
+                        add("Salin & Bind Mount" to { bindEntry = entry })
+                    }
+                }
+                if (entry.isDir) {
+                    add("Download Folder (zip ke Local)" to {
+                        runOp("Mengompres & mengunduh ${entry.name}…") {
+                            remote.compress(entry.path, "zip")
+                            "Arsip zip ${entry.name}.zip dibuat di server — unduh file zip-nya dari daftar."
+                        }
+                    })
+                } else {
+                    add("Download ke Local" to {
+                        runOp("Mengunduh ${entry.name}…", reload = false) {
+                            val bytes = remote.downloadData(entry.path)
+                            withContext(Dispatchers.IO) {
+                                val dir = File(context.filesDir, "downloads")
+                                if (!dir.exists()) dir.mkdirs()
+                                File(dir, entry.name).writeBytes(bytes)
+                            }
+                            "Tersimpan di Local: ${entry.name} (${formatSize(bytes.size.toLong())})"
+                        }
+                    })
+                }
+                add("Hapus" to { deleteEntry = entry })
+            },
+            onDismiss = { actionEntry = null }
+        )
+    }
+}
+
+@Composable
+private fun FileRow(
+    entry: FileEntry,
+    subtitle: String?,
+    bookmarked: Boolean,
+    selectedMark: Boolean?,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    onMenu: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth()
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (selectedMark != null) {
+            Icon(
+                if (selectedMark) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                contentDescription = null,
+                tint = if (selectedMark) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.width(10.dp))
+        }
+        Box {
+            Icon(
+                if (entry.isDir) Icons.Default.Folder else Icons.Default.Description,
+                contentDescription = null,
+                modifier = Modifier.size(30.dp),
+                tint = if (entry.isDir) Color(0xFF1E88E5) else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Box(
+                modifier = Modifier.size(10.dp)
+                    .align(Alignment.BottomEnd)
+                    .clip(CircleShape)
+                    .background(safetyColor(safetyLevel(entry.path)))
+                    .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape)
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(entry.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                subtitle ?: if (entry.isDir) "Folder" else formatSize(entry.size),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2, overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (bookmarked) {
+            Icon(Icons.Default.Star, contentDescription = "Bookmark", tint = Color(0xFFF9A825), modifier = Modifier.size(18.dp))
+        }
+        IconButton(onClick = onMenu) {
+            Icon(Icons.Default.MoreVert, contentDescription = "Menu file")
+        }
+    }
+}
+
+@Composable
+private fun FileGridCell(
+    entry: FileEntry,
+    bookmarked: Boolean,
+    selectedMark: Boolean?,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier.clip(RoundedCornerShape(12.dp))
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .padding(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Box {
+            Icon(
+                if (entry.isDir) Icons.Default.Folder else Icons.Default.Description,
+                contentDescription = null,
+                modifier = Modifier.size(42.dp),
+                tint = if (entry.isDir) Color(0xFF1E88E5) else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Box(
+                modifier = Modifier.size(11.dp)
+                    .align(Alignment.BottomEnd)
+                    .clip(CircleShape)
+                    .background(safetyColor(safetyLevel(entry.path)))
+                    .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape)
+            )
+            if (selectedMark == true) {
+                Icon(
+                    Icons.Default.CheckCircle, contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp).align(Alignment.TopEnd)
+                )
+            }
+        }
+        Text(
+            entry.name,
+            style = MaterialTheme.typography.bodySmall,
+            maxLines = 2, overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
+        )
+        Text(
+            if (entry.isDir) "Folder" else formatSize(entry.size),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        if (bookmarked) {
+            Icon(Icons.Default.Star, contentDescription = "Bookmark", tint = Color(0xFFF9A825), modifier = Modifier.size(14.dp))
+        }
+    }
+}
+
+@Composable
+private fun LegendRow(level: Int, title: String, text: String) {
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Box(
+            modifier = Modifier.size(16.dp).padding(top = 2.dp)
+                .clip(CircleShape).background(safetyColor(level))
+        )
+        Column {
+            Text(title, fontWeight = FontWeight.SemiBold)
+            Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun BookmarksDialog(
+    store: AppStore,
     onDismiss: () -> Unit,
-    onDone: (String) -> Unit
+    onOpen: (Bookmark) -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Bookmarks & Recent") },
+        text = {
+            if (store.bookmarks.isEmpty()) {
+                Text("Belum ada bookmark. Bookmark berlaku global untuk semua akun.")
+            } else {
+                LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
+                    items(store.bookmarks, key = { it.path }) { bookmark ->
+                        ListItem(
+                            headlineContent = { Text(bookmark.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            supportingContent = {
+                                Text(
+                                    bookmark.path,
+                                    fontFamily = FontFamily.Monospace,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            leadingContent = {
+                                Icon(
+                                    if (bookmark.isDir) Icons.Default.Folder else Icons.Default.Description,
+                                    contentDescription = null,
+                                    tint = Color(0xFF1E88E5)
+                                )
+                            },
+                            trailingContent = {
+                                IconButton(onClick = { store.toggleBookmark(bookmark) }) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Hapus bookmark")
+                                }
+                            },
+                            modifier = Modifier.clickable { onOpen(bookmark) }
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Tutup") } }
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Editor teks
+// ---------------------------------------------------------------------------
+
+@Composable
+fun EditorScreen(
+    store: AppStore,
+    profile: HostProfile,
+    entry: FileEntry,
+    onBack: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val remote = remember(profile.id) { Remote(profile, store) }
+    val snackbar = remember { SnackbarHostState() }
+
+    var text by remember(entry.path) { mutableStateOf("") }
+    var original by remember(entry.path) { mutableStateOf<String?>(null) }
+    var loading by remember(entry.path) { mutableStateOf(true) }
+    var saving by remember { mutableStateOf(false) }
+    var wrap by remember { mutableStateOf(true) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+    var showDiff by remember { mutableStateOf(false) }
+    var showPreview by remember { mutableStateOf(false) }
+    var confirmDiscard by remember { mutableStateOf(false) }
+
+    val dirty = original != null && text != original
+    val isMarkdown = entry.name.lowercase().endsWith(".md") || entry.name.lowercase().endsWith(".markdown")
+
+    LaunchedEffect(entry.path) {
+        loading = true
+        try {
+            val content = remote.readText(entry.path)
+            text = content
+            original = content
+            errorText = null
+        } catch (e: Exception) {
+            errorText = errText(e)
+        } finally {
+            loading = false
+        }
+    }
+
+    BackHandler(enabled = dirty) { confirmDiscard = true }
+
+    fun save() {
+        saving = true
+        scope.launch {
+            try {
+                remote.writeText(entry.path, text)
+                original = text
+                showDiff = false
+                snackbar.showSnackbar("Tersimpan: ${entry.name}")
+            } catch (e: Exception) {
+                errorText = errText(e)
+            } finally {
+                saving = false
+            }
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text(
+                            entry.name + if (dirty) " •" else "",
+                            maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            entry.path,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                },
+                navigationIcon = {
+                    IconButton(onClick = { if (dirty) confirmDiscard = true else onBack() }) {
+                        Icon(Icons.Default.ArrowBack, contentDescription = "Kembali")
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { wrap = !wrap }) {
+                        Icon(
+                            Icons.Default.WrapText,
+                            contentDescription = "Wrap",
+                            tint = if (wrap) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (isMarkdown) {
+                        IconButton(onClick = { showPreview = true }) {
+                            Icon(Icons.Default.Visibility, contentDescription = "Preview")
+                        }
+                    }
+                    IconButton(
+                        onClick = {
+                            if (!dirty) {
+                                scope.launch { snackbar.showSnackbar("Tidak ada perubahan") }
+                            } else {
+                                showDiff = true
+                            }
+                        },
+                        enabled = !loading && !saving && original != null
+                    ) {
+                        Icon(Icons.Default.Save, contentDescription = "Simpan")
+                    }
+                }
+            )
+        },
+        snackbarHost = { SnackbarHost(snackbar) }
+    ) { padding ->
+        Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+            if (loading) {
+                CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+            } else if (original == null) {
+                Column(
+                    modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(40.dp))
+                    Text("Gagal membaca file", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        errorText ?: "",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            } else {
+                val editorModifier = if (wrap) {
+                    Modifier.fillMaxSize().padding(8.dp)
+                } else {
+                    Modifier.fillMaxSize().horizontalScroll(rememberScrollState()).padding(8.dp)
+                }
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    modifier = if (wrap) editorModifier else editorModifier.width(2400.dp),
+                    textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 18.sp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = Color.Transparent,
+                        unfocusedBorderColor = Color.Transparent
+                    )
+                )
+            }
+            if (saving) LinearProgressIndicator(modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter))
+        }
+    }
+
+    if (showDiff && original != null) {
+        val diff = remember(original, text) { simpleDiff(original!!, text) }
+        AlertDialog(
+            onDismissRequest = { if (!saving) showDiff = false },
+            title = { Text("Simpan perubahan?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "${diff.first} baris berubah (+${diff.second} / -${diff.third})",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        diffPreview(original!!, text),
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = { save() }, enabled = !saving) {
+                    Text(if (saving) "Menyimpan…" else "Simpan")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiff = false }, enabled = !saving) { Text("Batal") }
+            }
+        )
+    }
+    if (showPreview) {
+        AlertDialog(
+            onDismissRequest = { showPreview = false },
+            title = { Text("Preview · ${entry.name}") },
+            text = {
+                Text(
+                    text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())
+                )
+            },
+            confirmButton = { TextButton(onClick = { showPreview = false }) { Text("Tutup") } }
+        )
+    }
+    if (confirmDiscard) {
+        ConfirmDialog(
+            title = "Buang perubahan?",
+            message = "Perubahan di ${entry.name} belum disimpan.",
+            confirmLabel = "Buang",
+            onDismiss = { confirmDiscard = false },
+            onConfirm = { confirmDiscard = false; onBack() }
+        )
+    }
+    if (errorText != null && original != null) {
+        AlertDialog(
+            onDismissRequest = { errorText = null },
+            title = { Text("Error") },
+            text = { Text(errorText!!, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall) },
+            confirmButton = { TextButton(onClick = { errorText = null }) { Text("OK") } }
+        )
+    }
+}
+
+/** Hitung kasar: (baris berubah, baris ditambah, baris dihapus) berbasis multiset baris. */
+private fun simpleDiff(old: String, new: String): Triple<Int, Int, Int> {
+    val oldLines = old.split('\n')
+    val newLines = new.split('\n')
+    val oldCounts = oldLines.groupingBy { it }.eachCount().toMutableMap()
+    var added = 0
+    for (line in newLines) {
+        val count = oldCounts[line] ?: 0
+        if (count > 0) oldCounts[line] = count - 1 else added++
+    }
+    val removed = oldCounts.values.sum()
+    var changed = 0
+    val max = maxOf(oldLines.size, newLines.size)
+    for (i in 0 until max) {
+        if (oldLines.getOrNull(i) != newLines.getOrNull(i)) changed++
+    }
+    return Triple(changed, added, removed)
+}
+
+private fun diffPreview(old: String, new: String, maxLines: Int = 40): String {
+    val oldLines = old.split('\n')
+    val newLines = new.split('\n')
+    val out = mutableListOf<String>()
+    val max = maxOf(oldLines.size, newLines.size)
+    var i = 0
+    while (i < max && out.size < maxLines) {
+        val o = oldLines.getOrNull(i)
+        val n = newLines.getOrNull(i)
+        if (o != n) {
+            if (o != null) out.add("- $o")
+            if (n != null && out.size < maxLines) out.add("+ $n")
+        }
+        i++
+    }
+    if (out.isEmpty()) return "Tidak ada perbedaan baris."
+    if (i < max) out.add("… (pratinjau dipotong)")
+    return out.joinToString("\n")
+}
+
+// ---------------------------------------------------------------------------
+// Dialog generik
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun TextInputDialog(
+    title: String,
+    label: String,
+    initial: String,
+    confirmLabel: String,
+    message: String? = null,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var value by remember(initial) { mutableStateOf(initial) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (message != null) {
+                    Text(
+                        message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                OutlinedTextField(
+                    value = value,
+                    onValueChange = { value = it },
+                    label = { Text(label) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = { onConfirm(value) }) { Text(confirmLabel) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Batal") } }
+    )
+}
+
+@Composable
+private fun ConfirmDialog(
+    title: String,
+    message: String,
+    confirmLabel: String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Text(
+                message,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(confirmLabel, color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Batal") } }
+    )
+}
+
+@Composable
+private fun ActionSheetDialog(
+    title: String,
+    subtitle: String,
+    actions: List<Pair<String, () -> Unit>>,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column {
+                Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis
+                )
+            }
+        },
+        text = {
+            LazyColumn(modifier = Modifier.heightIn(max = 460.dp)) {
+                items(actions, key = { it.first }) { (label, action) ->
+                    TextButton(
+                        onClick = { onDismiss(); action() },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            label,
+                            modifier = Modifier.fillMaxWidth(),
+                            color = if (label == "Hapus") MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Batal") } }
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Safety Templates (preset + custom, Timpa bindmount, systemd restore)
+// ---------------------------------------------------------------------------
+
+@Composable
+fun SafetyTemplatesScreen(
+    store: AppStore,
+    profile: HostProfile,
+    onBack: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val remote = remember(profile.id) { Remote(profile, store) }
+    val isApi = profile.isApi
 
     var items by remember { mutableStateOf<List<BindmountTemplateStatus>>(emptyList()) }
-    var customPaths by remember { mutableStateOf(LocalTemplateStore.savedTargetPaths(context)) }
+    var presetPaths by remember { mutableStateOf(LocalTemplateStore.savedTargetPaths(context)) }
+    var customFiles by remember { mutableStateOf(LocalTemplateStore.savedCustomItems(context)) }
     var localFlags by remember {
         mutableStateOf(SafetyBindmountPreset.entries.associate { it.key to LocalTemplateStore.hasLocal(context, it) })
     }
+    var pathChecks by remember { mutableStateOf<Map<String, Pair<Boolean, String>>>(emptyMap()) }
     var remountAfterPush by remember { mutableStateOf(true) }
-    var menuExpanded by remember { mutableStateOf(false) }
+    var useBindmountPatch by remember { mutableStateOf(true) }
+    var bindmountHomeDir by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var applyMenu by remember { mutableStateOf(false) }
+
+    var systemdServiceName by remember { mutableStateOf("mjr-safety-restore.service") }
+    var systemdCacheDir by remember { mutableStateOf("/var/lib/mjr-safety-cache") }
+    var systemdStatusText by remember { mutableStateOf("") }
+
+    // Picker path via ls server: key = "preset:<key>" atau "custom:<id>".
+    var browseFor by remember { mutableStateOf<String?>(null) }
+    var browsePath by remember { mutableStateOf("/") }
+    var browseEntries by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
+    var browseLoading by remember { mutableStateOf(false) }
+    var browseError by remember { mutableStateOf<String?>(null) }
 
     fun refreshLocalState() {
-        customPaths = LocalTemplateStore.savedTargetPaths(context)
+        presetPaths = LocalTemplateStore.savedTargetPaths(context)
+        customFiles = LocalTemplateStore.savedCustomItems(context)
         localFlags = SafetyBindmountPreset.entries.associate {
             it.key to LocalTemplateStore.hasLocal(context, it)
         }
     }
 
     fun currentPath(preset: SafetyBindmountPreset): String {
-        val saved = customPaths[preset.key]
+        val saved = presetPaths[preset.key]
         if (!saved.isNullOrBlank()) return saved
         val status = items.firstOrNull { it.key == preset.key }
         return status?.copy?.takeIf { it.isNotBlank() } ?: status?.target.orEmpty()
@@ -153,56 +2147,329 @@ fun SafetyTemplatesSheet(
         for (preset in SafetyBindmountPreset.entries) {
             LocalTemplateStore.saveTargetPath(context, preset, currentPath(preset))
         }
+        LocalTemplateStore.saveCustomItems(context, customFiles)
     }
 
-    fun refreshRemote() {
+    suspend fun refreshRemote() {
+        if (!isApi) { items = emptyList(); return }
+        items = remote.fetchTemplates()
+    }
+
+    fun runAction(successMessage: String, block: suspend () -> String?) {
         scope.launch {
             busy = true
             try {
-                items = withContext(Dispatchers.IO) { api.fetchTemplates() }
+                val detail = block()
+                runCatching { refreshRemote() }
                 error = null
+                message = if (!detail.isNullOrBlank()) detail else successMessage
             } catch (e: Exception) {
-                error = e.message ?: "Gagal memuat status template."
+                error = errText(e)
             } finally {
                 busy = false
             }
         }
     }
 
-    fun runAction(successMessage: String, block: suspend () -> Unit) {
+    suspend fun checkPath(target: String): Pair<Boolean, String> {
+        val trimmed = target.trim()
+        if (!trimmed.startsWith("/")) return false to "Path harus diawali '/'"
+        val parent = parentPath(trimmed)
+        val base = baseName(trimmed)
+        return try {
+            val list = remote.list(parent)
+            val match = list.firstOrNull { it.name == base }
+            when {
+                match == null -> true to "Folder $parent valid (file baru)"
+                match.isDir -> false to "Target adalah folder, bukan file"
+                else -> true to "File ada di $parent (akan ditimpa)"
+            }
+        } catch (e: Exception) {
+            false to "Folder $parent gagal diakses: ${errText(e)}"
+        }
+    }
+
+    fun verify(key: String, target: String) {
         scope.launch {
             busy = true
             try {
-                withContext(Dispatchers.IO) { block() }
-                items = withContext(Dispatchers.IO) { api.fetchTemplates() }
-                error = null
-                onDone(successMessage)
-            } catch (e: Exception) {
-                error = e.message ?: "Operasi gagal."
+                pathChecks = pathChecks + (key to checkPath(target))
             } finally {
                 busy = false
             }
         }
     }
 
-    val pickerLauncher = rememberLauncherForActivityResult(
+    fun pushPreset(preset: SafetyBindmountPreset) {
+        val target = currentPath(preset).trim()
+        if (target.isEmpty()) { error = "Path tujuan untuk ${preset.fileName} masih kosong."; return }
+        val content = LocalTemplateStore.load(context, preset)
+        if (content == null) { error = "Cache lokal ${preset.fileName} belum ada."; return }
+        scope.launch {
+            busy = true
+            val check = checkPath(target)
+            pathChecks = pathChecks + (preset.key to check)
+            busy = false
+            if (!check.first) {
+                error = "Path ${preset.fileName} belum valid: ${check.second}"
+                return@launch
+            }
+            LocalTemplateStore.saveTargetPath(context, preset, target)
+            runAction("Patch ${preset.fileName} ke $target selesai.") {
+                if (useBindmountPatch) {
+                    val out = remote.patchBindmountFile(target, content, bindmountHomeDir.trim(), remountAfterPush)
+                    if (out is String) out else null
+                } else {
+                    remote.writeText(target, content)
+                    if (remountAfterPush) {
+                        if (isApi) remote.applyTemplates(listOf(preset), true)
+                        else remote.bindMount(target)
+                    }
+                    null
+                }
+            }
+        }
+    }
+
+    fun pushCustom(item: CustomTemplateItem) {
+        val target = item.targetPath.trim()
+        if (target.isEmpty()) { error = "Path tujuan untuk ${item.fileName} masih kosong."; return }
+        val data = LocalTemplateStore.loadCustom(context, item)
+        if (data == null) { error = "Cache lokal ${item.fileName} hilang."; return }
+        scope.launch {
+            busy = true
+            val check = checkPath(target)
+            pathChecks = pathChecks + ("custom:${item.id}" to check)
+            busy = false
+            if (!check.first) {
+                error = "Path ${item.fileName} belum valid: ${check.second}"
+                return@launch
+            }
+            LocalTemplateStore.saveCustomItems(context, customFiles)
+            runAction("Menimpa ${item.fileName} ke $target selesai.") {
+                val text = runCatching { String(data, Charsets.UTF_8) }.getOrNull()
+                if (useBindmountPatch && text != null) {
+                    val out = remote.patchBindmountFile(target, text, bindmountHomeDir.trim(), item.remountAfterPush)
+                    if (out is String) out else null
+                } else {
+                    remote.upload(data, target)
+                    if (item.remountAfterPush) remote.bindMount(target)
+                    null
+                }
+            }
+        }
+    }
+
+    fun pushAllPresets() {
+        saveAllPaths()
+        val payloads = mutableListOf<Triple<SafetyBindmountPreset, String, String>>()
+        for (preset in SafetyBindmountPreset.entries) {
+            val content = LocalTemplateStore.load(context, preset) ?: continue
+            val target = currentPath(preset).trim()
+            if (target.isEmpty()) {
+                error = "Path tujuan untuk ${preset.fileName} masih kosong."
+                return
+            }
+            payloads.add(Triple(preset, target, content))
+        }
+        if (payloads.isEmpty()) { error = "Belum ada cache lokal yang diimpor."; return }
+        scope.launch {
+            busy = true
+            val checks = mutableMapOf<String, Pair<Boolean, String>>()
+            for ((preset, target, _) in payloads) checks[preset.key] = checkPath(target)
+            pathChecks = pathChecks + checks
+            busy = false
+            val bad = payloads.filter { checks[it.first.key]?.first != true }
+            if (bad.isNotEmpty()) {
+                error = "Cek gagal untuk: ${bad.joinToString(", ") { it.first.fileName }}. Benarkan path atau pakai ls dulu."
+                return@launch
+            }
+            runAction("Patch ${payloads.size} template selesai.") {
+                if (useBindmountPatch) {
+                    val logs = mutableListOf<String>()
+                    for ((preset, target, content) in payloads) {
+                        val out = remote.patchBindmountFile(target, content, bindmountHomeDir.trim(), remountAfterPush)
+                        logs.add("${preset.fileName}: ${if (out is String) out else "OK"}")
+                    }
+                    logs.joinToString("\n")
+                } else {
+                    for ((_, target, content) in payloads) remote.writeText(target, content)
+                    if (remountAfterPush) {
+                        if (isApi) {
+                            remote.applyTemplates(payloads.map { it.first }, true)
+                        } else {
+                            for ((_, target, _) in payloads) remote.bindMount(target)
+                        }
+                    }
+                    null
+                }
+            }
+        }
+    }
+
+    fun pushAllCustom() {
+        if (customFiles.isEmpty()) { error = "Belum ada file bebas yang diimpor."; return }
+        scope.launch {
+            busy = true
+            val payloads = mutableListOf<Triple<CustomTemplateItem, String, ByteArray>>()
+            val checks = mutableMapOf<String, Pair<Boolean, String>>()
+            for (item in customFiles) {
+                val target = item.targetPath.trim()
+                val check = checkPath(target)
+                checks["custom:${item.id}"] = check
+                val data = LocalTemplateStore.loadCustom(context, item)
+                if (check.first && data != null) payloads.add(Triple(item, target, data))
+            }
+            pathChecks = pathChecks + checks
+            busy = false
+            if (payloads.size != customFiles.size) {
+                error = "Ada file bebas dengan path belum valid. Cek hasil Cek / ls dulu."
+                return@launch
+            }
+            runAction("Push ${payloads.size} file bebas selesai.") {
+                val logs = mutableListOf<String>()
+                for ((item, target, data) in payloads) {
+                    val text = runCatching { String(data, Charsets.UTF_8) }.getOrNull()
+                    if (useBindmountPatch && text != null) {
+                        val out = remote.patchBindmountFile(target, text, bindmountHomeDir.trim(), item.remountAfterPush)
+                        logs.add("${item.fileName}: ${if (out is String) out else "OK"}")
+                    } else {
+                        remote.upload(data, target)
+                        if (item.remountAfterPush) remote.bindMount(target)
+                        logs.add("${item.fileName}: OK")
+                    }
+                }
+                logs.joinToString("\n")
+            }
+        }
+    }
+
+    fun installSystemdRestore() {
+        saveAllPaths()
+        val cacheBase = systemdCacheDir.trim().ifEmpty { "/var/lib/mjr-safety-cache" }
+        val entries = mutableListOf<Pair<String, String>>()
+        for (preset in SafetyBindmountPreset.entries) {
+            val target = currentPath(preset).trim()
+            if (target.isNotEmpty() && LocalTemplateStore.hasLocal(context, preset)) {
+                entries.add(joinPath(cacheBase, preset.fileName) to target)
+            }
+        }
+        for (item in customFiles) {
+            val target = item.targetPath.trim()
+            if (target.isNotEmpty() && LocalTemplateStore.loadCustom(context, item) != null) {
+                entries.add(joinPath(cacheBase, item.fileName) to target)
+            }
+        }
+        if (entries.isEmpty()) {
+            error = "Belum ada file dengan cache lokal + path tujuan yang terisi."
+            return
+        }
+        runAction("Cache disync & systemd $systemdServiceName diaktifkan.") {
+            val synced = remote.syncSafetyCacheToPersistentDir(cacheBase, customFiles)
+            val out = remote.installRestoreService(systemdServiceName.trim(), cacheBase, entries)
+            systemdStatusText = buildString {
+                if (synced is Int) append("Synced $synced files\n")
+                if (out is String) append(out)
+            }.trim()
+            null
+        }
+    }
+
+    fun loadBrowse(dir: String) {
+        browsePath = dir
+        browseError = null
+        browseLoading = true
+        scope.launch {
+            try {
+                browseEntries = remote.list(dir).sortedWith(
+                    compareByDescending<FileEntry> { it.isDir }.thenBy { it.name.lowercase() }
+                )
+            } catch (e: Exception) {
+                browseError = errText(e)
+                browseEntries = emptyList()
+            } finally {
+                browseLoading = false
+            }
+        }
+    }
+
+    fun openBrowse(key: String, startTarget: String) {
+        browseFor = key
+        loadBrowse(if (startTarget.startsWith("/")) parentPath(startTarget) else "/")
+    }
+
+    fun applyPickedPath(picked: String) {
+        val key = browseFor ?: return
+        if (key.startsWith("preset:")) {
+            val presetKey = key.removePrefix("preset:")
+            presetPaths = presetPaths + (presetKey to picked)
+            SafetyBindmountPreset.entries.firstOrNull { it.key == presetKey }?.let {
+                LocalTemplateStore.saveTargetPath(context, it, picked)
+            }
+            pathChecks = pathChecks + (presetKey to (true to "Dipilih via ls"))
+        } else if (key.startsWith("custom:")) {
+            val id = key.removePrefix("custom:")
+            customFiles = customFiles.map { if (it.id == id) it.copy(targetPath = picked) else it }
+            LocalTemplateStore.saveCustomItems(context, customFiles)
+            pathChecks = pathChecks + ("custom:$id" to (true to "Dipilih via ls"))
+        }
+        browseFor = null
+    }
+
+    val presetImporter = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isNotEmpty()) {
-            val imported = LocalTemplateStore.importFiles(context, uris)
-            refreshLocalState()
-            if (imported.isEmpty()) {
-                error = "Tidak ada file dengan nama preset yang cocok."
-            } else {
-                error = null
-                onDone("Diimpor: ${imported.joinToString(", ") { it.fileName }}")
+            scope.launch {
+                try {
+                    val imported = withContext(Dispatchers.IO) { LocalTemplateStore.importFiles(context, uris) }
+                    refreshLocalState()
+                    if (imported.isEmpty()) {
+                        val picked = uris.joinToString(", ") { displayName(context, it) }
+                        error = "Nama file tidak cocok preset ($picked). Gunakan: model_refusal_response.md, cyber_system.md, atau cyber_refute.md."
+                        message = null
+                    } else {
+                        error = null
+                        message = "Diimpor: ${imported.joinToString(", ") { it.fileName }}"
+                    }
+                } catch (e: Exception) {
+                    error = "Gagal impor: ${errText(e)}"
+                }
+            }
+        }
+    }
+    val customImporter = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            scope.launch {
+                try {
+                    val added = withContext(Dispatchers.IO) { LocalTemplateStore.importCustomFiles(context, uris) }
+                    refreshLocalState()
+                    if (added.isEmpty()) {
+                        error = "Tidak ada file yang berhasil diimpor."
+                        message = null
+                    } else {
+                        error = null
+                        message = "Diimpor ${added.size} file bebas."
+                    }
+                } catch (e: Exception) {
+                    error = "Gagal impor: ${errText(e)}"
+                }
             }
         }
     }
 
     LaunchedEffect(Unit) {
         refreshLocalState()
-        refreshRemote()
+        busy = true
+        try {
+            refreshRemote()
+        } catch (e: Exception) {
+            error = errText(e)
+        } finally {
+            busy = false
+        }
     }
 
     Scaffold(
@@ -210,59 +2477,61 @@ fun SafetyTemplatesSheet(
             TopAppBar(
                 title = { Text("Safety Templates") },
                 navigationIcon = {
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Default.Close, contentDescription = "Tutup")
-                    }
+                    IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Kembali") }
                 },
                 actions = {
+                    IconButton(
+                        onClick = {
+                            scope.launch {
+                                busy = true
+                                try {
+                                    refreshLocalState()
+                                    refreshRemote()
+                                    error = null
+                                } catch (e: Exception) {
+                                    error = errText(e)
+                                } finally {
+                                    busy = false
+                                }
+                            }
+                        },
+                        enabled = !busy
+                    ) { Icon(Icons.Default.Refresh, contentDescription = "Refresh") }
                     Box {
-                        TextButton(onClick = { menuExpanded = true }, enabled = !busy) {
-                            Text("Apply")
-                        }
-                        DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                        TextButton(onClick = { applyMenu = true }, enabled = !busy) { Text("Apply") }
+                        DropdownMenu(expanded = applyMenu, onDismissRequest = { applyMenu = false }) {
                             DropdownMenuItem(
-                                text = { Text("Push Cache & Apply All") },
-                                onClick = {
-                                    menuExpanded = false
-                                    saveAllPaths()
-
-                                    val emptyPreset = SafetyBindmountPreset.entries.firstOrNull { preset ->
-                                        LocalTemplateStore.load(context, preset) != null &&
-                                            currentPath(preset).trim().isEmpty()
-                                    }
-                                    if (emptyPreset != null) {
-                                        error = "Path tujuan untuk ${emptyPreset.fileName} masih kosong."
-                                        return@DropdownMenuItem
-                                    }
-
-                                    val payloads = SafetyBindmountPreset.entries.mapNotNull { preset ->
-                                        val content = LocalTemplateStore.load(context, preset) ?: return@mapNotNull null
-                                        val target = currentPath(preset).trim()
-                                        Triple(preset, target, content)
-                                    }
-                                    if (payloads.isEmpty()) {
-                                        error = "Belum ada cache lokal yang diimpor."
-                                        return@DropdownMenuItem
-                                    }
-                                    runAction("Push ${payloads.size} template & apply selesai.") {
-                                        for ((_, target, content) in payloads) {
-                                            api.writeText(target, content)
-                                        }
-                                        if (remountAfterPush) {
-                                            api.applyTemplates(payloads.map { it.first }, remount = true)
+                                text = { Text(if (useBindmountPatch) "Patch & Apply All" else "Push Cache & Apply All") },
+                                onClick = { applyMenu = false; pushAllPresets() }
+                            )
+                            if (customFiles.isNotEmpty()) {
+                                DropdownMenuItem(
+                                    text = { Text("Push Semua File Bebas") },
+                                    onClick = { applyMenu = false; pushAllCustom() }
+                                )
+                            }
+                            if (isApi) {
+                                DropdownMenuItem(
+                                    text = { Text("Apply All (Server)") },
+                                    onClick = {
+                                        applyMenu = false
+                                        runAction("Semua template safety di-apply & remount.") {
+                                            remote.applyTemplates(SafetyBindmountPreset.entries, true)
+                                            null
                                         }
                                     }
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Apply All (Server)") },
-                                onClick = {
-                                    menuExpanded = false
-                                    runAction("Semua template safety di-apply & remount.") {
-                                        api.applyTemplates(SafetyBindmountPreset.entries, remount = true)
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Revert All (Server)") },
+                                    onClick = {
+                                        applyMenu = false
+                                        runAction("Revert semua template selesai.") {
+                                            remote.revertTemplates(SafetyBindmountPreset.entries)
+                                            null
+                                        }
                                     }
-                                }
-                            )
+                                )
+                            }
                         }
                     }
                 }
@@ -270,20 +2539,34 @@ fun SafetyTemplatesSheet(
         }
     ) { padding ->
         LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
+            modifier = Modifier.fillMaxSize().padding(padding),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            if (error != null) {
+            if (busy) {
+                item { LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) }
+            }
+            error?.let { text ->
                 item {
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
                         Text(
-                            text = error!!,
+                            text,
                             modifier = Modifier.padding(12.dp),
                             color = MaterialTheme.colorScheme.onErrorContainer,
-                            style = MaterialTheme.typography.bodySmall
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                }
+            }
+            message?.let { text ->
+                item {
+                    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF2E9E4F).copy(alpha = 0.14f))) {
+                        Text(
+                            text,
+                            modifier = Modifier.padding(12.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace
                         )
                     }
                 }
@@ -291,36 +2574,96 @@ fun SafetyTemplatesSheet(
 
             item {
                 Card {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text("Preset Safety Bindmount", style = MaterialTheme.typography.titleMedium)
                         Button(
-                            onClick = { pickerLauncher.launch(arrayOf("*/*")) },
-                            modifier = Modifier.fillMaxWidth(),
-                            enabled = !busy
+                            onClick = { presetImporter.launch(arrayOf("*/*")) },
+                            enabled = !busy,
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Icon(Icons.Default.Download, contentDescription = null)
                             Spacer(Modifier.width(8.dp))
-                            Text("Import Semua .md dari Storage")
+                            Text("Import Preset .md dari Storage")
                         }
-                        OutlinedButton(
-                            onClick = {
-                                saveAllPaths()
-                                onDone("Semua path tujuan template disimpan.")
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            enabled = !busy
-                        ) {
-                            Text("Simpan Semua Path")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    saveAllPaths()
+                                    error = null
+                                    message = "Semua path preset disimpan."
+                                },
+                                enabled = !busy,
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Simpan Semua Path") }
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        busy = true
+                                        val checks = mutableMapOf<String, Pair<Boolean, String>>()
+                                        for (preset in SafetyBindmountPreset.entries) {
+                                            checks[preset.key] = checkPath(currentPath(preset))
+                                        }
+                                        pathChecks = pathChecks + checks
+                                        busy = false
+                                        val bad = checks.filterValues { !it.first }.keys
+                                        if (bad.isEmpty()) {
+                                            error = null
+                                            message = "Semua path preset valid."
+                                        } else {
+                                            error = "Ada path bermasalah: ${bad.joinToString(", ")}"
+                                        }
+                                    }
+                                },
+                                enabled = !busy,
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Cek Semua Path") }
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text("Remount setelah push")
+                            Text(
+                                "Bindmount patch (backup + active.json + mount --bind)",
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Switch(checked = useBindmountPatch, onCheckedChange = { useBindmountPatch = it })
+                        }
+                        if (useBindmountPatch) {
+                            OutlinedTextField(
+                                value = bindmountHomeDir,
+                                onValueChange = { bindmountHomeDir = it },
+                                label = { Text("HOME_DIR VM (kosong = /home/hatch)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                if (isApi) "Remount setelah push" else "Mount --bind setelah push",
+                                modifier = Modifier.weight(1f)
+                            )
                             Switch(checked = remountAfterPush, onCheckedChange = { remountAfterPush = it })
                         }
                         Text(
-                            text = "Nama file: model_refusal_response.md, cyber_system.md, cyber_refute.md.",
+                            if (useBindmountPatch)
+                                "Timpa menjalankan script yang sama seperti patch_refusal.py di server: backup .orig, tulis ke \$HOME/workspace/bindmount/<nama file>, update active.json, umount, mount --bind ke TARGET, verifikasi findmnt. HOME_DIR kosong berarti /home/hatch."
+                            else
+                                "Timpa langsung menulis ke path tujuan (PUT /api/write atau SFTP).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            "Nama file: model_refusal_response.md, cyber_system.md, cyber_refute.md.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -331,75 +2674,314 @@ fun SafetyTemplatesSheet(
             items(SafetyBindmountPreset.entries, key = { it.key }) { preset ->
                 val status = items.firstOrNull { it.key == preset.key }
                 val hasLocal = localFlags[preset.key] == true
-                val pathValue = currentPath(preset)
-
+                val check = pathChecks[preset.key]
                 Card {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Text(preset.fileName, style = MaterialTheme.typography.titleMedium)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = if (status?.mounted == true) "Mounted · active.json" else "Belum ter-mount",
+                                when {
+                                    !isApi -> "Mode SFTP/SSH"
+                                    status?.mounted == true -> "Mounted · active.json"
+                                    else -> "Belum ter-mount"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (status?.mounted == true) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                color = if (status?.mounted == true) Color(0xFF2E9E4F)
+                                else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = if (hasLocal) "Cache lokal: Ada" else "Cache lokal: Kosong",
+                                if (hasLocal) "Cache lokal: Ada" else "Cache lokal: Kosong",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (hasLocal) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant
+                                color = if (hasLocal) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-
                         OutlinedTextField(
-                            value = pathValue,
-                            onValueChange = { customPaths = customPaths + (preset.key to it) },
+                            value = currentPath(preset),
+                            onValueChange = { value ->
+                                presetPaths = presetPaths + (preset.key to value)
+                                pathChecks = pathChecks - preset.key
+                            },
                             label = { Text("Path tujuan di VM") },
                             singleLine = true,
-                            textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-
-                        Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                        )
+                        check?.let { (ok, detail) ->
+                            Text(
+                                detail,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (ok) Color(0xFF2E9E4F) else MaterialTheme.colorScheme.error
+                            )
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
+                            OutlinedButton(
+                                onClick = { openBrowse("preset:${preset.key}", currentPath(preset)) },
+                                enabled = !busy
+                            ) { Text("ls") }
+                            OutlinedButton(
+                                onClick = { verify(preset.key, currentPath(preset)) },
+                                enabled = !busy
+                            ) { Text("Cek") }
                             Button(
-                                enabled = !busy && hasLocal,
-                                onClick = {
-                                    val target = pathValue.trim()
-                                    if (target.isEmpty()) {
-                                        error = "Path tujuan untuk ${preset.fileName} masih kosong."
-                                        return@Button
-                                    }
-                                    val content = LocalTemplateStore.load(context, preset) ?: return@Button
-                                    LocalTemplateStore.saveTargetPath(context, preset, target)
-                                    runAction("Menimpa ${preset.fileName} ke $target selesai.") {
-                                        api.writeText(target, content)
-                                        if (remountAfterPush) {
-                                            api.applyTemplates(listOf(preset), remount = true)
+                                onClick = { pushPreset(preset) },
+                                enabled = !busy && hasLocal
+                            ) { Text("Timpa") }
+                            Spacer(Modifier.weight(1f))
+                            if (isApi) {
+                                TextButton(
+                                    onClick = {
+                                        runAction("Revert ${preset.key} selesai.") {
+                                            remote.revertTemplates(listOf(preset))
+                                            null
                                         }
-                                    }
-                                }
-                            ) {
-                                Text("Timpa")
-                            }
-
-                            TextButton(
-                                enabled = !busy,
-                                onClick = {
-                                    runAction("Revert ${preset.key} selesai.") {
-                                        api.revertTemplates(listOf(preset))
-                                    }
-                                }
-                            ) {
-                                Text("Revert")
+                                    },
+                                    enabled = !busy
+                                ) { Text("Revert") }
                             }
                         }
                     }
                 }
             }
+
+            item {
+                Card {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text("File Bebas (Apa Saja)", style = MaterialTheme.typography.titleMedium)
+                        Button(
+                            onClick = { customImporter.launch(arrayOf("*/*")) },
+                            enabled = !busy,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.NoteAdd, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Import File Apa Saja dari Storage")
+                        }
+                        if (customFiles.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = { pushAllCustom() },
+                                enabled = !busy,
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("Push Semua File Bebas") }
+                        }
+                    }
+                }
+            }
+
+            items(customFiles, key = { it.id }) { item ->
+                val check = pathChecks["custom:${item.id}"]
+                Card {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(item.fileName, style = MaterialTheme.typography.titleMedium)
+                        OutlinedTextField(
+                            value = item.targetPath,
+                            onValueChange = { value ->
+                                customFiles = customFiles.map {
+                                    if (it.id == item.id) it.copy(targetPath = value) else it
+                                }
+                                LocalTemplateStore.saveCustomItems(context, customFiles)
+                                pathChecks = pathChecks - "custom:${item.id}"
+                            },
+                            label = { Text("Path tujuan di VM (bebas)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Bind mount setelah timpa", style = MaterialTheme.typography.bodyMedium)
+                            Switch(
+                                checked = item.remountAfterPush,
+                                onCheckedChange = { value ->
+                                    customFiles = customFiles.map {
+                                        if (it.id == item.id) it.copy(remountAfterPush = value) else it
+                                    }
+                                    LocalTemplateStore.saveCustomItems(context, customFiles)
+                                }
+                            )
+                        }
+                        check?.let { (ok, detail) ->
+                            Text(
+                                detail,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (ok) Color(0xFF2E9E4F) else MaterialTheme.colorScheme.error
+                            )
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(
+                                onClick = { openBrowse("custom:${item.id}", item.targetPath) },
+                                enabled = !busy
+                            ) { Text("ls") }
+                            OutlinedButton(
+                                onClick = { verify("custom:${item.id}", item.targetPath) },
+                                enabled = !busy
+                            ) { Text("Cek") }
+                            Button(
+                                onClick = { pushCustom(item) },
+                                enabled = !busy
+                            ) { Text("Timpa") }
+                            Spacer(Modifier.weight(1f))
+                            TextButton(
+                                onClick = {
+                                    LocalTemplateStore.deleteCustom(context, item)
+                                    customFiles = LocalTemplateStore.savedCustomItems(context)
+                                    message = "File bebas ${item.fileName} dihapus dari cache."
+                                },
+                                enabled = !busy
+                            ) { Text("Hapus", color = MaterialTheme.colorScheme.error) }
+                        }
+                    }
+                }
+            }
+
+            item {
+                Card {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text("Auto-Restore (systemd)", style = MaterialTheme.typography.titleMedium)
+                        OutlinedTextField(
+                            value = systemdServiceName,
+                            onValueChange = { systemdServiceName = it },
+                            label = { Text("Nama service") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                        )
+                        OutlinedTextField(
+                            value = systemdCacheDir,
+                            onValueChange = { systemdCacheDir = it },
+                            label = { Text("Folder cache persisten VM") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                        )
+                        Button(
+                            onClick = { installSystemdRestore() },
+                            enabled = !busy,
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Sync Cache ke VM & Aktifkan systemd") }
+                        OutlinedButton(
+                            onClick = {
+                                runAction("Cache disync ke ${systemdCacheDir.trim().ifEmpty { "/var/lib/mjr-safety-cache" }}.") {
+                                    val synced = remote.syncSafetyCacheToPersistentDir(
+                                        systemdCacheDir.trim().ifEmpty { "/var/lib/mjr-safety-cache" },
+                                        customFiles
+                                    )
+                                    if (synced is Int) "Synced $synced files ke cache persisten VM." else null
+                                }
+                            },
+                            enabled = !busy,
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Sync Cache Saja") }
+                        OutlinedButton(
+                            onClick = {
+                                runAction("Status systemd diperbarui.") {
+                                    systemdStatusText = remote.restoreServiceStatus(systemdServiceName.trim())
+                                    null
+                                }
+                            },
+                            enabled = !busy,
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Cek Status systemd") }
+                        if (systemdStatusText.isNotBlank()) {
+                            Text(
+                                systemdStatusText,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            "Membutuhkan VM berbasis systemd dengan /etc/systemd/system writable. Jika VM bukan systemd, pakai entrypoint/startup script runtime.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
         }
+    }
+
+    browseFor?.let { key ->
+        val pickName = when {
+            key.startsWith("preset:") ->
+                SafetyBindmountPreset.entries.firstOrNull { it.key == key.removePrefix("preset:") }?.fileName ?: "file"
+            else -> customFiles.firstOrNull { it.id == key.removePrefix("custom:") }?.fileName ?: "file"
+        }
+        AlertDialog(
+            onDismissRequest = { browseFor = null },
+            title = { Text("Pilih · $pickName") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        browsePath,
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (browsePath != "/") {
+                        TextButton(onClick = { loadBrowse(parentPath(browsePath)) }) { Text(".. (Naik)") }
+                    }
+                    OutlinedButton(
+                        onClick = { applyPickedPath(joinPath(browsePath, pickName)) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Set ke Folder Ini ($pickName)") }
+                    browseError?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (browseLoading) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            horizontalArrangement = Arrangement.Center
+                        ) { CircularProgressIndicator() }
+                    } else {
+                        LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
+                            items(browseEntries, key = { it.path }) { entry ->
+                                ListItem(
+                                    headlineContent = {
+                                        Text(entry.name, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    },
+                                    leadingContent = {
+                                        Icon(
+                                            if (entry.isDir) Icons.Default.Folder else Icons.Default.Description,
+                                            contentDescription = null,
+                                            tint = if (entry.isDir) Color(0xFF1E88E5)
+                                            else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    },
+                                    modifier = Modifier.clickable {
+                                        if (entry.isDir) loadBrowse(entry.path) else applyPickedPath(entry.path)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { browseFor = null }) { Text("Batal") } }
+        )
     }
 }

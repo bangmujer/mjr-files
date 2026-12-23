@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.3.20 — 2026-12-23
+
+- Android native port menyamai iOS: shell 5 tab (Metrics,
+  Terminal, SFTP, Container, More), profil + kredensial
+  terenkripsi, remote SSH/SFTP (JSch) + Backend API, browser
+  file (list/grid/sort/go-to/disk usage/bookmark global/Local),
+  editor, Safety Templates + Timpa file .md + Timpa folder,
+  menu Script (impor .md/.sh/folder, run banyak VM paralel +
+  log langsung), Private Key manager, Known Hosts TOFU,
+  Metrics NeoServer otomatis, Container otomatis, Terminal
+  PTY xterm-256color. Sebelumnya APK Android tidak bisa
+  dibuka (class MainActivity tidak ada).
+- Script bawaan ke-4 grup VM: Backup Folder EROFS (tar.gz
+  folder prompts ke ~/workspace/backup-erofs).
+- Compress fallback: folder induk tidak writable (EROFS),
+  arsip ditulis ke ~/workspace/backup-erofs/.
+
 ## v0.3.19 — 2026-12-23
 
 - Menu Script: Impor Folder (Timpa Folder). Seluruh folder

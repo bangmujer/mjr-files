@@ -1,0 +1,974 @@
+package com.bangmujer.mjrfiles
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Send
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.utf16CodePoint
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.nio.ByteBuffer
+import java.nio.CharBuffer
+import java.nio.charset.CharsetDecoder
+import java.nio.charset.CodingErrorAction
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+// Terminal PTY sederhana sendiri (tanpa library Termux):
+// parser ANSI dasar (SGR warna/bold, cursor, erase) di atas SshShell.
+
+private val TERM_BG = Color(0xFF080A0E)
+private val TERM_FG = Color(0xFFD7DEE8)
+
+private data class TermCell(
+    val ch: Char,
+    val fg: Color?,
+    val bg: Color?,
+    val bold: Boolean
+)
+
+private class AnsiTerminal(private val maxLines: Int = 600) {
+    private val lines = mutableListOf<MutableList<TermCell>>(mutableListOf())
+    private var row = 0
+    private var col = 0
+    private var savedRow = 0
+    private var savedCol = 0
+    private var fg: Color? = null
+    private var bg: Color? = null
+    private var bold = false
+
+    // State parser escape yang bisa terpotong antar-chunk.
+    private var escState = 0 // 0 normal, 1 ESC, 2 CSI, 3 OSC, 4 charset
+    private val csiParams = StringBuilder()
+    private var oscEsc = false
+
+    @Synchronized
+    fun feed(text: String) {
+        for (ch in text) feedChar(ch)
+        trim()
+    }
+
+    private fun trim() {
+        while (lines.size > maxLines) {
+            lines.removeAt(0)
+            row = maxOf(0, row - 1)
+            savedRow = maxOf(0, savedRow - 1)
+        }
+    }
+
+    private fun ensureRow(r: Int) {
+        while (lines.size <= r) lines.add(mutableListOf())
+    }
+
+    private fun putChar(ch: Char) {
+        ensureRow(row)
+        val line = lines[row]
+        while (line.size <= col) line.add(TermCell(' ', null, null, false))
+        line[col] = TermCell(ch, fg, bg, bold)
+        col++
+    }
+
+    private fun feedChar(ch: Char) {
+        when (escState) {
+            1 -> { // sesudah ESC
+                when (ch) {
+                    '[' -> {
+                        escState = 2
+                        csiParams.clear()
+                    }
+                    ']' -> {
+                        escState = 3
+                        oscEsc = false
+                    }
+                    '(', ')', '*', '+' -> escState = 4
+                    'M' -> { // reverse index
+                        row = maxOf(0, row - 1)
+                        escState = 0
+                    }
+                    'E' -> {
+                        row++
+                        col = 0
+                        ensureRow(row)
+                        escState = 0
+                    }
+                    'c' -> { // reset penuh
+                        lines.clear()
+                        lines.add(mutableListOf())
+                        row = 0
+                        col = 0
+                        fg = null
+                        bg = null
+                        bold = false
+                        escState = 0
+                    }
+                    else -> escState = 0 // sequence lain di-strip
+                }
+                return
+            }
+            2 -> { // CSI: kumpulkan sampai final byte @..~
+                if (ch in '@'..'~') {
+                    handleCsi(csiParams.toString(), ch)
+                    escState = 0
+                } else {
+                    csiParams.append(ch)
+                }
+                return
+            }
+            3 -> { // OSC: sampai BEL atau ESC backslash
+                if (oscEsc) {
+                    escState = 0
+                    oscEsc = false
+                } else if (ch == '\u0007') {
+                    escState = 0
+                } else if (ch == '\u001B') {
+                    oscEsc = true
+                }
+                return
+            }
+            4 -> { // charset designate: satu char lalu selesai
+                escState = 0
+                return
+            }
+        }
+        when (ch) {
+            '\u001B' -> escState = 1
+            '\r' -> col = 0
+            '\n' -> {
+                row++
+                ensureRow(row)
+            }
+            '\b' -> col = maxOf(0, col - 1)
+            '\t' -> col = (col / 8 + 1) * 8
+            '\u0007' -> Unit // bell
+            else -> if (ch >= ' ') putChar(ch)
+        }
+    }
+
+    private fun handleCsi(rawParams: String, final: Char) {
+        val privateMode = rawParams.startsWith("?") ||
+            rawParams.startsWith(">") || rawParams.startsWith("!")
+        val params = rawParams.trimStart('?', '>', '!', ' ')
+            .split(';')
+            .map { it.toIntOrNull() }
+        fun p(index: Int, default: Int): Int =
+            params.getOrNull(index)?.takeIf { it > 0 } ?: default
+        when (final) {
+            'm' -> if (!privateMode) applySgr(params)
+            'A' -> row = maxOf(0, row - p(0, 1))
+            'B' -> {
+                row += p(0, 1)
+                ensureRow(row)
+            }
+            'C' -> col += p(0, 1)
+            'D' -> col = maxOf(0, col - p(0, 1))
+            'E' -> {
+                row += p(0, 1)
+                col = 0
+                ensureRow(row)
+            }
+            'F' -> {
+                row = maxOf(0, row - p(0, 1))
+                col = 0
+            }
+            'G', '`' -> col = maxOf(0, p(0, 1) - 1)
+            'H', 'f' -> {
+                row = maxOf(0, p(0, 1) - 1)
+                col = maxOf(0, p(1, 1) - 1)
+                ensureRow(row)
+            }
+            'd' -> {
+                row = maxOf(0, p(0, 1) - 1)
+                ensureRow(row)
+            }
+            'J' -> eraseDisplay(params.getOrNull(0) ?: 0)
+            'K' -> eraseLine(params.getOrNull(0) ?: 0)
+            's' -> {
+                savedRow = row
+                savedCol = col
+            }
+            'u' -> {
+                row = savedRow
+                col = savedCol
+                ensureRow(row)
+            }
+            'X' -> { // erase chars di posisi cursor
+                ensureRow(row)
+                val line = lines[row]
+                val count = p(0, 1)
+                for (i in col until minOf(line.size, col + count)) {
+                    line[i] = TermCell(' ', null, null, false)
+                }
+            }
+            else -> Unit // mode h/l, scroll region r, dll diabaikan
+        }
+    }
+
+    private fun eraseDisplay(mode: Int) {
+        when (mode) {
+            0 -> {
+                eraseLine(0)
+                while (lines.size > row + 1) lines.removeAt(lines.size - 1)
+            }
+            1 -> {
+                for (r in 0 until row) {
+                    if (r < lines.size) lines[r] = mutableListOf()
+                }
+                eraseLine(1)
+            }
+            else -> { // 2 / 3: bersihkan semua
+                lines.clear()
+                lines.add(mutableListOf())
+                row = 0
+                col = 0
+            }
+        }
+    }
+
+    private fun eraseLine(mode: Int) {
+        ensureRow(row)
+        val line = lines[row]
+        when (mode) {
+            0 -> while (line.size > col) line.removeAt(line.size - 1)
+            1 -> {
+                for (i in 0..minOf(col, line.size - 1)) {
+                    if (i < line.size) line[i] = TermCell(' ', null, null, false)
+                }
+            }
+            else -> lines[row] = mutableListOf()
+        }
+    }
+
+    private fun applySgr(params: List<Int?>) {
+        val values = if (params.isEmpty() || params.all { it == null }) {
+            listOf(0)
+        } else {
+            params.map { it ?: 0 }
+        }
+        var i = 0
+        while (i < values.size) {
+            when (val code = values[i]) {
+                0 -> {
+                    fg = null
+                    bg = null
+                    bold = false
+                }
+                1 -> bold = true
+                22 -> bold = false
+                in 30..37 -> fg = ansiColor(code - 30, bright = false)
+                39 -> fg = null
+                in 40..47 -> bg = ansiColor(code - 40, bright = false)
+                49 -> bg = null
+                in 90..97 -> fg = ansiColor(code - 90, bright = true)
+                in 100..107 -> bg = ansiColor(code - 100, bright = true)
+                38, 48 -> {
+                    val isFg = code == 38
+                    when (values.getOrNull(i + 1)) {
+                        5 -> {
+                            val color = color256(values.getOrNull(i + 2) ?: 0)
+                            if (isFg) fg = color else bg = color
+                            i += 2
+                        }
+                        2 -> {
+                            val r = (values.getOrNull(i + 2) ?: 0).coerceIn(0, 255)
+                            val g = (values.getOrNull(i + 3) ?: 0).coerceIn(0, 255)
+                            val b = (values.getOrNull(i + 4) ?: 0).coerceIn(0, 255)
+                            val color = Color(r, g, b)
+                            if (isFg) fg = color else bg = color
+                            i += 4
+                        }
+                    }
+                }
+                else -> Unit // italic/underline/dim dll diabaikan
+            }
+            i++
+        }
+    }
+
+    private fun ansiColor(index: Int, bright: Boolean): Color {
+        val normal = listOf(
+            Color(0xFF3A3F4B), Color(0xFFE5484D), Color(0xFF46A758),
+            Color(0xFFF5D90A), Color(0xFF3E8EE6), Color(0xFFC26DD6),
+            Color(0xFF2FB8C6), Color(0xFFD7DEE8)
+        )
+        val brightColors = listOf(
+            Color(0xFF6E7686), Color(0xFFFF6369), Color(0xFF5FD08A),
+            Color(0xFFFFE95C), Color(0xFF6CB8FF), Color(0xFFE08EF0),
+            Color(0xFF53D8E8), Color(0xFFFFFFFF)
+        )
+        return (if (bright) brightColors else normal)[index.coerceIn(0, 7)]
+    }
+
+    private fun color256(n: Int): Color = when {
+        n < 8 -> ansiColor(n, bright = false)
+        n < 16 -> ansiColor(n - 8, bright = true)
+        n < 232 -> {
+            val v = n - 16
+            fun channel(c: Int): Int = if (c == 0) 0 else 55 + c * 40
+            Color(channel(v / 36), channel(v / 6 % 6), channel(v % 6))
+        }
+        else -> {
+            val gray = 8 + (n - 232) * 10
+            Color(gray, gray, gray)
+        }
+    }
+
+    @Synchronized
+    fun snapshot(): AnnotatedString = buildAnnotatedString {
+        for ((rowIndex, line) in lines.withIndex()) {
+            if (rowIndex > 0) append('\n')
+            var runStart = 0
+            while (runStart < line.size) {
+                val first = line[runStart]
+                var runEnd = runStart + 1
+                while (runEnd < line.size) {
+                    val cell = line[runEnd]
+                    if (cell.fg != first.fg || cell.bg != first.bg ||
+                        cell.bold != first.bold
+                    ) break
+                    runEnd++
+                }
+                val isCursorRun = rowIndex == row && col in runStart until runEnd
+                if (isCursorRun) {
+                    // Gambar run dalam tiga potong supaya sel cursor terbalik.
+                    appendRun(line, runStart, col)
+                    val cell = line[col]
+                    withStyle(
+                        SpanStyle(
+                            color = TERM_BG,
+                            background = cell.fg ?: TERM_FG,
+                            fontWeight = if (cell.bold) FontWeight.Bold else null
+                        )
+                    ) { append(cell.ch.toString()) }
+                    appendRun(line, col + 1, runEnd)
+                } else {
+                    appendRun(line, runStart, runEnd)
+                }
+                runStart = runEnd
+            }
+            if (rowIndex == row && col >= line.size) {
+                // Cursor sesudah akhir baris: blok spasi terbalik.
+                if (col > line.size) append(" ".repeat(col - line.size))
+                withStyle(SpanStyle(color = TERM_BG, background = TERM_FG)) {
+                    append(" ")
+                }
+            }
+        }
+    }
+
+    private fun AnnotatedString.Builder.appendRun(
+        line: List<TermCell>,
+        from: Int,
+        until: Int
+    ) {
+        if (from >= until) return
+        val first = line[from]
+        val text = buildString {
+            for (i in from until until) append(line[i].ch)
+        }
+        withStyle(
+            SpanStyle(
+                color = first.fg ?: TERM_FG,
+                background = first.bg ?: Color.Transparent,
+                fontWeight = if (first.bold) FontWeight.Bold else null
+            )
+        ) { append(text) }
+    }
+}
+
+// Decode UTF-8 incremental: chunk PTY bisa memotong karakter multi-byte.
+private class Utf8StreamDecoder {
+    private val decoder: CharsetDecoder = Charsets.UTF_8.newDecoder()
+        .onMalformedInput(CodingErrorAction.REPLACE)
+        .onUnmappableCharacter(CodingErrorAction.REPLACE)
+    private var pending = ByteArray(0)
+
+    @Synchronized
+    fun decode(bytes: ByteArray): String {
+        val input = ByteBuffer.wrap(pending + bytes)
+        val output = CharBuffer.allocate(input.remaining() + 16)
+        decoder.decode(input, output, false)
+        pending = ByteArray(input.remaining()).also { input.get(it) }
+        output.flip()
+        return output.toString()
+    }
+}
+
+// Holder per sesi supaya unregister di onDispose tidak tertukar
+// dengan sesi reconnect berikutnya.
+private class SessionRegistration {
+    var registered = false
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TerminalSessionScreen(
+    store: AppStore,
+    profile: HostProfile,
+    onBack: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var sessionTick by remember(profile.id) { mutableIntStateOf(0) }
+    val terminal = remember(profile.id, sessionTick) { AnsiTerminal() }
+    val decoder = remember(profile.id, sessionTick) { Utf8StreamDecoder() }
+    val shell = remember(profile.id, sessionTick) { SshShell(profile, store) }
+    var screenText by remember(profile.id, sessionTick) {
+        mutableStateOf(AnnotatedString(""))
+    }
+    var status by remember(profile.id, sessionTick) { mutableStateOf("Menghubungkan…") }
+    var connected by remember(profile.id, sessionTick) { mutableStateOf(false) }
+    var error by remember(profile.id, sessionTick) { mutableStateOf<String?>(null) }
+    val registration = remember(profile.id, sessionTick) { SessionRegistration() }
+    var cols by remember(profile.id) { mutableIntStateOf(80) }
+    var rows by remember(profile.id) { mutableIntStateOf(24) }
+    var commandInput by remember(profile.id) { mutableStateOf("") }
+    var directBuffer by remember(profile.id) { mutableStateOf("") }
+    val focusRequester = remember { FocusRequester() }
+    val verticalScroll = rememberScrollState()
+    val horizontalScroll = rememberScrollState()
+
+    fun markConnected() {
+        if (!connected) {
+            connected = true
+            status = "Terhubung"
+            synchronized(registration) {
+                if (!registration.registered) {
+                    TerminalRegistry.register(profile.id)
+                    registration.registered = true
+                }
+            }
+        }
+    }
+
+    fun feedLocal(text: String) {
+        terminal.feed(text)
+        screenText = terminal.snapshot()
+    }
+
+    fun sendBytes(bytes: ByteArray) {
+        if (!connected) return
+        scope.launch {
+            try {
+                shell.send(bytes)
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                status = "Kirim gagal: ${e.message ?: "tidak diketahui"}"
+            }
+        }
+    }
+
+    fun sendText(text: String) {
+        if (text.isNotEmpty()) sendBytes(text.toByteArray(Charsets.UTF_8))
+    }
+
+    LaunchedEffect(profile.id, sessionTick) {
+        status = "Menghubungkan…"
+        error = null
+        connected = false
+        // Tunggu ukuran grid sebenarnya terukur supaya PTY pas.
+        delay(350)
+        try {
+            shell.connect(cols, rows) { data ->
+                val text = decoder.decode(data)
+                if (text.isNotEmpty()) {
+                    terminal.feed(text)
+                    screenText = terminal.snapshot()
+                }
+                markConnected()
+            }
+            markConnected()
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            connected = false
+            status = "Gagal terhubung"
+            error = e.message ?: "Login gagal."
+            feedLocal("\r\n[login gagal] ${error}\r\n")
+        }
+    }
+
+    LaunchedEffect(cols, rows, connected) {
+        if (connected) {
+            try {
+                shell.resize(cols, rows)
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+            }
+        }
+    }
+
+    DisposableEffect(profile.id, sessionTick) {
+        onDispose {
+            if (registration.registered) {
+                TerminalRegistry.unregister(profile.id)
+                registration.registered = false
+            }
+            // Scope komposisi sudah dibatalkan saat dispose; pakai scope
+            // lepas supaya close() tetap jalan.
+            CoroutineScope(Dispatchers.IO).launch {
+                try {
+                    shell.close()
+                } catch (e: Exception) {
+                    // Sesi sudah mati, abaikan.
+                }
+            }
+        }
+    }
+
+    // Scroll otomatis ke bawah tiap output baru.
+    LaunchedEffect(screenText) {
+        verticalScroll.scrollTo(verticalScroll.maxValue)
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(
+                        "Terminal · ${profile.name}",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.Filled.ArrowBack, contentDescription = "Kembali")
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { sessionTick++ }) {
+                        Icon(Icons.Filled.Refresh, contentDescription = "Reconnect")
+                    }
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.Filled.Close, contentDescription = "Tutup sesi")
+                    }
+                }
+            )
+        }
+    ) { padding ->
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .background(TERM_BG)
+        ) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    Modifier
+                        .size(9.dp)
+                        .clip(CircleShape)
+                        .background(
+                            when {
+                                connected -> Color(0xFF43A047)
+                                error != null -> Color(0xFFE53935)
+                                else -> Color(0xFFFB8C00)
+                            }
+                        )
+                )
+                Text(
+                    profile.detail,
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (!connected && error == null) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                }
+                Text(
+                    status,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            if (error != null) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.errorContainer)
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        error ?: "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(onClick = { sessionTick++ }) { Text("Coba lagi") }
+                }
+            }
+
+            BoxWithConstraints(
+                Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .background(TERM_BG)
+                    .clickableNoRipple { focusRequester.requestFocus() }
+                    .onPreviewKeyEvent { event ->
+                        if (event.type != KeyEventType.KeyDown) {
+                            false
+                        } else {
+                            handleTerminalKey(
+                                event = event,
+                                send = { sendText(it) },
+                                onBackspace = {
+                                    if (directBuffer.isNotEmpty()) {
+                                        directBuffer = directBuffer.dropLast(1)
+                                    }
+                                },
+                                onEnter = { directBuffer = "" }
+                            )
+                        }
+                    }
+            ) {
+                val density = LocalDensity.current
+                val fontSize = 12.sp
+                // Lebar karakter monospace kira-kira 0.6 x font size.
+                val charWidthDp = with(density) { (fontSize * 0.6f).toDp() }
+                val lineHeightDp = with(density) { 14.sp.toDp() }
+                val measuredCols = (maxWidth / charWidthDp).toInt().coerceIn(20, 240)
+                val measuredRows = (maxHeight / lineHeightDp).toInt().coerceIn(5, 100)
+                LaunchedEffect(measuredCols, measuredRows) {
+                    cols = measuredCols
+                    rows = measuredRows
+                }
+
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .verticalScroll(verticalScroll)
+                        .horizontalScroll(horizontalScroll)
+                        .padding(8.dp)
+                ) {
+                    Text(
+                        text = screenText,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = fontSize,
+                        lineHeight = 14.sp,
+                        color = TERM_FG,
+                        softWrap = false
+                    )
+                }
+
+                // Field tersembunyi penangkap ketikan langsung: tap area
+                // terminal memfokuskan field ini dan membuka keyboard.
+                BasicTextField(
+                    value = directBuffer,
+                    onValueChange = { newValue ->
+                        val old = directBuffer
+                        var prefix = 0
+                        while (prefix < minOf(old.length, newValue.length) &&
+                            old[prefix] == newValue[prefix]
+                        ) prefix++
+                        val removed = old.length - prefix
+                        val added = newValue.substring(prefix)
+                        if (removed > 0) sendText("\u007F".repeat(removed))
+                        if (added.isNotEmpty()) sendText(added)
+                        directBuffer = if (newValue.length > 400) "" else newValue
+                    },
+                    modifier = Modifier
+                        .size(1.dp)
+                        .alpha(0f)
+                        .focusRequester(focusRequester)
+                        .focusable(),
+                    textStyle = MaterialTheme.typography.bodySmall
+                        .copy(color = Color.Transparent),
+                    cursorBrush = SolidColor(Color.Transparent),
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Ascii,
+                        imeAction = ImeAction.Send
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onSend = {
+                            directBuffer = ""
+                            sendText("\r")
+                        }
+                    )
+                )
+
+            }
+
+            // Quick commands dari store.
+            if (store.quickCommands.isNotEmpty()) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surface)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    for (item in store.quickCommands) {
+                        AccessoryChip(item.first) {
+                            sendText(item.second + "\n")
+                        }
+                    }
+                }
+            }
+
+            // Accessory bar: Ctrl, Tab, Esc, panah, simbol.
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val keys = listOf(
+                    "Ctrl+C" to "\u0003",
+                    "Ctrl+D" to "\u0004",
+                    "Ctrl+Z" to "\u001A",
+                    "Ctrl+L" to "\u000C",
+                    "Tab" to "\t",
+                    "Esc" to "\u001B",
+                    "↑" to "\u001B[A",
+                    "↓" to "\u001B[B",
+                    "←" to "\u001B[D",
+                    "→" to "\u001B[C",
+                    "|" to "|",
+                    "~" to "~",
+                    "/" to "/",
+                    "-" to "-"
+                )
+                for ((label, sequence) in keys) {
+                    AccessoryChip(label) { sendText(sequence) }
+                }
+            }
+
+            // Bar input perintah: fallback andal selain ketik langsung.
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = commandInput,
+                    onValueChange = { commandInput = it },
+                    placeholder = { Text("Perintah…") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Send
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onSend = {
+                            if (commandInput.isNotEmpty()) {
+                                sendText(commandInput + "\n")
+                                commandInput = ""
+                            }
+                        }
+                    ),
+                    textStyle = MaterialTheme.typography.bodyMedium
+                        .copy(fontFamily = FontFamily.Monospace),
+                    modifier = Modifier.weight(1f)
+                )
+                Button(
+                    enabled = connected,
+                    onClick = {
+                        sendText(commandInput + "\n")
+                        commandInput = ""
+                    }
+                ) {
+                    Icon(
+                        Icons.Filled.Send,
+                        contentDescription = null,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Kirim")
+                }
+            }
+            Spacer(Modifier.height(2.dp))
+        }
+    }
+}
+
+@Composable
+private fun AccessoryChip(label: String, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(50))
+            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
+            .clickableNoRipple(onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp)
+    ) {
+        Text(
+            label,
+            fontFamily = FontFamily.Monospace,
+            style = MaterialTheme.typography.labelMedium
+        )
+    }
+}
+
+// clickable tanpa ripple/indikasi supaya area terminal bersih.
+private fun Modifier.clickableNoRipple(onClick: () -> Unit): Modifier =
+    this.then(
+        Modifier.clickable(
+            interactionSource = androidx.compose.foundation.interaction
+                .MutableInteractionSource(),
+            indication = null,
+            onClick = onClick
+        )
+    )
+
+private fun handleTerminalKey(
+    event: androidx.compose.ui.input.key.KeyEvent,
+    send: (String) -> Unit,
+    onBackspace: () -> Unit,
+    onEnter: () -> Unit
+): Boolean {
+    if (event.isCtrlPressed) {
+        val codePoint = event.utf16CodePoint
+        val ch = if (codePoint in 1..0xFFFF) codePoint.toChar() else null
+        if (ch != null && ch.isLetter()) {
+            send((ch.uppercaseChar().code - 'A'.code + 1).toChar().toString())
+            return true
+        }
+        return false
+    }
+    return when (event.key) {
+        Key.Enter, Key.NumPadEnter -> {
+            onEnter()
+            send("\r")
+            true
+        }
+        Key.Backspace -> {
+            onBackspace()
+            send("\u007F")
+            true
+        }
+        Key.Tab -> {
+            send("\t")
+            true
+        }
+        Key.Escape -> {
+            send("\u001B")
+            true
+        }
+        Key.DirectionUp -> {
+            send("\u001B[A")
+            true
+        }
+        Key.DirectionDown -> {
+            send("\u001B[B")
+            true
+        }
+        Key.DirectionLeft -> {
+            send("\u001B[D")
+            true
+        }
+        Key.DirectionRight -> {
+            send("\u001B[C")
+            true
+        }
+        Key.Delete -> {
+            send("\u001B[3~")
+            true
+        }
+        Key.MoveHome -> {
+            send("\u001B[H")
+            true
+        }
+        Key.MoveEnd -> {
+            send("\u001B[F")
+            true
+        }
+        Key.PageUp -> {
+            send("\u001B[5~")
+            true
+        }
+        Key.PageDown -> {
+            send("\u001B[6~")
+            true
+        }
+        else -> false // karakter biasa ditangani field tersembunyi
+    }
+}

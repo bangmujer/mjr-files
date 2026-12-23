@@ -10,8 +10,8 @@ android {
         applicationId = "com.bangmujer.mjr_files"
         minSdk = 26
         targetSdk = 35
-        versionCode = 51
-        versionName = "0.3.19"
+        versionCode = 52
+        versionName = "0.3.20"
     }
     buildFeatures { compose = true }
     compileOptions {
@@ -28,5 +28,6 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("com.github.mwiede:jsch:0.2.21")
     implementation("org.json:json:20240303")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
 }

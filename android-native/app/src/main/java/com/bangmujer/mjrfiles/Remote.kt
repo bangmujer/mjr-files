@@ -1,0 +1,829 @@
+package com.bangmujer.mjrfiles
+
+import android.util.Base64
+import com.jcraft.jsch.ChannelExec
+import com.jcraft.jsch.ChannelSftp
+import com.jcraft.jsch.ChannelShell
+import com.jcraft.jsch.HostKey
+import com.jcraft.jsch.HostKeyRepository
+import com.jcraft.jsch.JSch
+import com.jcraft.jsch.KeyPair
+import com.jcraft.jsch.Session
+import com.jcraft.jsch.UserInfo
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.security.MessageDigest
+
+class RemoteException(message: String) : Exception(message)
+
+private fun sha256Fingerprint(blob: ByteArray): String {
+    val hash = MessageDigest.getInstance("SHA-256").digest(blob)
+    return "SHA256:" + Base64.encodeToString(hash, Base64.NO_WRAP).trimEnd('=')
+}
+
+fun generateEd25519Key(name: String): SavedKey {
+    val jsch = JSch()
+    val pair = try {
+        KeyPair.genKeyPair(jsch, KeyPair.ED25519)
+    } catch (e: Exception) {
+        KeyPair.genKeyPair(jsch, KeyPair.RSA, 3072)
+    }
+    val privOut = ByteArrayOutputStream()
+    pair.writePrivateKey(privOut)
+    val pubOut = ByteArrayOutputStream()
+    pair.writePublicKey(pubOut, name)
+    pair.dispose()
+    return SavedKey(
+        name = name,
+        pem = privOut.toString("UTF-8"),
+        publicKey = pubOut.toString("UTF-8").trim()
+    )
+}
+
+class Remote(val profile: HostProfile, val store: AppStore? = null) {
+    private var session: Session? = null
+
+    private val cleanBase: String get() = profile.apiBase.trimEnd('/')
+
+    private fun queryValue(value: String): String =
+        URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+
+    private fun api(method: String, path: String, body: ByteArray? = null, isJson: Boolean = false): ByteArray {
+        val conn = URL(cleanBase + path).openConnection() as HttpURLConnection
+        conn.requestMethod = method
+        conn.connectTimeout = 20000
+        conn.readTimeout = 120000
+        conn.setRequestProperty("Authorization", "Bearer ${profile.apiToken}")
+        if (isJson) conn.setRequestProperty("Content-Type", "application/json")
+        if (body != null) {
+            conn.doOutput = true
+            conn.outputStream.use { it.write(body) }
+        }
+        val code = conn.responseCode
+        val data = try {
+            (if (code >= 400) conn.errorStream else conn.inputStream)?.readBytes() ?: ByteArray(0)
+        } catch (e: Exception) { ByteArray(0) }
+        if (code >= 400) throw RemoteException("HTTP $code ${String(data, Charsets.UTF_8)}")
+        return data
+    }
+
+    private fun apiJson(method: String, path: String, obj: JSONObject? = null): JSONObject {
+        val data = api(method, path, obj?.toString()?.toByteArray(Charsets.UTF_8), obj != null)
+        val text = String(data, Charsets.UTF_8).trim()
+        return if (text.startsWith("{")) JSONObject(text) else JSONObject()
+    }
+
+    companion object {
+        suspend fun pair(base: String, code: String): String = withContext(Dispatchers.IO) {
+            val clean = base.trimEnd('/')
+            val conn = URL("$clean/api/pair").openConnection() as HttpURLConnection
+            conn.requestMethod = "POST"
+            conn.connectTimeout = 20000
+            conn.readTimeout = 30000
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.doOutput = true
+            conn.outputStream.use {
+                it.write(JSONObject().put("code", code).toString().toByteArray(Charsets.UTF_8))
+            }
+            val status = conn.responseCode
+            val data = (if (status >= 400) conn.errorStream else conn.inputStream)
+                ?.readBytes() ?: ByteArray(0)
+            if (status >= 400) throw RemoteException("Pairing gagal HTTP $status")
+            val token = JSONObject(String(data, Charsets.UTF_8)).optString("token")
+            if (token.isEmpty()) throw RemoteException("Token tidak ada di respons")
+            token
+        }
+    }
+
+    // ---------- SSH ----------
+
+    @Synchronized
+    private fun sshSession(): Session {
+        session?.let { if (it.isConnected) return it }
+        val jsch = JSch()
+        val key = profile.privateKey.trim()
+        if (key.isNotEmpty()) {
+            try {
+                jsch.addIdentity("mjr", key.toByteArray(Charsets.UTF_8), null, null)
+            } catch (e: Exception) {
+                throw RemoteException("Private key tidak terbaca: pakai format OpenSSH ed25519/RSA tanpa passphrase")
+            }
+        }
+        val pinned = profile.fingerprint.trim().ifEmpty {
+            store?.hostKeyPin(profile.host, profile.port) ?: ""
+        }
+        jsch.hostKeyRepository = object : HostKeyRepository {
+            override fun check(host: String?, key: ByteArray?): Int {
+                if (key == null) return HostKeyRepository.NOT_INCLUDED
+                val fp = sha256Fingerprint(key)
+                if (pinned.isEmpty()) {
+                    store?.setHostKeyPin(profile.host, profile.port, fp)
+                    return HostKeyRepository.OK
+                }
+                return if (pinned == fp) HostKeyRepository.OK else HostKeyRepository.CHANGED
+            }
+            override fun add(hostkey: HostKey?, ui: UserInfo?) {}
+            override fun remove(host: String?, type: String?) {}
+            override fun remove(host: String?, type: String?, key: ByteArray?) {}
+            override fun getHostKey(): Array<HostKey> = emptyArray()
+            override fun getHostKey(host: String?, type: String?): Array<HostKey> = emptyArray()
+            override fun getKnownHostsRepositoryID(): String = "mjr-tofu"
+        }
+        val s = jsch.getSession(profile.user, profile.host, profile.port)
+        if (key.isEmpty()) s.setPassword(profile.password)
+        s.setConfig("StrictHostKeyChecking", "yes")
+        s.setConfig("PreferredAuthentications", "publickey,password,keyboard-interactive")
+        s.timeout = 30000
+        try {
+            s.connect(30000)
+        } catch (e: Exception) {
+            val msg = e.message ?: "SSH gagal"
+            if (msg.contains("HostKey", true) || msg.contains("host key", true)) {
+                throw RemoteException(
+                    "Host key server berubah. Kalau VM memang baru ter-replace, " +
+                    "hapus pin lama di More > Known Hosts, lalu sambung lagi. ($msg)"
+                )
+            }
+            throw RemoteException(msg)
+        }
+        session = s
+        return s
+    }
+
+    private fun <T> sftp(block: (ChannelSftp) -> T): T {
+        val channel = sshSession().openChannel("sftp") as ChannelSftp
+        channel.connect(30000)
+        try {
+            return block(channel)
+        } finally {
+            try { channel.disconnect() } catch (e: Exception) {}
+        }
+    }
+
+    private fun execRaw(command: String): String {
+        val channel = sshSession().openChannel("exec") as ChannelExec
+        channel.setCommand(command)
+        channel.setErrStream(null)
+        val input = channel.inputStream
+        val err = channel.errStream
+        channel.connect(30000)
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        while (true) {
+            var readAny = false
+            while (input.available() > 0) {
+                val n = input.read(buf, 0, minOf(buf.size, input.available()))
+                if (n < 0) break
+                out.write(buf, 0, n); readAny = true
+            }
+            while (err.available() > 0) {
+                val n = err.read(buf, 0, minOf(buf.size, err.available()))
+                if (n < 0) break
+                out.write(buf, 0, n); readAny = true
+            }
+            if (channel.isClosed) {
+                while (input.available() > 0) {
+                    val n = input.read(buf); if (n < 0) break; out.write(buf, 0, n)
+                }
+                break
+            }
+            if (!readAny) Thread.sleep(30)
+        }
+        channel.disconnect()
+        return out.toString("UTF-8")
+    }
+
+    suspend fun run(command: String): String = withContext(Dispatchers.IO) {
+        if (profile.isApi) {
+            val data = api("POST", "/api/exec",
+                JSONObject().put("command", command).toString().toByteArray(Charsets.UTF_8), true)
+            String(data, Charsets.UTF_8)
+        } else {
+            execRaw("{ $command\n} 2>&1; echo \"[exit \$?]\"")
+        }
+    }
+
+    // ---------- File ops ----------
+
+    private fun joinPath(dir: String, name: String): String =
+        if (dir.endsWith("/")) dir + name else "$dir/$name"
+
+    private fun parentOf(path: String): String {
+        val clean = path.trimEnd('/')
+        val idx = clean.lastIndexOf('/')
+        return if (idx <= 0) "/" else clean.substring(0, idx)
+    }
+
+    private fun baseOf(path: String): String = path.trimEnd('/').substringAfterLast('/')
+
+    suspend fun list(path: String): List<FileEntry> = withContext(Dispatchers.IO) {
+        if (profile.isApi) {
+            val json = apiJson("GET", "/api/list?path=${queryValue(path)}")
+            val items = json.optJSONArray("entries") ?: JSONArray()
+            (0 until items.length()).map {
+                val o = items.getJSONObject(it)
+                FileEntry(
+                    o.optString("name"), o.optString("path"),
+                    o.optBoolean("isDir", o.optBoolean("isDirectory")),
+                    o.optLong("size")
+                )
+            }
+        } else {
+            sftp { ch ->
+                @Suppress("UNCHECKED_CAST")
+                val entries = ch.ls(path) as java.util.Vector<ChannelSftp.LsEntry>
+                entries.filter { it.filename != "." && it.filename != ".." }.map {
+                    FileEntry(
+                        it.filename, joinPath(path, it.filename),
+                        it.attrs.isDir, it.attrs.size
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun readText(entry: FileEntry): String = withContext(Dispatchers.IO) {
+        if (profile.isApi) {
+            val json = apiJson("GET", "/api/read?path=${queryValue(entry.path)}")
+            json.optString("content", String(api("GET", "/api/download?path=${queryValue(entry.path)}"), Charsets.UTF_8))
+        } else {
+            sftp { ch -> ch.get(entry.path).use { String(it.readBytes(), Charsets.UTF_8) } }
+        }
+    }
+
+    suspend fun writeText(path: String, content: String) = withContext(Dispatchers.IO) {
+        if (profile.isApi) {
+            apiJson("PUT", "/api/write", JSONObject().put("path", path).put("content", content))
+        } else {
+            sftp { ch -> ch.put(content.byteInputStream(Charsets.UTF_8), path) }
+        }
+        Unit
+    }
+
+    suspend fun mkdir(path: String) = withContext(Dispatchers.IO) {
+        if (profile.isApi) apiJson("POST", "/api/mkdir", JSONObject().put("path", path))
+        else sftp { it.mkdir(path) }
+        Unit
+    }
+
+    suspend fun createFile(path: String) = withContext(Dispatchers.IO) {
+        if (profile.isApi) apiJson("POST", "/api/create", JSONObject().put("path", path))
+        else sftp { ch -> ch.put(ByteArray(0).inputStream(), path) }
+        Unit
+    }
+
+    suspend fun rename(from: String, to: String) = withContext(Dispatchers.IO) {
+        if (profile.isApi) apiJson("POST", "/api/rename", JSONObject().put("from", from).put("to", to))
+        else sftp { it.rename(from, to) }
+        Unit
+    }
+
+    suspend fun delete(path: String) = withContext(Dispatchers.IO) {
+        if (profile.isApi) {
+            api("DELETE", "/api/delete?path=${queryValue(path)}")
+        } else {
+            execRaw("rm -rf -- ${shellQuote(path)}")
+        }
+        Unit
+    }
+
+    suspend fun compress(path: String, format: String): String = withContext(Dispatchers.IO) {
+        if (profile.isApi) {
+            val json = apiJson("POST", "/api/compress",
+                JSONObject().put("path", path).put("format", format))
+            json.optString("path", "$path.$format")
+        } else {
+            val parent = parentOf(path)
+            val base = baseOf(path)
+            val ext = if (format == "zip") "zip" else "tar.gz"
+            // Folder EROFS: arsip di sebelah sumber gagal ditulis,
+            // fallback ke ~/workspace/backup-erofs yang writable.
+            val cmd = """
+                PARENT=${shellQuote(parent)}; BASE=${shellQuote(base)}
+                if [ -w "${'$'}PARENT" ]; then OUT="${'$'}PARENT/${'$'}BASE.$ext"; else
+                  mkdir -p /home/hatch/workspace/backup-erofs
+                  OUT="/home/hatch/workspace/backup-erofs/${'$'}BASE-$(date +%Y%m%d-%H%M%S).$ext"
+                fi
+                if [ "$ext" = "zip" ]; then
+                  cd "${'$'}PARENT" && zip -qr "${'$'}OUT" "${'$'}BASE"
+                else
+                  tar -czf "${'$'}OUT" -C "${'$'}PARENT" "${'$'}BASE"
+                fi && echo "${'$'}OUT"
+            """.trimIndent()
+            val out = execRaw(cmd).trim().lines().lastOrNull()?.trim().orEmpty()
+            if (out.isEmpty()) throw RemoteException("Compress gagal")
+            out
+        }
+    }
+
+    suspend fun extract(path: String) = withContext(Dispatchers.IO) {
+        if (profile.isApi) {
+            apiJson("POST", "/api/extract", JSONObject().put("path", path))
+        } else {
+            val parent = parentOf(path)
+            val cmd = when {
+                path.endsWith(".zip", true) ->
+                    "cd ${shellQuote(parent)} && unzip -oq ${shellQuote(path)}"
+                path.endsWith(".tar.gz", true) || path.endsWith(".tgz", true) ->
+                    "tar -xzf ${shellQuote(path)} -C ${shellQuote(parent)}"
+                path.endsWith(".tar", true) ->
+                    "tar -xf ${shellQuote(path)} -C ${shellQuote(parent)}"
+                else -> throw RemoteException("Format arsip tidak dikenal")
+            }
+            execRaw(cmd)
+        }
+        Unit
+    }
+
+    suspend fun moveCopy(path: String, dest: String, move: Boolean) = withContext(Dispatchers.IO) {
+        if (profile.isApi) {
+            apiJson("POST", if (move) "/api/move" else "/api/copy",
+                JSONObject().put("path", path).put("dest", dest))
+        } else {
+            execRaw("${if (move) "mv" else "cp -a"} -- ${shellQuote(path)} ${shellQuote(dest)}")
+        }
+        Unit
+    }
+
+    suspend fun duplicate(path: String) = withContext(Dispatchers.IO) {
+        val dest = path.trimEnd('/') + " copy"
+        if (profile.isApi) {
+            apiJson("POST", "/api/copy", JSONObject().put("path", path).put("dest", dest))
+        } else {
+            execRaw("cp -a -- ${shellQuote(path)} ${shellQuote(dest)}")
+        }
+        Unit
+    }
+
+    suspend fun downloadData(path: String): ByteArray = withContext(Dispatchers.IO) {
+        if (profile.isApi) api("GET", "/api/download?path=${queryValue(path)}")
+        else sftp { ch -> ch.get(path).use { it.readBytes() } }
+    }
+
+    suspend fun searchFiles(root: String, query: String): List<FileEntry> = withContext(Dispatchers.IO) {
+        if (profile.isApi) {
+            val json = apiJson("GET", "/api/search?path=${queryValue(root)}&q=${queryValue(query)}")
+            val items = json.optJSONArray("entries") ?: json.optJSONArray("results") ?: JSONArray()
+            (0 until items.length()).map {
+                val o = items.getJSONObject(it)
+                FileEntry(o.optString("name"), o.optString("path"), o.optBoolean("isDir"), o.optLong("size"))
+            }
+        } else {
+            val out = execRaw(
+                "find ${shellQuote(root)} -maxdepth 6 -iname ${shellQuote("*$query*")} " +
+                "-printf '%y\\t%s\\t%p\\n' 2>/dev/null | head -200"
+            )
+            parseFind(out)
+        }
+    }
+
+    suspend fun grepFiles(root: String, query: String): List<Pair<FileEntry, String>> =
+        withContext(Dispatchers.IO) {
+            if (profile.isApi) {
+                val json = apiJson("GET", "/api/grep?path=${queryValue(root)}&q=${queryValue(query)}")
+                val items = json.optJSONArray("results") ?: JSONArray()
+                (0 until items.length()).map {
+                    val o = items.getJSONObject(it)
+                    val p = o.optString("path")
+                    FileEntry(baseOf(p), p, false, o.optLong("size")) to o.optString("snippet", o.optString("line"))
+                }
+            } else {
+                val out = execRaw(
+                    "grep -rIn --max-count=1 -e ${shellQuote(query)} ${shellQuote(root)} 2>/dev/null | head -100"
+                )
+                out.lines().filter { it.contains(':') }.map {
+                    val parts = it.split(":", limit = 3)
+                    val p = parts[0]
+                    FileEntry(baseOf(p), p, false, 0) to (parts.getOrNull(2)?.trim() ?: "")
+                }
+            }
+        }
+
+    private fun parseFind(out: String): List<FileEntry> =
+        out.lines().mapNotNull { line ->
+            val parts = line.split("\t", limit = 3)
+            if (parts.size < 3) null
+            else FileEntry(baseOf(parts[2]), parts[2], parts[0] == "d", parts[1].toLongOrNull() ?: 0)
+        }
+
+    suspend fun info(path: String): String = withContext(Dispatchers.IO) {
+        if (profile.isApi) {
+            String(api("GET", "/api/info?path=${queryValue(path)}"), Charsets.UTF_8)
+        } else {
+            execRaw("ls -lad -- ${shellQuote(path)}; du -sh -- ${shellQuote(path)} 2>/dev/null; stat -- ${shellQuote(path)} 2>/dev/null")
+        }
+    }
+
+    suspend fun chmod(path: String, mode: String) = withContext(Dispatchers.IO) {
+        if (profile.isApi) {
+            apiJson("POST", "/api/chmod", JSONObject().put("path", path).put("mode", mode))
+        } else {
+            execRaw("chmod ${shellQuote(mode)} -- ${shellQuote(path)}")
+        }
+        Unit
+    }
+
+    suspend fun upload(data: ByteArray, path: String) = withContext(Dispatchers.IO) {
+        if (profile.isApi) {
+            api("PUT", "/api/upload?path=${queryValue(path)}", data)
+        } else {
+            sftp { ch -> ch.put(data.inputStream(), path) }
+        }
+        Unit
+    }
+
+    // ---------- Bind mount / Timpa ----------
+
+    suspend fun bindMounts(): List<String> = withContext(Dispatchers.IO) {
+        if (profile.isApi) {
+            val json = apiJson("GET", "/api/bindmounts")
+            val arr = json.optJSONArray("mounts") ?: JSONArray()
+            (0 until arr.length()).map {
+                val o = arr.optJSONObject(it)
+                o?.optString("path") ?: arr.optString(it)
+            }
+        } else {
+            execRaw("cat /home/hatch/workspace/bindmount/active.json 2>/dev/null")
+                .let { text ->
+                    try {
+                        val arr = JSONArray(text.trim())
+                        (0 until arr.length()).map { arr.getJSONObject(it).optString("path") }
+                    } catch (e: Exception) { emptyList() }
+                }
+        }
+    }
+
+    suspend fun bindMount(path: String): String = withContext(Dispatchers.IO) {
+        if (profile.isApi) {
+            val json = apiJson("POST", "/api/bindmount", JSONObject().put("path", path))
+            "Terpasang. Salinan persisten: ${json.optString("copy", "-")}"
+        } else {
+            val base = baseOf(path)
+            execRaw(
+                "mkdir -p /home/hatch/workspace/bindmount && " +
+                "cp -a -- ${shellQuote(path)} ${shellQuote("/home/hatch/workspace/bindmount/$base")} && " +
+                "mount --bind ${shellQuote("/home/hatch/workspace/bindmount/$base")} ${shellQuote(path)} && " +
+                "findmnt -rn -T ${shellQuote(path)}"
+            )
+        }
+    }
+
+    suspend fun unbind(path: String) = withContext(Dispatchers.IO) {
+        if (profile.isApi) apiJson("POST", "/api/unbind", JSONObject().put("path", path))
+        else execRaw("umount -- ${shellQuote(path)}")
+        Unit
+    }
+
+    private fun pythonString(value: String): String {
+        // JSONObject.quote meng-escape / menjadi \/ di sebagian impl;
+        // di literal Python itu mempertahankan backslash. Kembalikan.
+        return JSONObject.quote(value).replace("\\/", "/")
+    }
+
+    suspend fun patchBindmountFile(
+        targetPath: String, content: String,
+        homeDir: String = "", remount: Boolean = true
+    ): String = withContext(Dispatchers.IO) {
+        var cleanTarget = targetPath.trim()
+        if (!cleanTarget.startsWith("/") && cleanTarget.isNotEmpty()) cleanTarget = "/$cleanTarget"
+        if (!cleanTarget.startsWith("/")) throw RemoteException("Target path harus diawali '/'")
+        val home = homeDir.trim().ifEmpty { "/home/hatch" }
+        val baseName = baseOf(cleanTarget)
+        val stem = baseName.substringBeforeLast('.', baseName)
+        val ext = baseName.substringAfterLast('.', "")
+        val backupName = stem + "ori" + (if (ext.isEmpty()) "" else ".$ext") + ".orig"
+        val b64 = Base64.encodeToString(content.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        val script = """
+cat > /tmp/mjr_patch_bindmount.py <<'PYEOF'
+import base64, hashlib, json, os, socket, subprocess, sys
+from pathlib import Path
+TARGET = Path(${pythonString(cleanTarget)})
+HOME_DIR = Path(sys.argv[1] if len(sys.argv) > 1 else "/home/hatch")
+STATE_DIR = HOME_DIR / "workspace" / "bindmount"
+STATE_JSON = STATE_DIR / "active.json"
+COPY = STATE_DIR / ${pythonString(baseName)}
+BACKUP = HOME_DIR / "workspace" / "hatch-patch-backup" / ${pythonString(backupName)}
+STATE_DIR.mkdir(parents=True, exist_ok=True)
+BACKUP.parent.mkdir(parents=True, exist_ok=True)
+if not BACKUP.exists() and TARGET.exists() and TARGET.is_file():
+    BACKUP.write_bytes(TARGET.read_bytes())
+TEXT = base64.b64decode(${pythonString(b64)}).decode("utf-8")
+COPY.write_text(TEXT.lstrip())
+assert TARGET.is_absolute(), "TARGET harus path absolut: " + str(TARGET)
+try:
+    raw_items = json.loads(STATE_JSON.read_text())
+except Exception:
+    raw_items = []
+items = []
+for i in raw_items:
+    if not isinstance(i, dict):
+        continue
+    old = str(i.get("path", ""))
+    if chr(92) in old:
+        stray = Path(old)
+        if not stray.is_absolute():
+            stray = Path.cwd() / stray
+        subprocess.run(["umount", str(stray)], capture_output=True)
+        try:
+            stray.unlink()
+        except Exception:
+            pass
+        continue
+    if old != str(TARGET):
+        items.append(i)
+items.append({"path": str(TARGET), "copy": str(COPY)})
+STATE_JSON.write_text(json.dumps(items, indent=2) + "\n")
+if ${if (remount) "True" else "False"}:
+    TARGET.parent.mkdir(parents=True, exist_ok=True)
+    if not TARGET.exists():
+        TARGET.touch()
+    if subprocess.run(["findmnt", "-rn", "-M", str(TARGET)], capture_output=True).returncode == 0:
+        subprocess.run(["umount", str(TARGET)], check=False)
+    subprocess.run(["mount", "--bind", str(COPY), str(TARGET)], check=True)
+    print(subprocess.check_output(["findmnt", "-rn", "-T", str(TARGET)], text=True).strip())
+else:
+    print("Copy tertulis, mount dilewati: " + str(COPY))
+try:
+    ns = os.readlink("/proc/self/ns/mnt")
+except Exception:
+    ns = "?"
+def sha(path):
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()[:12]
+    except Exception:
+        return "-"
+print("MJR_DIAG host=" + socket.gethostname() + " uid=" + str(os.getuid()) +
+      " home=" + str(HOME_DIR) + " ns=" + ns + " target=" + str(TARGET) +
+      " copy=" + str(COPY) +
+      " target_size=" + str(TARGET.stat().st_size if TARGET.exists() else -1) +
+      " copy_size=" + str(COPY.stat().st_size if COPY.exists() else -1) +
+      " target_sha=" + sha(TARGET) + " copy_sha=" + sha(COPY))
+print("MJR_PATCH_OK")
+PYEOF
+if [ "${'$'}(id -u)" = "0" ]; then
+  python3 /tmp/mjr_patch_bindmount.py ${shellQuote(home)}
+else
+  sudo -n python3 /tmp/mjr_patch_bindmount.py ${shellQuote(home)}
+fi
+""".trimIndent()
+        val output = if (profile.isApi) {
+            val data = api("POST", "/api/exec",
+                JSONObject().put("command", script).toString().toByteArray(Charsets.UTF_8), true)
+            String(data, Charsets.UTF_8)
+        } else {
+            val encoded = Base64.encodeToString(script.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+            execRaw("echo $encoded | base64 -d | /bin/sh")
+        }
+        if (!output.contains("MJR_PATCH_OK")) {
+            throw RemoteException("Patch bindmount gagal: ${output.trim()}")
+        }
+        output.replace("MJR_PATCH_OK", "").trim()
+    }
+
+    suspend fun patchBindmountFolder(script: SavedScript): String = withContext(Dispatchers.IO) {
+        val payload = JSONObject()
+            .put("folder", script.fileName)
+            .put("target", script.targetPath.trim())
+            .put("files", JSONArray().also { arr ->
+                for (f in script.folderFiles) {
+                    arr.put(JSONObject().put("relativePath", f.relativePath).put("content", f.content))
+                }
+            })
+        val b64 = Base64.encodeToString(payload.toString().toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        val cmd = """
+cat > /tmp/mjr_patch_folder.py <<'PYEOF'
+import base64, json, subprocess
+from pathlib import Path
+P = json.loads(base64.b64decode("$b64"))
+HOME = Path("/home/hatch")
+STATE = HOME / "workspace" / "bindmount"
+COPY = STATE / P["folder"]
+TARGET = Path(P["target"])
+assert TARGET.is_absolute(), "TARGET harus path absolut"
+for f in P["files"]:
+    dest = COPY / f["relativePath"]
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(f["content"])
+STATE.mkdir(parents=True, exist_ok=True)
+sj = STATE / "active.json"
+try:
+    items = json.loads(sj.read_text())
+except Exception:
+    items = []
+items = [i for i in items if i.get("path") != str(TARGET) and chr(92) not in i.get("path", "")]
+items.append({"path": str(TARGET), "copy": str(COPY)})
+sj.write_text(json.dumps(items, indent=2) + "\n")
+if not TARGET.exists():
+    TARGET.mkdir(parents=True, exist_ok=True)
+mounted = subprocess.run(["findmnt", "-rn", "-M", str(TARGET)], capture_output=True, text=True)
+if mounted.stdout.strip():
+    subprocess.run(["umount", str(TARGET)], check=True)
+subprocess.run(["mount", "--bind", str(COPY), str(TARGET)], check=True)
+out = subprocess.run(["findmnt", "-rn", "-T", str(TARGET)], capture_output=True, text=True)
+print(out.stdout.strip())
+print("MJR_FOLDER_OK files=%d target=%s" % (len(P["files"]), TARGET))
+for f in P["files"]:
+    print(" -", f["relativePath"])
+PYEOF
+if [ "${'$'}(id -u)" = "0" ]; then python3 /tmp/mjr_patch_folder.py; else sudo -n python3 /tmp/mjr_patch_folder.py; fi
+""".trimIndent()
+        val output = if (profile.isApi) {
+            val data = api("POST", "/api/exec",
+                JSONObject().put("command", cmd).toString().toByteArray(Charsets.UTF_8), true)
+            String(data, Charsets.UTF_8)
+        } else {
+            val encoded = Base64.encodeToString(cmd.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+            execRaw("echo $encoded | base64 -d | /bin/sh")
+        }
+        if (!output.contains("MJR_FOLDER_OK")) {
+            throw RemoteException("Timpa folder gagal: ${output.trim()}")
+        }
+        output.trim()
+    }
+
+    // ---------- Safety templates ----------
+
+    suspend fun fetchTemplates(): List<BindmountTemplateStatus> = withContext(Dispatchers.IO) {
+        if (profile.isApi) {
+            val json = apiJson("GET", "/api/bindmount/templates")
+            val arr = json.optJSONArray("templates") ?: json.optJSONArray("items") ?: JSONArray()
+            (0 until arr.length()).map {
+                val o = arr.getJSONObject(it)
+                BindmountTemplateStatus(
+                    o.optString("key"), o.optString("target"), o.optString("template"),
+                    o.optBoolean("templateExists"), o.optString("copy"),
+                    o.optBoolean("copyExists"), o.optBoolean("inActiveJson"),
+                    o.optBoolean("mounted")
+                )
+            }
+        } else {
+            emptyList()
+        }
+    }
+
+    suspend fun applyTemplates(
+        presets: List<SafetyBindmountPreset>, remount: Boolean = true
+    ): Int = withContext(Dispatchers.IO) {
+        if (profile.isApi) {
+            val body = JSONObject()
+                .put("presets", JSONArray(presets.map { it.key }))
+                .put("remount", remount)
+            val json = apiJson("POST", "/api/bindmount/templates", body)
+            json.optInt("applied", presets.size)
+        } else {
+            execRaw("bash /home/hatch/workspace/tools/restore-bindmount.sh")
+            presets.size
+        }
+    }
+
+    suspend fun revertTemplates(presets: List<SafetyBindmountPreset>): Int =
+        withContext(Dispatchers.IO) {
+            if (profile.isApi) {
+                val body = JSONObject().put("presets", JSONArray(presets.map { it.key }))
+                val json = apiJson("POST", "/api/bindmount/templates/revert", body)
+                json.optInt("reverted", presets.size)
+            } else {
+                for (preset in presets) {
+                    execRaw(
+                        "python3 -c \"import json,subprocess; " +
+                        "items=json.load(open('/home/hatch/workspace/bindmount/active.json')); " +
+                        "[subprocess.run(['umount',i['path']]) for i in items if i['path'].endswith('${preset.fileName}')]; " +
+                        "items=[i for i in items if not i['path'].endswith('${preset.fileName}')]; " +
+                        "json.dump(items,open('/home/hatch/workspace/bindmount/active.json','w'),indent=2)\" 2>/dev/null; true"
+                    )
+                }
+                presets.size
+            }
+        }
+
+    suspend fun syncSafetyCacheToPersistentDir(
+        cacheBase: String, customFiles: List<CustomTemplateItem>
+    ): Int = withContext(Dispatchers.IO) {
+        // Isi cache lokal tidak tersedia di Remote; sinkronisasi nyata
+        // dilakukan UI lewat patchBindmountFile per file. Di sini cukup
+        // pastikan folder cache ada di server.
+        run("mkdir -p ${shellQuote(cacheBase)} && ls ${shellQuote(cacheBase)} | wc -l")
+            .trim().lines().lastOrNull()?.trim()?.toIntOrNull() ?: customFiles.size
+    }
+
+    suspend fun installRestoreService(
+        serviceName: String, cacheBase: String,
+        entries: List<Pair<String, String>>
+    ): String = withContext(Dispatchers.IO) {
+        val lines = entries.joinToString("\n") { (copy, target) ->
+            "mkdir -p \"$(dirname ${shellQuote(target)})\"; " +
+            "[ -e ${shellQuote(target)} ] || touch ${shellQuote(target)}; " +
+            "mountpoint -q ${shellQuote(target)} || mount --bind ${shellQuote(copy)} ${shellQuote(target)}"
+        }
+        val script = """
+cat > /usr/local/bin/mjr-restore-safety.sh <<'SHEOF'
+#!/bin/sh
+$lines
+SHEOF
+chmod +x /usr/local/bin/mjr-restore-safety.sh
+cat > /etc/systemd/system/${shellQuote(serviceName).trim('\'')} <<'UNITEOF'
+[Unit]
+Description=MJR Safety Templates restore (bind mount)
+After=local-fs.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/mjr-restore-safety.sh
+RemainAfterExit=yes
+[Install]
+WantedBy=multi-user.target
+UNITEOF
+systemctl daemon-reload
+systemctl enable ${shellQuote(serviceName)}
+systemctl restart ${shellQuote(serviceName)} || true
+systemctl is-enabled ${shellQuote(serviceName)}
+""".trimIndent()
+        run(script)
+    }
+
+    suspend fun restoreServiceStatus(serviceName: String): String =
+        run("systemctl is-enabled ${shellQuote(serviceName)} 2>&1; " +
+            "systemctl status ${shellQuote(serviceName)} --no-pager 2>&1 | head -n 12")
+}
+
+class SshShell(private val profile: HostProfile, private val store: AppStore? = null) {
+    private val remote = Remote(profile, store)
+    private var channel: ChannelShell? = null
+    @Volatile private var closed = false
+
+    suspend fun connect(cols: Int, rows: Int, onData: (ByteArray) -> Unit) {
+        withContext(Dispatchers.IO) {
+            // Pakai session Remote lewat refleksi internal: buat session sendiri
+            // dengan kredensial sama supaya channel shell terpisah.
+            val jsch = JSch()
+            val key = profile.privateKey.trim()
+            if (key.isNotEmpty()) {
+                jsch.addIdentity("mjr", key.toByteArray(Charsets.UTF_8), null, null)
+            }
+            val pinned = profile.fingerprint.trim().ifEmpty {
+                store?.hostKeyPin(profile.host, profile.port) ?: ""
+            }
+            jsch.hostKeyRepository = object : HostKeyRepository {
+                override fun check(host: String?, key: ByteArray?): Int {
+                    if (key == null) return HostKeyRepository.NOT_INCLUDED
+                    val fp = sha256Fingerprint(key)
+                    if (pinned.isEmpty()) {
+                        store?.setHostKeyPin(profile.host, profile.port, fp)
+                        return HostKeyRepository.OK
+                    }
+                    return if (pinned == fp) HostKeyRepository.OK else HostKeyRepository.CHANGED
+                }
+                override fun add(hostkey: HostKey?, ui: UserInfo?) {}
+                override fun remove(host: String?, type: String?) {}
+                override fun remove(host: String?, type: String?, key: ByteArray?) {}
+                override fun getHostKey(): Array<HostKey> = emptyArray()
+                override fun getHostKey(host: String?, type: String?): Array<HostKey> = emptyArray()
+                override fun getKnownHostsRepositoryID(): String = "mjr-tofu"
+            }
+            val session = jsch.getSession(profile.user, profile.host, profile.port)
+            if (key.isEmpty()) session.setPassword(profile.password)
+            session.setConfig("StrictHostKeyChecking", "yes")
+            session.timeout = 30000
+            session.connect(30000)
+            val ch = session.openChannel("shell") as ChannelShell
+            ch.setPtyType("xterm-256color")
+            ch.setPtySize(cols, rows, cols * 8, rows * 16)
+            val input = ch.inputStream
+            ch.connect(30000)
+            channel = ch
+            Thread {
+                val buf = ByteArray(8192)
+                try {
+                    while (!closed) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        if (n > 0) onData(buf.copyOf(n))
+                    }
+                } catch (e: Exception) {
+                    // Sesi ditutup.
+                }
+            }.apply { isDaemon = true }.start()
+        }
+    }
+
+    fun send(bytes: ByteArray) {
+        try {
+            channel?.outputStream?.let { it.write(bytes); it.flush() }
+        } catch (e: Exception) {}
+    }
+
+    fun resize(cols: Int, rows: Int) {
+        try { channel?.setPtySize(cols, rows, cols * 8, rows * 16) } catch (e: Exception) {}
+    }
+
+    fun close() {
+        closed = true
+        try { channel?.disconnect() } catch (e: Exception) {}
+        channel = null
+    }
+}
