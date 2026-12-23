@@ -1,5 +1,7 @@
 import SwiftUI
 import UIKit
+import PhotosUI
+import UniformTypeIdentifiers
 
 // MARK: - AI Chat bawaan (gaya NeoServer)
 //
@@ -153,6 +155,49 @@ struct AIPendingApproval: Identifiable {
     let serverName: String
 }
 
+// Lampiran composer (tombol +): file/foto/video/kamera dari HP.
+// Saat kirim diupload ke ~/workspace/ai-workdir/ di server target,
+// path-nya disisipkan ke pesan; foto juga dikirim sebagai image_url
+// data URL ke model (bila model mendukung vision).
+struct AIAttachment: Identifiable, Equatable {
+    var id = UUID()
+    var name: String
+    var kind: String        // file | photo | video
+    var mime: String
+    var data: Data
+    var sizeText: String {
+        ByteCountFormatter.string(fromByteCount: Int64(data.count),
+                                  countStyle: .file)
+    }
+    var icon: String {
+        switch kind {
+        case "photo": return "photo.fill"
+        case "video": return "video.fill"
+        default: return "doc.fill"
+        }
+    }
+}
+
+struct AIUploadedAttachment {
+    var name: String
+    var path: String
+    var kind: String
+    var imageDataURL: String?
+}
+
+func aiWorkdirName(_ raw: String) -> String {
+    let clean = raw.unicodeScalars.map { scalar -> Character in
+        if CharacterSet.alphanumerics.contains(scalar)
+            || scalar == "." || scalar == "-" || scalar == "_" {
+            return Character(scalar)
+        }
+        return "-"
+    }
+    let name = String(clean).trimmingCharacters(
+        in: CharacterSet(charactersIn: "-."))
+    return name.isEmpty ? "lampiran" : name
+}
+
 @MainActor
 final class AIChatEngine: ObservableObject {
     @Published var session: AISession
@@ -201,8 +246,10 @@ final class AIChatEngine: ObservableObject {
         alat run_script untuk menjalankan perintah shell di server itu. \
         Pakai alat itu untuk memeriksa dan mengerjakan permintaan user, \
         jangan mengarang isi file atau hasil perintah. Perintah harus \
-        non-interaktif dan selesai sendiri. Jawab dalam bahasa yang \
-        dipakai user, ringkas dan jelas.
+        non-interaktif dan selesai sendiri. Lampiran user ada di \
+        /home/hatch/workspace/ai-workdir/ (AI workdir), baca lewat \
+        run_script bila perlu. Jawab dalam bahasa yang dipakai user, \
+        ringkas dan jelas.
         """
         let active = AIStore.skills.filter { $0.enabled }
         if !active.isEmpty {
@@ -217,17 +264,39 @@ final class AIChatEngine: ObservableObject {
         return text
     }
 
-    func send(_ rawText: String, server: HostProfile?) {
-        let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !isRunning else { return }
+    func send(_ rawText: String,
+              attachments: [AIUploadedAttachment] = [],
+              server: HostProfile?) {
+        var text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty || !attachments.isEmpty, !isRunning else { return }
+        if text.isEmpty { text = "Lihat lampiran ini." }
         if session.items.isEmpty {
             session.title = String(text.prefix(48))
         }
         session.serverId = server?.id ?? ""
         session.serverName = server?.name ?? ""
         session.model = AIStore.model
-        session.items.append(AIItem(kind: "user", text: text))
-        appendHistory(["role": "user", "content": text])
+        var display = text
+        if !attachments.isEmpty {
+            display += "\n\nLampiran di AI workdir:"
+            for att in attachments {
+                display += "\n- \(att.path)"
+            }
+        }
+        session.items.append(AIItem(kind: "user", text: display))
+        let images = attachments.compactMap { $0.imageDataURL }
+        if images.isEmpty {
+            appendHistory(["role": "user", "content": display])
+        } else {
+            var parts: [[String: Any]] = [
+                ["type": "text", "text": display],
+            ]
+            for url in images {
+                parts.append(["type": "image_url",
+                              "image_url": ["url": url]])
+            }
+            appendHistory(["role": "user", "content": parts])
+        }
         persist()
         thinking = true
         task = Task { await runLoop(server: server) }
@@ -488,6 +557,16 @@ struct AIChatView: View {
     @State var showSkills = false
     @State var showUsage = false
     @State var modelName: String = AIStore.model
+    @State var attachments: [AIAttachment] = []
+    @State var showAttachSheet = false
+    @State var showPhotoPicker = false
+    @State var showVideoPicker = false
+    @State var showCamera = false
+    @State var photoItem: PhotosPickerItem?
+    @State var videoItem: PhotosPickerItem?
+    @State var attachError: String = ""
+    @State var uploading = false
+    @State var pickerPresenter = TemplatePickerPresenter()
 
     init() {
         let last = AIStore.sessions.first
@@ -518,7 +597,39 @@ struct AIChatView: View {
                 showHistory = false
             }
         }
-        .sheet(isPresented: $showSent) { AISentView() }
+        .sheet(isPresented: $showSent) {
+            AISentView { picked in
+                input = picked
+                showSent = false
+            }
+        }
+        .sheet(isPresented: $showAttachSheet) { attachSheet }
+        .photosPicker(isPresented: $showPhotoPicker,
+                      selection: $photoItem, matching: .images)
+        .photosPicker(isPresented: $showVideoPicker,
+                      selection: $videoItem, matching: .videos)
+        .sheet(isPresented: $showCamera) {
+            AICameraPicker { att in
+                if let att { addAttachment(att) }
+                showCamera = false
+            }
+            .ignoresSafeArea()
+        }
+        .onChange(of: photoItem) { item in
+            guard let item else { return }
+            photoItem = nil
+            Task { await loadPicked(item, kind: "photo") }
+        }
+        .onChange(of: videoItem) { item in
+            guard let item else { return }
+            videoItem = nil
+            Task { await loadPicked(item, kind: "video") }
+        }
+        .alert("Lampiran", isPresented: Binding(
+            get: { !attachError.isEmpty },
+            set: { if !$0 { attachError = "" } })) {
+            Button("OK", role: .cancel) { attachError = "" }
+        } message: { Text(attachError) }
         .sheet(isPresented: $showModelSettings) {
             AIModelSettingsView(modelName: $modelName)
         }
@@ -679,12 +790,55 @@ struct AIChatView: View {
 
     private var composer: some View {
         VStack(spacing: 8) {
+            if !attachments.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(attachments) { att in
+                            HStack(spacing: 6) {
+                                Image(systemName: att.icon)
+                                    .foregroundStyle(Color.teal)
+                                VStack(alignment: .leading, spacing: 0) {
+                                    Text(att.name)
+                                        .font(.caption.bold())
+                                        .lineLimit(1)
+                                    Text(att.sizeText)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Button {
+                                    attachments.removeAll { $0.id == att.id }
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(
+                                Color.teal.opacity(0.15)))
+                        }
+                        if uploading {
+                            ProgressView().controlSize(.small)
+                            Text("Mengupload ke AI workdir…")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
             TextField("Ask about \(server?.name ?? "server")...",
                       text: $input, axis: .vertical)
                 .lineLimit(1...5)
                 .textFieldStyle(.plain)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
+                    Button { showAttachSheet = true } label: {
+                        Image(systemName: "plus")
+                            .font(.subheadline.bold())
+                            .frame(width: 34, height: 34)
+                            .background(Circle().fill(
+                                Color.secondary.opacity(0.18)))
+                    }
                     Menu {
                         Button("/new — chat baru") { newChat() }
                         Button("/plan — mode rencana") {
@@ -752,12 +906,9 @@ struct AIChatView: View {
                                 .foregroundStyle(.white)
                                 .frame(width: 38, height: 38)
                                 .background(Circle().fill(
-                                    input.trimmingCharacters(
-                                        in: .whitespaces).isEmpty
-                                        ? Color.gray : Color.blue))
+                                    canSend ? Color.blue : Color.gray))
                         }
-                        .disabled(input.trimmingCharacters(
-                            in: .whitespaces).isEmpty)
+                        .disabled(!canSend)
                     }
                 }
             }
@@ -783,19 +934,203 @@ struct AIChatView: View {
             active ? Color.blue : Color.secondary.opacity(0.18)))
     }
 
+    private var canSend: Bool {
+        !uploading && (!input.trimmingCharacters(
+            in: .whitespaces).isEmpty || !attachments.isEmpty)
+    }
+
     private func submit() {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        input = ""
-        switch text.lowercased() {
-        case "/new": newChat(); return
-        case "/plan": engine.planMode.toggle(); return
-        case "/model": showModelPopup = true; return
-        case "/skills": showSkills = true; return
-        case "/usage": showUsage = true; return
-        default: break
+        guard !text.isEmpty || !attachments.isEmpty else { return }
+        if attachments.isEmpty {
+            input = ""
+            switch text.lowercased() {
+            case "/new": newChat(); return
+            case "/plan": engine.planMode.toggle(); return
+            case "/model": showModelPopup = true; return
+            case "/skills": showSkills = true; return
+            case "/usage": showUsage = true; return
+            default: break
+            }
+            engine.send(text, server: server)
+            return
         }
-        engine.send(text, server: server)
+        guard let server else {
+            attachError = "Pilih server target dulu dari chip di bawah "
+                + "composer, lampiran diupload ke AI workdir server itu."
+            return
+        }
+        let pending = attachments
+        uploading = true
+        Task {
+            do {
+                let remote = Remote(profile: server)
+                _ = try await remote.execRemote(
+                    "mkdir -p /home/hatch/workspace/ai-workdir")
+                var uploaded: [AIUploadedAttachment] = []
+                for att in pending {
+                    let name = aiWorkdirName(att.name)
+                    let path = "/home/hatch/workspace/ai-workdir/" + name
+                    try await remote.upload(att.data, to: path)
+                    var dataURL: String? = nil
+                    if att.kind == "photo" {
+                        dataURL = "data:\(att.mime);base64,"
+                            + att.data.base64EncodedString()
+                    }
+                    uploaded.append(AIUploadedAttachment(
+                        name: name, path: path, kind: att.kind,
+                        imageDataURL: dataURL))
+                }
+                attachments = []
+                input = ""
+                uploading = false
+                engine.send(text, attachments: uploaded, server: server)
+            } catch {
+                uploading = false
+                attachError = "Upload lampiran ke AI workdir gagal: "
+                    + error.localizedDescription
+                    + " Lampiran tetap di composer, coba lagi."
+            }
+        }
+    }
+
+    private func addAttachment(_ att: AIAttachment) {
+        guard att.data.count <= 100 * 1024 * 1024 else {
+            attachError = "\(att.name) terlalu besar "
+                + "(\(att.sizeText), maks 100 MB)."
+            return
+        }
+        attachments.append(att)
+    }
+
+    private func loadPicked(_ item: PhotosPickerItem,
+                            kind: String) async {
+        do {
+            guard let data = try await item.loadTransferable(
+                type: Data.self) else {
+                attachError = "Gagal membaca \(kind == "photo" ? "foto" : "video") dari Photos."
+                return
+            }
+            let type = item.supportedContentTypes.first
+            let ext = type?.preferredFilenameExtension
+                ?? (kind == "photo" ? "jpg" : "mov")
+            let mime = type?.preferredMIMEType
+                ?? (kind == "photo" ? "image/jpeg" : "video/quicktime")
+            let stamp = Int(Date().timeIntervalSince1970)
+            if kind == "photo",
+               let image = UIImage(data: data),
+               let jpeg = aiJPEGData(image) {
+                addAttachment(AIAttachment(
+                    name: "photo-\(stamp).jpg", kind: kind,
+                    mime: "image/jpeg", data: jpeg))
+            } else {
+                addAttachment(AIAttachment(
+                    name: "\(kind)-\(stamp).\(ext)", kind: kind,
+                    mime: mime, data: data))
+            }
+        } catch {
+            attachError = "Gagal membaca lampiran: "
+                + error.localizedDescription
+        }
+    }
+
+    private func pickFiles() {
+        pickerPresenter.present { urls in
+            for url in urls {
+                do {
+                    let data = try Data(contentsOf: url)
+                    let type = UTType(filenameExtension: url.pathExtension)
+                    let kind: String
+                    if type?.conforms(to: .image) == true {
+                        kind = "photo"
+                    } else if type?.conforms(to: .movie) == true
+                        || type?.conforms(to: .video) == true {
+                        kind = "video"
+                    } else {
+                        kind = "file"
+                    }
+                    if kind == "photo",
+                       let image = UIImage(data: data),
+                       let jpeg = aiJPEGData(image) {
+                        addAttachment(AIAttachment(
+                            name: url.deletingPathExtension()
+                                .lastPathComponent + ".jpg",
+                            kind: kind, mime: "image/jpeg", data: jpeg))
+                    } else {
+                        addAttachment(AIAttachment(
+                            name: url.lastPathComponent, kind: kind,
+                            mime: type?.preferredMIMEType
+                                ?? "application/octet-stream",
+                            data: data))
+                    }
+                } catch {
+                    attachError = "Gagal membaca \(url.lastPathComponent): "
+                        + error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private var attachSheet: some View {
+        VStack(spacing: 4) {
+            attachRow(icon: "doc.fill", color: .blue, title: "File",
+                      subtitle: "Copy a file into the AI workdir") {
+                showAttachSheet = false
+                pickFiles()
+            }
+            attachRow(icon: "photo.fill", color: .green, title: "Photo",
+                      subtitle: "Choose an image from Photos") {
+                showAttachSheet = false
+                showPhotoPicker = true
+            }
+            attachRow(icon: "video.fill", color: .purple, title: "Video",
+                      subtitle: "Choose a video from Photos") {
+                showAttachSheet = false
+                showVideoPicker = true
+            }
+            attachRow(icon: "camera.fill", color: .orange, title: "Camera",
+                      subtitle: "Take a photo or record a video") {
+                showAttachSheet = false
+                if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                    showCamera = true
+                } else {
+                    attachError = "Kamera tidak tersedia di perangkat ini."
+                }
+            }
+            Divider().padding(.vertical, 6)
+            attachRow(icon: "text.bubble.fill", color: .teal,
+                      title: "Sent Messages",
+                      subtitle: "Reuse a message you sent before") {
+                showAttachSheet = false
+                showSent = true
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(16)
+        .presentationDetents([.medium])
+    }
+
+    private func attachRow(icon: String, color: Color, title: String,
+                           subtitle: String,
+                           action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 14) {
+                Image(systemName: icon)
+                    .foregroundStyle(color)
+                    .frame(width: 44, height: 44)
+                    .background(RoundedRectangle(cornerRadius: 12)
+                        .fill(color.opacity(0.18)))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).bold().foregroundStyle(.primary)
+                    Text(subtitle).font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private var modelPopup: some View {
@@ -1044,6 +1379,7 @@ struct AIHistoryView: View {
 
 struct AISentView: View {
     @Environment(\.dismiss) var dismiss
+    var onPick: ((String) -> Void)? = nil
     var sent: [(String, String)] {
         AIStore.sessions.flatMap { session in
             session.items.filter { $0.kind == "user" }
@@ -1058,11 +1394,17 @@ struct AISentView: View {
                         .foregroundStyle(.secondary)
                 }
                 ForEach(Array(sent.enumerated()), id: \.offset) { pair in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(pair.element.1)
-                        Text(pair.element.0)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                    Button {
+                        if let onPick { onPick(pair.element.1) }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(pair.element.1)
+                                .foregroundStyle(.primary)
+                                .multilineTextAlignment(.leading)
+                            Text(pair.element.0)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
             }
@@ -1362,6 +1704,75 @@ struct AIUsageView: View {
             Text(label)
             Spacer()
             Text(value).foregroundStyle(.secondary)
+        }
+    }
+}
+
+
+// Foto dikompres JPEG maks sisi 1568 supaya upload + data URL ke
+// model tidak meledakkan payload.
+func aiJPEGData(_ image: UIImage) -> Data? {
+    let maxSide: CGFloat = 1568
+    let size = image.size
+    let scale = min(1, maxSide / max(size.width, size.height))
+    if scale >= 1 { return image.jpegData(compressionQuality: 0.82) }
+    let target = CGSize(width: size.width * scale,
+                        height: size.height * scale)
+    let renderer = UIGraphicsImageRenderer(size: target)
+    let resized = renderer.image { _ in
+        image.draw(in: CGRect(origin: .zero, size: target))
+    }
+    return resized.jpegData(compressionQuality: 0.82)
+}
+
+struct AICameraPicker: UIViewControllerRepresentable {
+    let onPick: (AIAttachment?) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick) }
+
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let picker = UIImagePickerController()
+        picker.sourceType = .camera
+        picker.mediaTypes = [UTType.image.identifier,
+                             UTType.movie.identifier]
+        picker.videoQuality = .typeMedium
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ controller: UIImagePickerController,
+                                context: Context) {}
+
+    final class Coordinator: NSObject, UIImagePickerControllerDelegate,
+                             UINavigationControllerDelegate {
+        let onPick: (AIAttachment?) -> Void
+        init(onPick: @escaping (AIAttachment?) -> Void) {
+            self.onPick = onPick
+        }
+        func imagePickerController(
+            _ picker: UIImagePickerController,
+            didFinishPickingMediaWithInfo info:
+                [UIImagePickerController.InfoKey: Any]
+        ) {
+            let stamp = Int(Date().timeIntervalSince1970)
+            if let image = info[.originalImage] as? UIImage,
+               let jpeg = aiJPEGData(image) {
+                onPick(AIAttachment(name: "camera-\(stamp).jpg",
+                                    kind: "photo", mime: "image/jpeg",
+                                    data: jpeg))
+            } else if let url = info[.mediaURL] as? URL,
+                      let data = try? Data(contentsOf: url) {
+                onPick(AIAttachment(
+                    name: "camera-\(stamp).\(url.pathExtension)",
+                    kind: "video", mime: "video/quicktime", data: data))
+            } else {
+                onPick(nil)
+            }
+        }
+        func imagePickerControllerDidCancel(
+            _ picker: UIImagePickerController
+        ) {
+            onPick(nil)
         }
     }
 }

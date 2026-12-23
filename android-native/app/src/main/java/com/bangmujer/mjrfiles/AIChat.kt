@@ -1,8 +1,18 @@
 package com.bangmujer.mjrfiles
 
+import android.content.ContentValues
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Bitmap
+import android.net.Uri
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import android.util.Base64
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -25,7 +35,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
@@ -76,6 +92,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
@@ -255,6 +272,30 @@ private suspend fun aiHttp(
     json
 }
 
+// Lampiran composer (tombol +): file/foto/video/kamera dari HP,
+// diupload ke ~/workspace/ai-workdir/ di server target saat kirim.
+data class AIAttachment(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val kind: String, // file | photo | video
+    val mime: String,
+    val data: ByteArray
+)
+
+fun aiWorkdirName(raw: String): String {
+    val clean = raw.map {
+        if (it.isLetterOrDigit() || it == '.' || it == '-' || it == '_') it
+        else '-'
+    }.joinToString("").trim('-', '.')
+    return clean.ifEmpty { "lampiran" }
+}
+
+fun aiSizeText(bytes: Int): String = when {
+    bytes >= 1024 * 1024 -> "%.1f MB".format(bytes / 1048576.0)
+    bytes >= 1024 -> "%.0f KB".format(bytes / 1024.0)
+    else -> "$bytes B"
+}
+
 @Composable
 fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
     val settings = remember { AISettings(store) }
@@ -278,6 +319,106 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
     }
     var job by remember { mutableStateOf<Job?>(null) }
     val listState = rememberLazyListState()
+    val context = LocalContext.current
+    val attachments = remember { mutableStateListOf<AIAttachment>() }
+    var attachError by remember { mutableStateOf("") }
+    var uploading by remember { mutableStateOf(false) }
+    var pendingVideoUri by remember { mutableStateOf<Uri?>(null) }
+
+    fun addAttachment(att: AIAttachment) {
+        if (att.data.size > 100 * 1024 * 1024) {
+            attachError = "${att.name} terlalu besar " +
+                "(${aiSizeText(att.data.size)}, maks 100 MB)."
+            return
+        }
+        attachments.add(att)
+    }
+
+    fun readUri(uri: Uri, kindHint: String) {
+        scope.launch {
+            try {
+                val att = withContext(Dispatchers.IO) {
+                    val resolver = context.contentResolver
+                    var name = ""
+                    resolver.query(uri, null, null, null, null)?.use { c ->
+                        val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0 && c.moveToFirst()) {
+                            name = c.getString(idx) ?: ""
+                        }
+                    }
+                    val mime = resolver.getType(uri)
+                        ?: "application/octet-stream"
+                    val bytes = resolver.openInputStream(uri)?.use {
+                        it.readBytes()
+                    } ?: throw Exception("file kosong/tidak terbaca")
+                    val kind = when {
+                        mime.startsWith("image/") -> "photo"
+                        mime.startsWith("video/") -> "video"
+                        else -> kindHint
+                    }
+                    if (name.isBlank()) {
+                        val ext = mime.substringAfter('/', "bin")
+                            .substringBefore(';')
+                        name = "$kind-${System.currentTimeMillis() / 1000}.$ext"
+                    }
+                    if (kind == "photo") {
+                        val bmp = android.graphics.BitmapFactory
+                            .decodeByteArray(bytes, 0, bytes.size)
+                        if (bmp != null) {
+                            val maxSide = 1568
+                            val scale = minOf(1f, maxSide.toFloat() /
+                                maxOf(bmp.width, bmp.height))
+                            val scaled = if (scale < 1f) {
+                                Bitmap.createScaledBitmap(bmp,
+                                    (bmp.width * scale).toInt(),
+                                    (bmp.height * scale).toInt(), true)
+                            } else bmp
+                            val out = ByteArrayOutputStream()
+                            scaled.compress(Bitmap.CompressFormat.JPEG, 82, out)
+                            val base = name.substringBeforeLast('.', name)
+                            return@withContext AIAttachment(
+                                name = "$base.jpg", kind = kind,
+                                mime = "image/jpeg", data = out.toByteArray())
+                        }
+                    }
+                    AIAttachment(name = name, kind = kind, mime = mime,
+                        data = bytes)
+                }
+                addAttachment(att)
+            } catch (e: Exception) {
+                attachError = "Gagal membaca lampiran: ${e.message}"
+            }
+        }
+    }
+
+    val fileLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris -> uris.forEach { readUri(it, "file") } }
+    val photoLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri -> uri?.let { readUri(it, "photo") } }
+    val videoLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri -> uri?.let { readUri(it, "video") } }
+    val cameraPhotoLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.TakePicturePreview()
+    ) { bmp ->
+        if (bmp != null) {
+            val out = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
+            addAttachment(AIAttachment(
+                name = "camera-${System.currentTimeMillis() / 1000}.jpg",
+                kind = "photo", mime = "image/jpeg",
+                data = out.toByteArray()))
+        }
+    }
+    val cameraVideoLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CaptureVideo()
+    ) { ok ->
+        val uri = pendingVideoUri
+        pendingVideoUri = null
+        if (ok && uri != null) readUri(uri, "video")
+    }
 
     val server = store.profiles.firstOrNull { it.id == serverId }
         ?: store.profiles.firstOrNull()
@@ -307,8 +448,10 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
             "run_script untuk menjalankan perintah shell di server itu. Pakai " +
             "alat itu untuk memeriksa dan mengerjakan permintaan user, jangan " +
             "mengarang isi file atau hasil perintah. Perintah harus " +
-            "non-interaktif dan selesai sendiri. Jawab dalam bahasa yang " +
-            "dipakai user, ringkas dan jelas."
+            "non-interaktif dan selesai sendiri. Lampiran user ada di " +
+            "/home/hatch/workspace/ai-workdir/ (AI workdir), baca lewat " +
+            "run_script bila perlu. Jawab dalam bahasa yang dipakai user, " +
+            "ringkas dan jelas."
         val active = settings.skills().filter { it.enabled }
         if (active.isNotEmpty()) {
             text += "\n\nSkills aktif:\n" + active.joinToString("\n") {
@@ -321,9 +464,12 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
     }
 
     fun send(raw: String) {
-        val text = raw.trim()
-        if (text.isEmpty() || running) return
-        when (text.lowercase()) {
+        val trimmed = raw.trim()
+        if ((trimmed.isEmpty() && attachments.isEmpty()) || running ||
+            uploading) return
+        val pending = attachments.toList()
+        val text = trimmed.ifEmpty { "Lihat lampiran ini." }
+        when (if (pending.isEmpty()) text.lowercase() else "") {
             "/new" -> {
                 loadSession(AISession(serverId = server?.id ?: "",
                     serverName = server?.name ?: "", model = settings.model))
@@ -334,16 +480,70 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
             "/skills" -> { dialog = "skills"; return }
             "/usage" -> { dialog = "usage"; return }
         }
+        if (pending.isNotEmpty() && server == null) {
+            attachError = "Pilih server target dulu dari chip di bawah " +
+                "composer, lampiran diupload ke AI workdir server itu."
+            return
+        }
         if (items.isEmpty()) session.title = text.take(48)
         session.serverId = server?.id ?: ""
         session.serverName = server?.name ?: ""
         session.model = settings.model
-        items.add(AIItem(kind = "user", text = text))
-        session.history.add(JSONObject().put("role", "user")
-            .put("content", text).toString())
-        persist()
         job = scope.launch {
             try {
+                // Upload lampiran ke AI workdir server target dulu;
+                // gagal = pesan tidak dikirim, lampiran tetap di composer.
+                val uploaded = mutableListOf<Triple<String, String, String>>()
+                if (pending.isNotEmpty()) {
+                    uploading = true
+                    try {
+                        val remote = Remote(server!!, store)
+                        remote.run("mkdir -p /home/hatch/workspace/ai-workdir")
+                        for (att in pending) {
+                            val name = aiWorkdirName(att.name)
+                            val path = "/home/hatch/workspace/ai-workdir/$name"
+                            remote.upload(att.data, path)
+                            val dataUrl = if (att.kind == "photo") {
+                                "data:${att.mime};base64," + Base64.encodeToString(
+                                    att.data, Base64.NO_WRAP)
+                            } else ""
+                            uploaded.add(Triple(name, path, dataUrl))
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        attachError = "Upload lampiran ke AI workdir " +
+                            "gagal: ${e.message}. Lampiran tetap di " +
+                            "composer, coba lagi."
+                        return@launch
+                    } finally {
+                        uploading = false
+                    }
+                    attachments.clear()
+                }
+                var display = text
+                if (uploaded.isNotEmpty()) {
+                    display += "\n\nLampiran di AI workdir:" +
+                        uploaded.joinToString("") { "\n- ${it.second}" }
+                }
+                items.add(AIItem(kind = "user", text = display))
+                val images = uploaded.map { it.third }.filter { it.isNotEmpty() }
+                if (images.isEmpty()) {
+                    session.history.add(JSONObject().put("role", "user")
+                        .put("content", display).toString())
+                } else {
+                    val parts = JSONArray()
+                    parts.put(JSONObject().put("type", "text")
+                        .put("text", display))
+                    for (url in images) {
+                        parts.put(JSONObject().put("type", "image_url")
+                            .put("image_url",
+                                JSONObject().put("url", url)))
+                    }
+                    session.history.add(JSONObject().put("role", "user")
+                        .put("content", parts).toString())
+                }
+                persist()
                 val key = settings.apiKey.trim()
                 if (key.isEmpty()) {
                     items.add(AIItem(kind = "error", text = "API Key belum " +
@@ -609,6 +809,64 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
         ) {
             Column(Modifier.padding(12.dp)) {
+                if (attachments.isNotEmpty() || uploading) {
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        for (att in attachments) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = Color(0xFF0D8A8A).copy(alpha = 0.15f)
+                            ) {
+                                Row(
+                                    Modifier.padding(horizontal = 10.dp,
+                                        vertical = 6.dp),
+                                    verticalAlignment =
+                                        Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        when (att.kind) {
+                                            "photo" -> Icons.Filled.Image
+                                            "video" -> Icons.Filled.Videocam
+                                            else -> Icons.Filled.AttachFile
+                                        },
+                                        contentDescription = null,
+                                        tint = Color(0xFF0D8A8A),
+                                        modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Column {
+                                        Text(att.name, maxLines = 1,
+                                            style = MaterialTheme
+                                                .typography.labelMedium,
+                                            fontWeight = FontWeight.Bold)
+                                        Text(aiSizeText(att.data.size),
+                                            style = MaterialTheme
+                                                .typography.labelSmall,
+                                            color = MaterialTheme.colorScheme
+                                                .onSurfaceVariant)
+                                    }
+                                    IconButton(
+                                        onClick = { attachments.remove(att) },
+                                        modifier = Modifier.size(24.dp)
+                                    ) {
+                                        Icon(Icons.Filled.Close,
+                                            contentDescription = "Hapus lampiran",
+                                            modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+                        if (uploading) {
+                            Text("Mengupload ke AI workdir…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme
+                                    .onSurfaceVariant)
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
                 OutlinedTextField(
                     value = input, onValueChange = { input = it },
                     placeholder = {
@@ -622,6 +880,10 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    IconButton(onClick = { dialog = "attach" }) {
+                        Icon(Icons.Filled.Add,
+                            contentDescription = "Lampiran")
+                    }
                     Box {
                         var slashOpen by remember { mutableStateOf(false) }
                         AIChip("/") { slashOpen = true }
@@ -704,7 +966,8 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                     } else {
                         IconButton(
                             onClick = { val t = input; input = ""; send(t) },
-                            enabled = input.isNotBlank()
+                            enabled = !uploading &&
+                                (input.isNotBlank() || attachments.isNotEmpty())
                         ) {
                             Icon(Icons.AutoMirrored.Filled.Send,
                                 contentDescription = "Kirim",
@@ -763,7 +1026,65 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                 sessions.removeAll { it.id == picked.id }
                 settings.saveSessions(sessions)
             }, { dialog = "" })
-        "sent" -> AISentDialog(sessions) { dialog = "" }
+        "sent" -> AISentDialog(sessions, { picked ->
+            input = picked; dialog = ""
+        }) { dialog = "" }
+        "attach" -> AlertDialog(
+            onDismissRequest = { dialog = "" },
+            title = { Text("Lampiran") },
+            text = {
+                Column {
+                    AIAttachRow(Icons.Filled.AttachFile, Color(0xFF2E7CD6),
+                        "File", "Copy a file into the AI workdir") {
+                        dialog = ""
+                        fileLauncher.launch(arrayOf("*/*"))
+                    }
+                    AIAttachRow(Icons.Filled.Image, Color(0xFF43A047),
+                        "Photo", "Choose an image from Photos") {
+                        dialog = ""
+                        photoLauncher.launch("image/*")
+                    }
+                    AIAttachRow(Icons.Filled.Videocam, Color(0xFF8E24AA),
+                        "Video", "Choose a video from Photos") {
+                        dialog = ""
+                        videoLauncher.launch("video/*")
+                    }
+                    AIAttachRow(Icons.Filled.PhotoCamera, Color(0xFFFB8C00),
+                        "Camera", "Take a photo") {
+                        dialog = ""
+                        cameraPhotoLauncher.launch(null)
+                    }
+                    AIAttachRow(Icons.Filled.Videocam, Color(0xFFFB8C00),
+                        "Camera Video", "Record a video") {
+                        dialog = ""
+                        val values = ContentValues().apply {
+                            put(MediaStore.Video.Media.DISPLAY_NAME,
+                                "camera-${System.currentTimeMillis() / 1000}.mp4")
+                            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                        }
+                        val uri = context.contentResolver.insert(
+                            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                            values)
+                        if (uri != null) {
+                            pendingVideoUri = uri
+                            cameraVideoLauncher.launch(uri)
+                        } else {
+                            attachError = "Tidak bisa membuat file video " +
+                                "di MediaStore."
+                        }
+                    }
+                    HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                    AIAttachRow(Icons.Filled.Edit, Color(0xFF0D8A8A),
+                        "Sent Messages",
+                        "Reuse a message you sent before") {
+                        dialog = "sent"
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { dialog = "" }) { Text("Tutup") }
+            }
+        )
         "modelSettings" -> AIModelSettingsDialog(settings, { picked ->
             modelName = picked
         }) { dialog = "" }
@@ -772,6 +1093,42 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         }
         "skills" -> AISkillsDialog(settings) { dialog = "" }
         "usage" -> AIUsageDialog(usage) { dialog = "" }
+    }
+
+    if (attachError.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { attachError = "" },
+            title = { Text("Lampiran") },
+            text = { Text(attachError) },
+            confirmButton = {
+                TextButton(onClick = { attachError = "" }) { Text("OK") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun AIAttachRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    color: Color, title: String, subtitle: String, onClick: () -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth().clickable { onClick() }
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Surface(shape = RoundedCornerShape(12.dp),
+            color = color.copy(alpha = 0.18f)) {
+            Icon(icon, contentDescription = null, tint = color,
+                modifier = Modifier.padding(10.dp).size(24.dp))
+        }
+        Spacer(Modifier.width(14.dp))
+        Column {
+            Text(title, fontWeight = FontWeight.Bold)
+            Text(subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 
@@ -1030,7 +1387,9 @@ private fun AIHistoryDialog(
 }
 
 @Composable
-private fun AISentDialog(sessions: List<AISession>, onDismiss: () -> Unit) {
+private fun AISentDialog(sessions: List<AISession>,
+                         onPick: (String) -> Unit,
+                         onDismiss: () -> Unit) {
     val sent = sessions.flatMap { s ->
         s.items.filter { it.kind == "user" }.map { s.title to it.text }
     }
@@ -1043,7 +1402,9 @@ private fun AISentDialog(sessions: List<AISession>, onDismiss: () -> Unit) {
                     item { Text("Belum ada pesan terkirim.") }
                 }
                 items(sent) { pair ->
-                    Column(Modifier.padding(vertical = 6.dp)) {
+                    Column(Modifier.fillMaxWidth()
+                        .clickable { onPick(pair.second) }
+                        .padding(vertical = 6.dp)) {
                         Text(pair.second)
                         Text(pair.first,
                             style = MaterialTheme.typography.bodySmall,

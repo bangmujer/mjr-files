@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.3.38
+
+- AI Chat composer ada tombol **+** di kiri chip `/` membuka sheet persis NeoServer: **File** (Copy a file into the AI workdir), **Photo** (Choose an image from Photos), **Video** (Choose a video from Photos), **Camera** (Take a photo or record a video), **Sent Messages** (Reuse a message you sent before). Lampiran tampil sebagai chip di atas composer (ikon + nama + ukuran, bisa dihapus sebelum kirim). Saat kirim, file/foto/video diupload ke `~/workspace/ai-workdir/` di server target dan path-nya disisipkan ke pesan supaya AI bisa membacanya via run_script; foto (dikompres JPEG maks sisi 1568) juga dikirim sebagai `image_url` data URL ke model bila model mendukung vision. Upload gagal = pesan tidak dikirim dan lampiran tetap di composer. Sent Messages memilih pesan terkirim sebelumnya untuk dipakai ulang di composer. Maks 100 MB per lampiran. Android: picker file/foto/video, kamera foto + rekam video (MediaStore), sama persis (iOS + Android).
+
 ## v0.3.37
 
 - AI Chat kartu persetujuan "Run this command?" sekarang ada opsi per tool: **Run (tanya setiap kali)** tetap default, atau **Selalu izinkan tool ini (run_script)** — sekali dipilih, tool itu saja tidak ditanya lagi selamanya (tersimpan lokal per tool, tool lain tetap ditanya), bukan semua tool. Chat Settings menampilkan daftar "Tool selalu diizinkan" dengan tombol Cabut per tool dan Reset tanya lagi semua tool. Mode Gas sendiri tetap ada (iOS + Android).
