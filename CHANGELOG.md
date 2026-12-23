@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.3.19 — 2026-12-23
+
+- Menu Script: Impor Folder (Timpa Folder). Seluruh folder
+  termasuk subfolder tersimpan sebagai satu script; Run ke
+  banyak VM menulis semua file ke
+  ~/workspace/bindmount/<folder>/, mencatat active.json, lalu
+  mount --bind folder copy ke folder target. Log keluar
+  langsung per VM dengan daftar file-nya.
+
 ## v0.3.18 — 2026-12-23
 
 - Menu Script: Impor File (.md/.sh) dari Files. File .sh jadi

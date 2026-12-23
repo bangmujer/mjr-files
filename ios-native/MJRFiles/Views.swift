@@ -363,6 +363,19 @@ final class TemplatePickerPresenter: NSObject, UIDocumentPickerDelegate {
         top.present(picker, animated: true)
     }
 
+    func presentFolder(onPick: @escaping ([URL]) -> Void) {
+        self.onPick = onPick
+        let picker = UIDocumentPickerViewController(
+            forOpeningContentTypes: [.folder], asCopy: true)
+        picker.delegate = self
+        picker.allowsMultipleSelection = false
+        guard let top = Self.topViewController() else {
+            self.onPick = nil
+            return
+        }
+        top.present(picker, animated: true)
+    }
+
     func documentPicker(
         _ controller: UIDocumentPickerViewController,
         didPickDocumentsAt urls: [URL]

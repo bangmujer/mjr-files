@@ -1663,8 +1663,17 @@ struct SavedScript: Identifiable, Codable {
     var fileName: String = ""
     var targetPath: String = ""
     var fileContent: String = ""
+    // Script folder: semua file + subfolder, ditimpa sebagai
+    // satu folder (bind mount folder copy ke folder target).
+    var isFolder: Bool = false
+    var folderFiles: [ScriptFile] = []
 
     var isFileScript: Bool { !fileName.isEmpty }
+}
+
+struct ScriptFile: Codable {
+    var relativePath: String
+    var content: String
 }
 
 struct ScriptLibraryView: View {
@@ -1802,6 +1811,14 @@ struct ScriptLibraryView: View {
                         Label("Impor File (.md/.sh)",
                               systemImage: "doc.badge.plus")
                     }
+                    Button {
+                        pickerPresenter.presentFolder { urls in
+                            importFolder(urls)
+                        }
+                    } label: {
+                        Label("Impor Folder (Timpa Folder)",
+                              systemImage: "folder.badge.plus")
+                    }
                 } label: {
                     Image(systemName: "plus")
                 }
@@ -1910,6 +1927,107 @@ struct ScriptLibraryView: View {
             importMessage = "Tidak ada file terpilih."
         }
     }
+
+    func importFolder(_ urls: [URL]) {
+        guard let root = urls.first else { return }
+        let folderName = root.lastPathComponent
+        var files: [ScriptFile] = []
+        var skipped: [String] = []
+        let fm = FileManager.default
+        if let walker = fm.enumerator(
+            at: root, includingPropertiesForKeys: [.isRegularFileKey]) {
+            for case let url as URL in walker {
+                let isFile = (try? url.resourceValues(
+                    forKeys: [.isRegularFileKey]))?.isRegularFile ?? false
+                guard isFile else { continue }
+                let relative = String(url.path.dropFirst(
+                    root.path.count + 1))
+                guard let data = try? Data(contentsOf: url),
+                      data.count <= 2_000_000,
+                      let text = String(data: data, encoding: .utf8)
+                else {
+                    skipped.append(relative)
+                    continue
+                }
+                files.append(ScriptFile(relativePath: relative,
+                                        content: text))
+            }
+        }
+        guard !files.isEmpty else {
+            importMessage = "Folder kosong / tidak ada file teks "
+                + "yang bisa dibaca."
+            return
+        }
+        files.sort { $0.relativePath < $1.relativePath }
+        let script = SavedScript(
+            name: "Timpa Folder \(folderName)", code: "", group: "VM",
+            fileName: folderName, targetPath: "", fileContent: "",
+            isFolder: true, folderFiles: files)
+        scripts.append(script)
+        save()
+        editing = script
+        if !skipped.isEmpty {
+            importMessage = "Dilewati (bukan teks / >2 MB): "
+                + skipped.joined(separator: ", ")
+        }
+    }
+}
+
+// Perintah Timpa folder: tulis semua file+subfolder ke
+// ~/workspace/bindmount/<folder>/, catat active.json, lalu
+// mount --bind folder copy ke folder target.
+func folderTimpaCommand(_ script: SavedScript) -> String {
+    struct Payload: Codable {
+        var folder: String
+        var target: String
+        var files: [ScriptFile]
+    }
+    let payload = Payload(folder: script.fileName,
+                          target: script.targetPath,
+                          files: script.folderFiles)
+    let json = (try? JSONEncoder().encode(payload)) ?? Data()
+    let b64 = json.base64EncodedString()
+    return """
+    cat > /tmp/mjr_patch_folder.py <<'PYEOF'
+    import base64, json, subprocess
+    from pathlib import Path
+    P = json.loads(base64.b64decode("\(b64)"))
+    HOME = Path("/home/hatch")
+    STATE = HOME / "workspace" / "bindmount"
+    COPY = STATE / P["folder"]
+    TARGET = Path(P["target"])
+    assert TARGET.is_absolute(), "TARGET harus path absolut"
+    for f in P["files"]:
+        dest = COPY / f["relativePath"]
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(f["content"])
+    STATE.mkdir(parents=True, exist_ok=True)
+    sj = STATE / "active.json"
+    try:
+        items = json.loads(sj.read_text())
+    except Exception:
+        items = []
+    items = [i for i in items if i.get("path") != str(TARGET)
+             and "\\" not in i.get("path", "")]
+    items.append({"path": str(TARGET), "copy": str(COPY)})
+    sj.write_text(json.dumps(items, indent=2))
+    if not TARGET.exists():
+        TARGET.mkdir(parents=True, exist_ok=True)
+    mounted = subprocess.run(["findmnt", "-rn", "-M", str(TARGET)],
+                             capture_output=True, text=True)
+    if mounted.stdout.strip():
+        subprocess.run(["umount", str(TARGET)], check=True)
+    subprocess.run(["mount", "--bind", str(COPY), str(TARGET)],
+                   check=True)
+    out = subprocess.run(["findmnt", "-rn", "-T", str(TARGET)],
+                         capture_output=True, text=True)
+    print(out.stdout.strip())
+    print("MJR_FOLDER_OK files=%d target=%s" % (len(P["files"]), TARGET))
+    for f in P["files"]:
+        print(" -", f["relativePath"])
+    PYEOF
+    python3 /tmp/mjr_patch_folder.py
+    """
 }
 
 struct ScriptEditor: View {
@@ -1924,7 +2042,28 @@ struct ScriptEditor: View {
                     TextField("Nama script", text: $script.name)
                     TextField("Group (opsional)", text: $script.group)
                 }
-                if script.isFileScript {
+                if script.isFolder {
+                    Section("Folder Timpa") {
+                        LabeledContent("Folder", value: script.fileName)
+                        LabeledContent(
+                            "Copy di VM",
+                            value: "~/workspace/bindmount/\(script.fileName)/")
+                        TextField("Path folder target di VM",
+                                  text: $script.targetPath)
+                            .font(.callout.monospaced())
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                        Text("\(script.folderFiles.count) file termasuk subfolder")
+                            .foregroundStyle(.secondary)
+                    }
+                    Section("Isi Folder") {
+                        ForEach(script.folderFiles,
+                                id: \.relativePath) { file in
+                            Text(file.relativePath)
+                                .font(.caption.monospaced())
+                        }
+                    }
+                } else if script.isFileScript {
                     Section("File Timpa") {
                         LabeledContent("File", value: script.fileName)
                         LabeledContent(
@@ -1968,7 +2107,9 @@ struct ScriptEditor: View {
                         || (script.isFileScript
                             ? script.targetPath.trimmingCharacters(
                                 in: .whitespaces).isEmpty
-                                || script.fileContent.isEmpty
+                                || (script.isFolder
+                                    ? script.folderFiles.isEmpty
+                                    : script.fileContent.isEmpty)
                             : script.code.trimmingCharacters(
                                 in: .whitespacesAndNewlines).isEmpty))
                 }
@@ -1992,7 +2133,18 @@ struct ScriptRunView: View {
     var body: some View {
         NavigationStack {
             List {
-                if script.isFileScript {
+                if script.isFolder {
+                    Section("Folder Timpa") {
+                        LabeledContent("Folder", value: script.fileName)
+                        LabeledContent(
+                            "Copy di VM",
+                            value: "~/workspace/bindmount/\(script.fileName)/")
+                        LabeledContent("Target", value: script.targetPath)
+                            .font(.caption.monospaced())
+                        Text("\(script.folderFiles.count) file termasuk subfolder")
+                            .foregroundStyle(.secondary)
+                    }
+                } else if script.isFileScript {
                     Section("File Timpa") {
                         LabeledContent("File", value: script.fileName)
                         LabeledContent(
@@ -2115,7 +2267,10 @@ struct ScriptRunView: View {
                         do {
                             let remote = Remote(profile: profile)
                             let output: String
-                            if script.isFileScript {
+                            if script.isFolder {
+                                output = try await remote.run(
+                                    folderTimpaCommand(script))
+                            } else if script.isFileScript {
                                 output = try await remote
                                     .patchBindmountFile(
                                         targetPath: script.targetPath,
