@@ -2104,6 +2104,13 @@ struct ScriptLibraryView: View {
                                 }
                                 Spacer()
                                 Button {
+                                    editing = script
+                                } label: {
+                                    Image(systemName: "pencil.circle")
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                Button {
                                     running = script
                                 } label: {
                                     Image(systemName: "play.circle.fill")
@@ -2112,7 +2119,21 @@ struct ScriptLibraryView: View {
                                 .buttonStyle(.plain)
                             }
                             .contentShape(Rectangle())
-                            .onTapGesture { editing = script }
+                            .onTapGesture { running = script }
+                            .contextMenu {
+                                Button {
+                                    running = script
+                                } label: {
+                                    Label("Set Path & Run",
+                                          systemImage: "play.fill")
+                                }
+                                Button {
+                                    editing = script
+                                } label: {
+                                    Label("Edit Script",
+                                          systemImage: "pencil")
+                                }
+                            }
                         }
                         .onDelete { offsets in
                             let targets = offsets.map { filtered[$0].id }
@@ -2134,6 +2155,13 @@ struct ScriptLibraryView: View {
                                     Text(script.name)
                                     Spacer()
                                     Button {
+                                        editing = script
+                                    } label: {
+                                        Image(systemName: "pencil.circle")
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                    Button {
                                         running = script
                                     } label: {
                                         Image(systemName: "play.circle.fill")
@@ -2142,7 +2170,21 @@ struct ScriptLibraryView: View {
                                     .buttonStyle(.plain)
                                 }
                                 .contentShape(Rectangle())
-                                .onTapGesture { editing = script }
+                                .onTapGesture { running = script }
+                                .contextMenu {
+                                    Button {
+                                        running = script
+                                    } label: {
+                                        Label("Set Path & Run",
+                                              systemImage: "play.fill")
+                                    }
+                                    Button {
+                                        editing = script
+                                    } label: {
+                                        Label("Edit Script",
+                                              systemImage: "pencil")
+                                    }
+                                }
                             }
                         }
                     }
@@ -2204,6 +2246,8 @@ struct ScriptLibraryView: View {
         }
         .sheet(item: $running) { script in
             ScriptRunView(script: script)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
         }
         .alert("Impor File", isPresented: Binding(
             get: { importMessage != nil },
@@ -2409,6 +2453,32 @@ func folderTimpaCommand(_ script: SavedScript) -> String {
     """
 }
 
+// Tulis folder dari HP ke copy di VM saja (tanpa mount): dipakai
+// sumber Dari Files untuk script Backup (SRC menunjuk copy ini).
+func folderStagingCommand(folder: String, files: [ScriptFile]) -> String {
+    struct Payload: Codable {
+        var folder: String
+        var files: [ScriptFile]
+    }
+    let payload = Payload(folder: folder, files: files)
+    let json = (try? JSONEncoder().encode(payload)) ?? Data()
+    let b64 = json.base64EncodedString()
+    return """
+    cat > /tmp/mjr_stage_folder.py <<'PYEOF'
+    import base64, json
+    from pathlib import Path
+    P = json.loads(base64.b64decode("\(b64)"))
+    COPY = Path("/home/hatch/workspace/bindmount") / P["folder"]
+    for f in P["files"]:
+        dest = COPY / f["relativePath"]
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(f["content"])
+    print("MJR_STAGING_OK files=%d copy=%s" % (len(P["files"]), COPY))
+    PYEOF
+    python3 /tmp/mjr_stage_folder.py
+    """
+}
+
 struct ScriptEditor: View {
     @Environment(\.dismiss) var dismiss
     @State var script: SavedScript
@@ -2450,7 +2520,7 @@ struct ScriptEditor: View {
                         }
                     }
                 } else if script.isFileScript {
-                    Section("File Timpa") {
+                    Section(prompt) {
                         LabeledContent("File", value: script.fileName)
                         LabeledContent(
                             "Copy di VM",
@@ -2504,6 +2574,279 @@ struct ScriptEditor: View {
     }
 }
 
+
+// MARK: - Variabel path script (SRC=/..., ARCHIVE=/..., TARGET=/...)
+// Path tidak perlu diketik manual di dalam kode: layar Run menampilkan
+// kolom per variabel + tombol Browse penjelajah direktori VM.
+
+struct ScriptPathVar: Identifiable {
+    let name: String
+    let value: String
+    let kind: PathCheckKind
+    var id: String { name }
+}
+
+func scriptPathKind(_ name: String) -> PathCheckKind {
+    if name.contains("ARCHIVE") || name.contains("FILE") { return .any }
+    if name.contains("SRC") || name.contains("TARGET")
+        || name.contains("DEST") || name.contains("DIR")
+        || name.contains("FOLDER") || name.contains("PATH") {
+        return .dir
+    }
+    return .any
+}
+
+/// Ambil assignment VAR=/path di awal baris / setelah ";" dari kode
+/// script. Nilai berisi $ (mis. OUT="$DEST/...") dilewati karena itu
+/// hasil hitungan script, bukan path yang dipilih user.
+func scriptPathVars(in code: String) -> [ScriptPathVar] {
+    let pattern = #"(?:^|[;\n])\s*(?:export\s+)?([A-Z][A-Z0-9_]*)=("[^"]*"|'[^']*'|[^\s;]+)"#
+    guard let regex = try? NSRegularExpression(
+        pattern: pattern, options: [.anchorsMatchLines]) else { return [] }
+    var seen: Set<String> = []
+    var out: [ScriptPathVar] = []
+    let range = NSRange(code.startIndex..., in: code)
+    for match in regex.matches(in: code, range: range) {
+        guard let nameRange = Range(match.range(at: 1), in: code),
+              let valueRange = Range(match.range(at: 2), in: code)
+        else { continue }
+        let name = String(code[nameRange])
+        var value = String(code[valueRange])
+        if value.count >= 2,
+           (value.hasPrefix("\"") && value.hasSuffix("\""))
+            || (value.hasPrefix("'") && value.hasSuffix("'")) {
+            value = String(value.dropFirst().dropLast())
+        }
+        guard value.hasPrefix("/") || value.hasPrefix("~/"),
+              !value.contains("$"), !seen.contains(name) else { continue }
+        seen.insert(name)
+        out.append(ScriptPathVar(name: name, value: value,
+                                 kind: scriptPathKind(name)))
+    }
+    return out
+}
+
+/// Ganti nilai VAR=... di kode dengan pilihan user (dikutip aman),
+/// tanpa mengubah kode script yang tersimpan.
+func applyScriptPathVars(_ code: String,
+                         values: [String: String]) -> String {
+    var result = code
+    for (name, value) in values {
+        let pattern = #"((?:^|[;\n])\s*(?:export\s+)?"#
+            + name + #"=)("[^"]*"|'[^']*'|[^\s;]+)"#
+        guard let regex = try? NSRegularExpression(
+            pattern: pattern, options: [.anchorsMatchLines]) else { continue }
+        let quoted = "'" + value.replacingOccurrences(
+            of: "'", with: "'\\''") + "'"
+        let template = "$1" + quoted
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "$", with: "\\$")
+        result = regex.stringByReplacingMatches(
+            in: result,
+            range: NSRange(result.startIndex..., in: result),
+            withTemplate: template)
+    }
+    return result
+}
+
+func parentRemotePath(_ path: String) -> String {
+    var trimmed = path
+    while trimmed.count > 1 && trimmed.hasSuffix("/") {
+        trimmed.removeLast()
+    }
+    guard let slash = trimmed.lastIndex(of: "/"), slash != trimmed.startIndex
+    else { return "/" }
+    return String(trimmed[..<slash])
+}
+
+/// Penjelajah direktori VM (ls) untuk memilih path: navigasi folder,
+/// breadcrumb, naik folder, ketik manual tetap bisa.
+struct RemotePathPickerView: View {
+    let profile: HostProfile
+    let kind: PathCheckKind
+    let onPick: (String) -> Void
+    @Environment(\.dismiss) var dismiss
+    @State var path: String
+    @State var entries: [FileEntry] = []
+    @State var loading = false
+    @State var errorText: String?
+    @State var manual = ""
+
+    init(profile: HostProfile, startPath: String, kind: PathCheckKind,
+         onPick: @escaping (String) -> Void) {
+        self.profile = profile
+        self.kind = kind
+        self.onPick = onPick
+        let start: String
+        if startPath.hasPrefix("/") {
+            let lower = startPath.lowercased()
+            let archiveExt = [".tar.gz", ".tgz", ".tar.xz", ".tar.bz2",
+                              ".tar", ".zip", ".gz", ".7z", ".rar", ".md"]
+            start = archiveExt.contains(where: { lower.hasSuffix($0) })
+                ? parentRemotePath(startPath) : startPath
+        } else {
+            start = "/home/hatch"
+        }
+        _path = State(initialValue: start)
+    }
+
+    var crumbs: [(name: String, path: String)] {
+        var out: [(String, String)] = [("/", "/")]
+        var current = ""
+        for part in path.split(separator: "/") {
+            current += "/" + part
+            out.append((String(part), current))
+        }
+        return out
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Path manual") {
+                    TextField(path, text: $manual)
+                        .font(.caption.monospaced())
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                    HStack {
+                        Button("Pergi") {
+                            let target = manual.trimmingCharacters(
+                                in: .whitespaces)
+                            if target.hasPrefix("/") {
+                                path = target
+                                load()
+                            }
+                        }
+                        .disabled(!manual.hasPrefix("/"))
+                        Spacer()
+                        Button("Pakai path ini") {
+                            let target = manual.trimmingCharacters(
+                                in: .whitespaces)
+                            onPick(target.isEmpty ? path : target)
+                            dismiss()
+                        }
+                    }
+                }
+                Section {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 4) {
+                            ForEach(Array(crumbs.enumerated()),
+                                    id: \.offset) { _, crumb in
+                                Button(crumb.name) {
+                                    path = crumb.path
+                                    load()
+                                }
+                                .font(.caption.monospaced())
+                                if crumb.path != path {
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                    if path != "/" {
+                        Button {
+                            path = parentRemotePath(path)
+                            load()
+                        } label: {
+                            Label(".. (naik folder)",
+                                  systemImage: "arrow.up.left")
+                        }
+                    }
+                    if loading {
+                        HStack {
+                            ProgressView().controlSize(.small)
+                            Text("Memuat \(path) di \(profile.name)…")
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if let errorText {
+                        Text(errorText).foregroundStyle(.red)
+                            .font(.caption)
+                    } else if entries.isEmpty {
+                        Text("Folder kosong")
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(entries) { entry in
+                        Button {
+                            if entry.isDir {
+                                path = entry.path
+                                load()
+                            } else if kind != .dir {
+                                onPick(entry.path)
+                                dismiss()
+                            }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: entry.isDir
+                                      ? "folder.fill" : "doc")
+                                    .foregroundStyle(entry.isDir
+                                                     ? .blue : .secondary)
+                                Text(entry.name)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Spacer()
+                                if entry.isDir {
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                } else {
+                                    Text(ByteCountFormatter.string(
+                                        fromByteCount: entry.size,
+                                        countStyle: .file))
+                                        .font(.caption.monospaced())
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .disabled(!entry.isDir && kind == .dir)
+                    }
+                } header: {
+                    Text("\(profile.name) · \(path)")
+                        .font(.caption.monospaced())
+                } footer: {
+                    Text(kind == .dir
+                         ? "Ketuk folder untuk masuk, lalu Pilih Folder Ini."
+                         : "Ketuk folder untuk masuk, ketuk file untuk memilihnya, atau Pilih Folder Ini.")
+                }
+            }
+            .navigationTitle("Pilih Path")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Batal") { dismiss() }
+                }
+                if kind != .file {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Pilih Folder Ini") {
+                            onPick(path)
+                            dismiss()
+                        }
+                    }
+                }
+            }
+            .onAppear { load() }
+        }
+    }
+
+    func load() {
+        loading = true
+        errorText = nil
+        let target = path
+        Task {
+            do {
+                let listed = try await Remote(profile: profile)
+                    .list(target)
+                entries = listed
+            } catch {
+                entries = []
+                errorText = "Gagal ls \(target): "
+                    + error.localizedDescription
+            }
+            loading = false
+        }
+    }
+}
+
 struct ScriptRunView: View {
     @EnvironmentObject var store: Store
     @Environment(\.dismiss) var dismiss
@@ -2513,20 +2856,241 @@ struct ScriptRunView: View {
     @State var running = false
     @State var log = ""
     @State var activeNames: Set<String> = []
+    // Nilai path pilihan user per variabel (SRC/ARCHIVE/TARGET/...),
+    // tidak mengubah kode script tersimpan; nilai terakhir diingat.
+    @State var pathValues: [String: String] = [:]
+    @State var targetValue = ""
+    @State var browsing: ScriptPathVar?
+    @State var pathsLoaded = false
+    // Sumber Dari Files HP untuk kolom ARCHIVE/SRC: folder diimpor
+    // (file teks + subfolder) atau file arsip diupload ke VM.
+    @State var fromFiles = false
+    @State var hpFolderName = ""
+    @State var hpFiles: [ScriptFile] = []
+    @State var hpArchiveName = ""
+    @State var hpArchiveData: Data?
+    @State var hpMessage: String?
+    @State var pickerPresenter = TemplatePickerPresenter()
 
     var servers: [HostProfile] { store.profiles.filter { !$0.isApi } }
+    var pathVars: [ScriptPathVar] {
+        script.isFileScript ? [] : scriptPathVars(in: script.code)
+    }
+    var browseProfile: HostProfile? {
+        servers.first { selected.contains($0.id) } ?? servers.first
+    }
+    var sourceVar: ScriptPathVar? {
+        pathVars.first { $0.name == "ARCHIVE" }
+            ?? pathVars.first { $0.name == "SRC" }
+    }
+    var hpReady: Bool { !hpFiles.isEmpty || hpArchiveData != nil }
+    var pathsReady: Bool {
+        if script.isFileScript {
+            return !targetValue.trimmingCharacters(
+                in: .whitespaces).isEmpty
+        }
+        return pathVars.allSatisfy {
+            if fromFiles && $0.name == sourceVar?.name {
+                return hpReady
+            }
+            return !(pathValues[$0.name] ?? $0.value)
+                .trimmingCharacters(in: .whitespaces).isEmpty
+        }
+    }
+
+    var prompt: String {
+        let names = Set(pathVars.map(\.name))
+        if script.isFolder || names.contains("ARCHIVE") {
+            return "Mau timpa folder apa? Path-nya apa?"
+        }
+        if script.isFileScript {
+            return "Mau timpa file apa? Path-nya apa?"
+        }
+        if names.contains("SRC") {
+            return "Mau backup folder apa? Path-nya apa?"
+        }
+        return "Set path lalu Run"
+    }
+
+    func loadLastPaths() {
+        guard !pathsLoaded else { return }
+        pathsLoaded = true
+        targetValue = script.targetPath
+        for pathVar in pathVars {
+            pathValues[pathVar.name] = pathVar.value
+        }
+        let key = "script_path_values_\(script.id)"
+        if let data = UserDefaults.standard.data(forKey: key),
+           let saved = try? JSONDecoder().decode(
+               [String: String].self, from: data) {
+            for (name, value) in saved where !value.isEmpty {
+                if name == "TARGET" && script.isFileScript {
+                    targetValue = value
+                } else if pathValues[name] != nil {
+                    pathValues[name] = value
+                }
+            }
+        }
+    }
+
+    func saveLastPaths() {
+        var saved = pathValues
+        if script.isFileScript { saved["TARGET"] = targetValue }
+        if let data = try? JSONEncoder().encode(saved) {
+            UserDefaults.standard.set(
+                data, forKey: "script_path_values_\(script.id)")
+        }
+    }
+
+    @ViewBuilder
+    func pathRow(label: String, value: Binding<String>,
+                 kind: PathCheckKind) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label).font(.caption.bold())
+                .foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                TextField("/path/di/vm", text: value)
+                    .font(.caption.monospaced())
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                Button {
+                    browsing = ScriptPathVar(
+                        name: label, value: value.wrappedValue,
+                        kind: kind)
+                } label: {
+                    Label("Browse", systemImage: "folder")
+                        .font(.caption)
+                }
+                .buttonStyle(.bordered)
+                .disabled(browseProfile == nil)
+            }
+        }
+    }
+
+    @ViewBuilder
+    func sourcePicker() -> some View {
+        if let source = sourceVar {
+            VStack(alignment: .leading, spacing: 6) {
+                Picker("Sumber \(source.name)", selection: $fromFiles) {
+                    Text("Dari VM").tag(false)
+                    Text("Dari Files").tag(true)
+                }
+                .pickerStyle(.segmented)
+                if fromFiles {
+                    HStack(spacing: 8) {
+                        Button {
+                            pickerPresenter.presentFolder { urls in
+                                importHpFolder(urls)
+                            }
+                        } label: {
+                            Label("Impor Folder",
+                                  systemImage: "folder.badge.plus")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.bordered)
+                        Button {
+                            pickerPresenter.present { urls in
+                                importHpArchive(urls)
+                            }
+                        } label: {
+                            Label("Impor File Arsip",
+                                  systemImage: "doc.badge.plus")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    if !hpFiles.isEmpty {
+                        Label("Folder Files: \(hpFolderName) "
+                              + "(\(hpFiles.count) file)",
+                              systemImage: "folder.fill")
+                            .font(.caption).foregroundStyle(.green)
+                    } else if hpArchiveData != nil {
+                        Label("File Files: \(hpArchiveName)",
+                              systemImage: "doc.fill")
+                            .font(.caption).foregroundStyle(.green)
+                    }
+                    if let hpMessage {
+                        Text(hpMessage).font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                    Text(source.name == "ARCHIVE"
+                         ? "Folder HP ditimpa ke TARGET; file arsip HP diupload ke ~/workspace/backup-erofs/ lalu di-restore."
+                         : "Folder/file HP ditulis ke VM dulu, SRC menunjuk copy-nya.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    func importHpFolder(_ urls: [URL]) {
+        guard let root = urls.first else { return }
+        var files: [ScriptFile] = []
+        var skipped: [String] = []
+        let fm = FileManager.default
+        if let walker = fm.enumerator(
+            at: root, includingPropertiesForKeys: [.isRegularFileKey]) {
+            for case let url as URL in walker {
+                let isFile = (try? url.resourceValues(
+                    forKeys: [.isRegularFileKey]))?.isRegularFile ?? false
+                guard isFile else { continue }
+                let relative = String(url.path.dropFirst(
+                    root.path.count + 1))
+                guard let data = try? Data(contentsOf: url),
+                      data.count <= 2_000_000,
+                      let text = String(data: data, encoding: .utf8)
+                else {
+                    skipped.append(relative)
+                    continue
+                }
+                files.append(ScriptFile(relativePath: relative,
+                                        content: text))
+            }
+        }
+        guard !files.isEmpty else {
+            hpMessage = "Folder kosong / tidak ada file teks "
+                + "yang bisa dibaca."
+            return
+        }
+        files.sort { $0.relativePath < $1.relativePath }
+        hpFolderName = root.lastPathComponent
+            .replacingOccurrences(of: "/", with: "_")
+        hpFiles = files
+        hpArchiveName = ""
+        hpArchiveData = nil
+        hpMessage = skipped.isEmpty ? nil
+            : "Dilewati (bukan teks / >2 MB): "
+                + skipped.joined(separator: ", ")
+    }
+
+    func importHpArchive(_ urls: [URL]) {
+        guard let url = urls.first else { return }
+        guard let data = try? Data(contentsOf: url) else {
+            hpMessage = "File tidak bisa dibaca."
+            return
+        }
+        guard data.count <= 200_000_000 else {
+            hpMessage = "File arsip >200 MB, terlalu besar."
+            return
+        }
+        hpArchiveName = url.lastPathComponent
+            .replacingOccurrences(of: "/", with: "_")
+        hpArchiveData = data
+        hpFolderName = ""
+        hpFiles = []
+        hpMessage = nil
+    }
 
     var body: some View {
         NavigationStack {
             List {
                 if script.isFolder {
-                    Section("Folder Timpa") {
+                    Section(prompt) {
                         LabeledContent("Folder", value: script.fileName)
                         LabeledContent(
                             "Copy di VM",
                             value: "~/workspace/bindmount/\(script.fileName)/")
-                        LabeledContent("Target", value: script.targetPath)
-                            .font(.caption.monospaced())
+                        pathRow(label: "TARGET", value: $targetValue,
+                                kind: .dir)
                         Text("\(script.folderFiles.count) file termasuk subfolder")
                             .foregroundStyle(.secondary)
                     }
@@ -2536,12 +3100,34 @@ struct ScriptRunView: View {
                         LabeledContent(
                             "Copy di VM",
                             value: "~/workspace/bindmount/\(script.fileName)")
-                        LabeledContent("Target", value: script.targetPath)
-                            .font(.caption.monospaced())
+                        pathRow(label: "TARGET", value: $targetValue,
+                                kind: .file)
                     }
                 } else {
-                    Section("Code") {
-                        Text(script.code).font(.caption.monospaced())
+                    if !pathVars.isEmpty {
+                        Section(prompt) {
+                            ForEach(pathVars) { pathVar in
+                                pathRow(
+                                    label: pathVar.name,
+                                    value: Binding(
+                                        get: {
+                                            pathValues[pathVar.name]
+                                                ?? pathVar.value
+                                        },
+                                        set: {
+                                            pathValues[pathVar.name] = $0
+                                        }),
+                                    kind: pathVar.kind)
+                                if pathVar.name == sourceVar?.name {
+                                    sourcePicker()
+                                }
+                            }
+                            Text(browseProfile.map {
+                                "Browse membuka direktori \($0.name) (server terpilih pertama). Klik Set & Run, script langsung bekerja; kode tidak diubah."
+                            } ?? "Tambah akun SFTP/VPS dulu untuk Browse.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
                 Section("Jalankan di server") {
@@ -2626,17 +3212,64 @@ struct ScriptRunView: View {
                     Button("Tutup") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(running ? "Menjalankan…" : "Run") { run() }
-                        .disabled(running || selected.isEmpty)
+                    Button(running ? "Menjalankan…" : "Set & Run") {
+                        run()
+                    }
+                    .disabled(running || selected.isEmpty
+                              || !pathsReady)
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                Button {
+                    run()
+                } label: {
+                    Label(running ? "Menjalankan…" : "Set & Run",
+                          systemImage: "play.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(running || selected.isEmpty || !pathsReady)
+                .padding(.horizontal)
+                .padding(.vertical, 8)
+                .background(.bar)
+            }
+            .onAppear { loadLastPaths() }
+            .sheet(item: $browsing) { pathVar in
+                if let profile = browseProfile {
+                    RemotePathPickerView(
+                        profile: profile,
+                        startPath: pathVar.value,
+                        kind: pathVar.kind
+                    ) { picked in
+                        if script.isFileScript
+                            && pathVar.name == "TARGET" {
+                            targetValue = picked
+                        } else {
+                            pathValues[pathVar.name] = picked
+                        }
+                        saveLastPaths()
+                    }
                 }
             }
         }
     }
 
     func run() {
+        saveLastPaths()
         running = true
         results = []
         log = ""
+        let chosenValues = pathValues
+        let hpFromFiles = fromFiles
+        let hpSourceName = sourceVar?.name
+        let hpFolder = hpFolderName
+        let hpFolderFiles = hpFiles
+        let hpArchive = hpArchiveName
+        let hpData = hpArchiveData
+        let chosenTarget = targetValue.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        let vars = pathVars
         let targets = servers.filter { selected.contains($0.id) }
         activeNames = Set(targets.map(\.name))
         for profile in targets {
@@ -2658,9 +3291,7 @@ struct ScriptRunView: View {
                             // shell biasa tanpa targetPath jalan
                             // seperti biasa.
                             var prefix = ""
-                            let target = script.targetPath
-                                .trimmingCharacters(
-                                    in: .whitespacesAndNewlines)
+                            let target = chosenTarget
                             if (script.isFolder || script.isFileScript)
                                 && !target.isEmpty {
                                 do {
@@ -2679,15 +3310,125 @@ struct ScriptRunView: View {
                             }
                             let output: String
                             if script.isFolder {
+                                var folderScript = script
+                                folderScript.targetPath = chosenTarget
                                 output = try await remote.run(
-                                    folderTimpaCommand(script))
+                                    folderTimpaCommand(folderScript))
                             } else if script.isFileScript {
                                 output = try await remote
                                     .patchBindmountFile(
-                                        targetPath: script.targetPath,
+                                        targetPath: chosenTarget,
                                         content: script.fileContent)
                             } else {
-                                output = try await remote.run(script.code)
+                                var effective = chosenValues
+                                var hpOutput: String?
+                                // Sumber Dari Files HP: folder
+                                // ditimpa ke TARGET (folderTimpa)
+                                // atau ditulis ke copy untuk SRC;
+                                // file arsip diupload dulu ke
+                                // ~/workspace/backup-erofs/.
+                                if hpFromFiles, let source = hpSourceName {
+                                    if !hpFolderFiles.isEmpty {
+                                        prefix += "Sumber: folder Files "
+                                            + "\(hpFolder) "
+                                            + "(\(hpFolderFiles.count) file)\n"
+                                        if let targetVar = vars.first(
+                                            where: { $0.name == "TARGET" }) {
+                                            let target = (chosenValues["TARGET"]
+                                                ?? targetVar.value)
+                                                .trimmingCharacters(
+                                                    in: .whitespaces)
+                                            do {
+                                                _ = try await remote
+                                                    .requirePath(
+                                                        target, kind: .dir)
+                                            } catch {
+                                                return (profile.name,
+                                                    prefix
+                                                    + "Cek path TARGET="
+                                                    + "\(target) … TIDAK ADA "
+                                                    + "— dibatalkan\n"
+                                                    + error
+                                                        .localizedDescription,
+                                                    false)
+                                            }
+                                            prefix += "Cek path TARGET="
+                                                + "\(target) … ADA\n"
+                                            let folderScript = SavedScript(
+                                                name: "Timpa Folder "
+                                                    + hpFolder,
+                                                code: "", group: "VM",
+                                                fileName: hpFolder,
+                                                targetPath: target,
+                                                isFolder: true,
+                                                folderFiles: hpFolderFiles)
+                                            hpOutput = try await remote.run(
+                                                folderTimpaCommand(
+                                                    folderScript))
+                                        } else {
+                                            _ = try await remote.run(
+                                                folderStagingCommand(
+                                                    folder: hpFolder,
+                                                    files: hpFolderFiles))
+                                            effective[source] =
+                                                "/home/hatch/workspace/"
+                                                + "bindmount/\(hpFolder)"
+                                            prefix += "Folder Files ditulis "
+                                                + "ke copy "
+                                                + "\(effective[source] ?? "")\n"
+                                        }
+                                    } else if let data = hpData {
+                                        let dest = "/home/hatch/workspace/"
+                                            + "backup-erofs/\(hpArchive)"
+                                        _ = try await remote.run(
+                                            "mkdir -p /home/hatch/"
+                                            + "workspace/backup-erofs")
+                                        try await remote.upload(
+                                            data, to: dest)
+                                        effective[source] = dest
+                                        prefix += "Sumber: file Files "
+                                            + "\(hpArchive) diupload ke "
+                                            + "\(dest)\n"
+                                    }
+                                }
+                                if let hpOutput {
+                                    output = hpOutput
+                                } else {
+                                    // Cek path pilihan ada dulu di VM
+                                    // ini (DEST dilewati: dibuat
+                                    // script mkdir -p; sumber folder
+                                    // Files baru ditulis). TIDAK ADA
+                                    // = batal, VM lain tetap jalan.
+                                    for pathVar in vars
+                                    where pathVar.name != "DEST"
+                                        && !(hpFromFiles
+                                             && !hpFolderFiles.isEmpty
+                                             && pathVar.name
+                                                == hpSourceName) {
+                                        let value = (effective[pathVar.name]
+                                            ?? pathVar.value)
+                                            .trimmingCharacters(
+                                                in: .whitespaces)
+                                        do {
+                                            _ = try await remote.requirePath(
+                                                value, kind: pathVar.kind)
+                                        } catch {
+                                            return (profile.name,
+                                                    prefix
+                                                    + "Cek path \(pathVar.name)="
+                                                    + "\(value) … TIDAK ADA "
+                                                    + "— dibatalkan\n"
+                                                    + error.localizedDescription,
+                                                    false)
+                                        }
+                                        prefix += "Cek path \(pathVar.name)="
+                                            + "\(value) … ADA\n"
+                                    }
+                                    output = try await remote.run(
+                                        applyScriptPathVars(
+                                            script.code,
+                                            values: effective))
+                                }
                             }
                             return (profile.name, prefix + output, true)
                         } catch {

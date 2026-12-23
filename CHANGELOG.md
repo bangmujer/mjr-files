@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.3.32
+
+- Script: path tidak perlu diketik manual di dalam kode. Klik baris script atau ▶ muncul pop-up "Mau timpa/backup folder apa? Path-nya apa?" — kolom path terisi nilai terakhir, pilih VM, klik Set & Run langsung script bekerja (cek path ada dulu, log keluar); Edit Script tetap ada lewat tombol pensil/long-press. Pop-up mendeteksi variabel path di script (`SRC=`, `ARCHIVE=`, `TARGET=`, `DEST=`, pola `VAR=/path` di awal baris/setelah `;`, termasuk script buatan user) dan menampilkan kolom per variabel terisi nilai sekarang, bisa diedit, plus tombol Browse membuka penjelajah direktori VM (ls) dari server terpilih pertama: navigasi folder, breadcrumb, naik folder, ketik path manual tetap bisa; SRC/TARGET memilih folder, ARCHIVE memilih file arsip/folder. Nilai pilihan menggantikan `VAR=...` saat Run per VM terpilih tanpa mengubah kode tersimpan, nilai terakhir diingat per script, dan cek path ada dulu tetap jalan sebelum gas (DEST dilewati karena dibuat script dengan `mkdir -p`). Script file/folder Timpa: Path target di Run juga bisa diedit + Browse yang sama (iOS + Android).
+- Script pop-up: kolom sumber (`ARCHIVE`/`SRC`) ada pilihan sumber **Dari VM** (Browse direktori VM) atau **Dari Files** (picker HP): folder HP diimpor (file teks + subfolder) lalu Set & Run menulisnya ke copy di VM terpilih dan bind-mount menimpa TARGET (untuk Backup, SRC menunjuk copy-nya); file arsip HP diupload ke `~/workspace/backup-erofs/` di VM lalu di-restore dari situ. Nama folder/file HP terpilih tampil di pop-up (iOS + Android).
+
 ## v0.3.31
 
 - Fix compile Android run #271: `Remote.kt:996 Unresolved reference 'session'` — variabel lokal `session` menaungi properti dan `this.session` di dalam `withContext` menunjuk CoroutineScope. Lokal diganti `sess`, properti `session` sekarang benar terisi sehingga Close sesi terminal Android benar-benar disconnect.

@@ -7,6 +7,9 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -2651,7 +2654,7 @@ private fun ScriptRow(
     onRun: () -> Unit,
     onDelete: () -> Unit
 ) {
-    Card(onClick = onEdit, shape = RoundedCornerShape(14.dp)) {
+    Card(onClick = onRun, shape = RoundedCornerShape(14.dp)) {
         Row(
             Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -2713,6 +2716,13 @@ private fun ScriptRow(
                             .padding(horizontal = 7.dp, vertical = 2.dp)
                     )
                 }
+            }
+            IconButton(onClick = onEdit) {
+                Icon(
+                    Icons.Filled.Edit,
+                    contentDescription = "Edit script",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
             IconButton(onClick = onRun) {
                 Icon(
@@ -2993,6 +3003,371 @@ private data class ScriptRunResult(
     val ok: Boolean
 )
 
+
+
+@Composable
+private fun ScriptPathRow(
+    label: String,
+    value: String,
+    browseEnabled: Boolean,
+    onValueChange: (String) -> Unit,
+    onBrowse: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = true,
+                placeholder = { Text("/path/di/vm") },
+                textStyle = MaterialTheme.typography.bodySmall.copy(
+                    fontFamily = FontFamily.Monospace
+                ),
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedButton(
+                enabled = browseEnabled,
+                onClick = onBrowse
+            ) {
+                Icon(
+                    Icons.Filled.FolderOpen,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("Browse")
+            }
+        }
+    }
+}
+
+// Variabel path script (SRC=/..., ARCHIVE=/..., TARGET=/...): path
+// dipilih dari kolom + Browse direktori VM di layar Run, tidak perlu
+// diketik manual di dalam kode script.
+private data class ScriptPathVar(
+    val name: String,
+    val value: String,
+    val kind: PathKind
+)
+
+private fun scriptPathKind(name: String): PathKind = when {
+    name.contains("ARCHIVE") || name.contains("FILE") -> PathKind.ANY
+    name.contains("SRC") || name.contains("TARGET") ||
+        name.contains("DEST") || name.contains("DIR") ||
+        name.contains("FOLDER") || name.contains("PATH") -> PathKind.DIR
+    else -> PathKind.ANY
+}
+
+private fun parseScriptPathVars(code: String): List<ScriptPathVar> {
+    val regex = Regex(
+        """(?m)(?:^|[;\n])\s*(?:export\s+)?([A-Z][A-Z0-9_]*)=("[^"]*"|'[^']*'|[^\s;]+)"""
+    )
+    val seen = mutableSetOf<String>()
+    val out = mutableListOf<ScriptPathVar>()
+    for (match in regex.findAll(code)) {
+        val name = match.groupValues[1]
+        var value = match.groupValues[2]
+        if (value.length >= 2 &&
+            ((value.startsWith("\"") && value.endsWith("\"")) ||
+                (value.startsWith("'") && value.endsWith("'")))
+        ) {
+            value = value.substring(1, value.length - 1)
+        }
+        if (!(value.startsWith("/") || value.startsWith("~/")) ||
+            value.contains('$') || !seen.add(name)
+        ) continue
+        out.add(ScriptPathVar(name, value, scriptPathKind(name)))
+    }
+    return out
+}
+
+private fun applyScriptPathVars(
+    code: String,
+    values: Map<String, String>
+): String {
+    var result = code
+    for ((name, value) in values) {
+        val regex = Regex(
+            """(?m)((?:^|[;\n])\s*(?:export\s+)?""" + name +
+                """=)("[^"]*"|'[^']*'|[^\s;]+)"""
+        )
+        val quoted = "'" + value.replace("'", "'\\''") + "'"
+        result = regex.replace(result) { it.groupValues[1] + quoted }
+    }
+    return result
+}
+
+private fun parentRemotePath(path: String): String {
+    var trimmed = path
+    while (trimmed.length > 1 && trimmed.endsWith("/")) {
+        trimmed = trimmed.dropLast(1)
+    }
+    val slash = trimmed.lastIndexOf('/')
+    return if (slash <= 0) "/" else trimmed.substring(0, slash)
+}
+
+/** Penjelajah direktori VM (ls) untuk memilih path script. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RemotePathPickerDialog(
+    store: AppStore,
+    profile: HostProfile,
+    startPath: String,
+    kind: PathKind,
+    onDismiss: () -> Unit,
+    onPick: (String) -> Unit
+) {
+    val archiveExt = listOf(
+        ".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".tar",
+        ".zip", ".gz", ".7z", ".rar", ".md"
+    )
+    var path by remember {
+        mutableStateOf(
+            when {
+                !startPath.startsWith("/") -> "/home/hatch"
+                archiveExt.any { startPath.lowercase().endsWith(it) } ->
+                    parentRemotePath(startPath)
+                else -> startPath
+            }
+        )
+    }
+    var entries by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
+    var loading by remember { mutableStateOf(false) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+    var manual by remember { mutableStateOf("") }
+
+    LaunchedEffect(path) {
+        loading = true
+        errorText = null
+        try {
+            entries = Remote(profile, store).list(path)
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            entries = emptyList()
+            errorText = "Gagal ls $path: ${e.message}"
+        }
+        loading = false
+    }
+
+    val crumbs = buildList {
+        add("/" to "/")
+        var current = ""
+        for (part in path.split('/').filter { it.isNotEmpty() }) {
+            current += "/$part"
+            add(part to current)
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Pilih Path") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "${profile.name} · $path",
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    crumbs.forEachIndexed { index, (name, crumbPath) ->
+                        if (index > 0) {
+                            Icon(
+                                Icons.Filled.ChevronRight,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                        TextButton(onClick = { path = crumbPath }) {
+                            Text(name, fontFamily = FontFamily.Monospace)
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = manual,
+                    onValueChange = { manual = it },
+                    label = { Text("Path manual") },
+                    placeholder = { Text(path) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        enabled = manual.trim().startsWith("/"),
+                        onClick = { path = manual.trim() }
+                    ) { Text("Pergi") }
+                    OutlinedButton(onClick = {
+                        onPick(manual.trim().ifEmpty { path })
+                    }) { Text("Pakai path ini") }
+                }
+                if (loading) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            Modifier.size(18.dp), strokeWidth = 2.dp
+                        )
+                        Text("Memuat $path di ${profile.name}…")
+                    }
+                }
+                errorText?.let {
+                    Text(
+                        it,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                    if (path != "/") {
+                        item {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable { path = parentRemotePath(path) }
+                                    .padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    Icons.Filled.ArrowUpward,
+                                    contentDescription = null
+                                )
+                                Text(".. (naik folder)")
+                            }
+                        }
+                    }
+                    if (!loading && entries.isEmpty() && errorText == null) {
+                        item {
+                            Text(
+                                "Folder kosong",
+                                color = MaterialTheme.colorScheme
+                                    .onSurfaceVariant
+                            )
+                        }
+                    }
+                    items(entries, key = { it.path }) { entry ->
+                        val selectable = entry.isDir || kind != PathKind.DIR
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = selectable) {
+                                    if (entry.isDir) path = entry.path
+                                    else onPick(entry.path)
+                                }
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                if (entry.isDir) Icons.Filled.Folder
+                                else Icons.Filled.Description,
+                                contentDescription = null,
+                                tint = if (entry.isDir) Color(0xFF2E7CD6)
+                                else MaterialTheme.colorScheme
+                                    .onSurfaceVariant
+                            )
+                            Text(
+                                entry.name,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                color = if (selectable) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme
+                                        .onSurfaceVariant
+                                }
+                            )
+                            if (entry.isDir) {
+                                Icon(
+                                    Icons.Filled.ChevronRight,
+                                    contentDescription = null
+                                )
+                            } else {
+                                Text(
+                                    formatSize(entry.size),
+                                    fontFamily = FontFamily.Monospace,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme
+                                        .onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+                Text(
+                    if (kind == PathKind.DIR) {
+                        "Ketuk folder untuk masuk, lalu Pilih Folder Ini."
+                    } else {
+                        "Ketuk folder untuk masuk, ketuk file untuk " +
+                            "memilihnya, atau Pilih Folder Ini."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            if (kind != PathKind.FILE) {
+                TextButton(onClick = { onPick(path) }) {
+                    Text("Pilih Folder Ini")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Batal") }
+        }
+    )
+}
+
+// Tulis folder dari HP ke copy di VM saja (tanpa mount): sumber
+// Dari Files untuk script Backup (SRC menunjuk copy ini).
+private fun folderStagingCommand(
+    folder: String,
+    files: List<ScriptFile>
+): String {
+    val payload = JSONObject()
+        .put("folder", folder)
+        .put("files", JSONArray().also { arr ->
+            for (f in files) {
+                arr.put(
+                    JSONObject()
+                        .put("relativePath", f.relativePath)
+                        .put("content", f.content)
+                )
+            }
+        })
+    val b64 = Base64.encodeToString(
+        payload.toString().toByteArray(Charsets.UTF_8), Base64.NO_WRAP
+    )
+    return """
+cat > /tmp/mjr_stage_folder.py <<'STAGE_EOF'
+import base64, json
+from pathlib import Path
+P = json.loads(base64.b64decode("$b64"))
+COPY = Path("/home/hatch/workspace/bindmount") / P["folder"]
+for f in P["files"]:
+    dest = COPY / f["relativePath"]
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(f["content"])
+print("MJR_STAGING_OK files=%d copy=%s" % (len(P["files"]), COPY))
+STAGE_EOF
+python3 /tmp/mjr_stage_folder.py
+""".trimIndent()
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ScriptRunScreen(
@@ -3009,10 +3384,154 @@ private fun ScriptRunScreen(
     var log by remember(script.id) { mutableStateOf("") }
     var running by remember(script.id) { mutableStateOf(false) }
     var copied by remember(script.id) { mutableStateOf(false) }
+    // Nilai path pilihan user per variabel (SRC/ARCHIVE/TARGET/...),
+    // tidak mengubah kode script tersimpan; nilai terakhir diingat.
+    val pathVars = remember(script.id) {
+        if (script.isFileScript) emptyList()
+        else parseScriptPathVars(script.code)
+    }
+    val pathPrefs = remember {
+        context.getSharedPreferences("script_paths", Context.MODE_PRIVATE)
+    }
+    var pathValues by remember(script.id) {
+        val saved = pathPrefs.getString(script.id, null)
+            ?.lines()?.mapNotNull { line ->
+                val eq = line.indexOf('=')
+                if (eq > 0) line.substring(0, eq) to
+                    line.substring(eq + 1) else null
+            }?.toMap() ?: emptyMap()
+        mutableStateOf(
+            pathVars.associate { it.name to (saved[it.name] ?: it.value) }
+        )
+    }
+    var targetValue by remember(script.id) {
+        val saved = pathPrefs.getString(script.id, null)
+            ?.lines()?.firstOrNull { it.startsWith("TARGET=") }
+            ?.substringAfter('=')
+        mutableStateOf(
+            if (script.isFileScript && !saved.isNullOrEmpty()) saved
+            else script.targetPath
+        )
+    }
+    var browsing by remember(script.id) {
+        mutableStateOf<ScriptPathVar?>(null)
+    }
+    // Sumber Dari Files HP untuk kolom ARCHIVE/SRC.
+    var fromFiles by remember(script.id) { mutableStateOf(false) }
+    var hpFolderName by remember(script.id) { mutableStateOf("") }
+    var hpFiles by remember(script.id) {
+        mutableStateOf<List<ScriptFile>>(emptyList())
+    }
+    var hpArchiveName by remember(script.id) { mutableStateOf("") }
+    var hpArchiveBytes by remember(script.id) {
+        mutableStateOf<ByteArray?>(null)
+    }
+    var hpMessage by remember(script.id) { mutableStateOf<String?>(null) }
+    val hpFolderLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    importScriptFolder(context, uri)
+                }
+                val imported = result.scripts.firstOrNull()
+                if (imported != null) {
+                    hpFolderName = imported.fileName.replace("/", "_")
+                    hpFiles = imported.folderFiles
+                    hpArchiveName = ""
+                    hpArchiveBytes = null
+                }
+                hpMessage = result.message
+            }
+        }
+    }
+    val hpArchiveLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val loaded = withContext(Dispatchers.IO) {
+                    try {
+                        val name = context.contentResolver.query(
+                            uri,
+                            arrayOf(OpenableColumns.DISPLAY_NAME),
+                            null, null, null
+                        )?.use { cursor ->
+                            if (cursor.moveToFirst()) cursor.getString(0)
+                            else null
+                        } ?: uri.lastPathSegment ?: "arsip"
+                        val bytes = context.contentResolver
+                            .openInputStream(uri)?.use { it.readBytes() }
+                        name to bytes
+                    } catch (e: Exception) {
+                        null to null
+                    }
+                }
+                val bytes = loaded.second
+                when {
+                    bytes == null ->
+                        hpMessage = "File tidak bisa dibaca."
+                    bytes.size > 200_000_000 ->
+                        hpMessage = "File arsip >200 MB, terlalu besar."
+                    else -> {
+                        hpArchiveName = (loaded.first ?: "arsip")
+                            .replace("/", "_")
+                        hpArchiveBytes = bytes
+                        hpFolderName = ""
+                        hpFiles = emptyList()
+                        hpMessage = null
+                    }
+                }
+            }
+        }
+    }
+    val browseProfile = servers.firstOrNull { selected.contains(it.id) }
+        ?: servers.firstOrNull()
+    val prompt = when {
+        script.isFolder || pathVars.any { it.name == "ARCHIVE" } ->
+            "Mau timpa folder apa? Path-nya apa?"
+        script.isFileScript -> "Mau timpa file apa? Path-nya apa?"
+        pathVars.any { it.name == "SRC" } ->
+            "Mau backup folder apa? Path-nya apa?"
+        else -> "Set path lalu Run"
+    }
+    val sourceVar = pathVars.firstOrNull { it.name == "ARCHIVE" }
+        ?: pathVars.firstOrNull { it.name == "SRC" }
+    val hpReady = hpFiles.isNotEmpty() || hpArchiveBytes != null
+    val pathsReady = if (script.isFileScript) {
+        targetValue.isNotBlank()
+    } else {
+        pathVars.all {
+            if (fromFiles && it.name == sourceVar?.name) hpReady
+            else (pathValues[it.name] ?: it.value).isNotBlank()
+        }
+    }
+
+    fun saveLastPaths() {
+        val values = if (script.isFileScript) {
+            mapOf("TARGET" to targetValue)
+        } else pathValues
+        pathPrefs.edit()
+            .putString(
+                script.id,
+                values.entries.joinToString("\n") { "${it.key}=${it.value}" }
+            )
+            .apply()
+    }
 
     fun run() {
         val targets = servers.filter { selected.contains(it.id) }
         if (targets.isEmpty() || running) return
+        saveLastPaths()
+        val chosenValues = pathValues
+        val chosenTarget = targetValue.trim()
+        val hpFromFiles = fromFiles
+        val hpSourceName = sourceVar?.name
+        val hpFolder = hpFolderName
+        val hpFolderFiles = hpFiles
+        val hpArchive = hpArchiveName
+        val hpBytes = hpArchiveBytes
         running = true
         copied = false
         results = emptyList()
@@ -3032,7 +3551,7 @@ private fun ScriptRunScreen(
                             val checkLog: String?
                             val targetOk: Boolean
                             if (script.isFolder || script.isFileScript) {
-                                val target = script.targetPath.trim()
+                                val target = chosenTarget
                                 val kind = if (script.isFolder) PathKind.DIR else PathKind.FILE
                                 val check = remote.checkPath(target, kind)
                                 targetOk = check.satisfies(kind)
@@ -3053,18 +3572,166 @@ private fun ScriptRunScreen(
                                     ok = false
                                 )
                             } else {
-                                val output = when {
-                                    script.isFolder -> remote.patchBindmountFolder(script)
-                                    script.isFileScript -> remote.patchBindmountFile(
-                                        script.targetPath, script.fileContent
-                                    )
-                                    else -> remote.run(script.code)
+                                // Script shell ber-variabel path: cek
+                                // path pilihan ada dulu di VM ini
+                                // (DEST dilewati, dibuat script dengan
+                                // mkdir -p). TIDAK ADA = batal untuk
+                                // VM ini, VM lain tetap jalan.
+                                val logs = mutableListOf<String>()
+                                checkLog?.let { logs.add(it) }
+                                var pathFailed: String? = null
+                                var effective = chosenValues
+                                var hpOutput: String? = null
+                                // Sumber Dari Files HP: folder
+                                // ditimpa ke TARGET, atau ditulis
+                                // ke copy untuk SRC; file arsip
+                                // diupload ke backup-erofs dulu.
+                                if (!script.isFileScript && hpFromFiles &&
+                                    hpSourceName != null
+                                ) {
+                                    if (hpFolderFiles.isNotEmpty()) {
+                                        logs.add(
+                                            "Sumber: folder Files " +
+                                                "$hpFolder " +
+                                                "(${hpFolderFiles.size} file)"
+                                        )
+                                        val targetVar = pathVars
+                                            .firstOrNull {
+                                                it.name == "TARGET"
+                                            }
+                                        if (targetVar != null) {
+                                            val target = (
+                                                chosenValues["TARGET"]
+                                                    ?: targetVar.value
+                                                ).trim()
+                                            val check = remote.checkPath(
+                                                target, PathKind.DIR
+                                            )
+                                            if (check.satisfies(
+                                                    PathKind.DIR
+                                                )
+                                            ) {
+                                                logs.add(
+                                                    "Cek path TARGET=" +
+                                                        "$target ADA"
+                                                )
+                                                hpOutput = remote
+                                                    .patchBindmountFolder(
+                                                        script.copy(
+                                                            fileName =
+                                                                hpFolder,
+                                                            targetPath =
+                                                                target,
+                                                            isFolder = true,
+                                                            folderFiles =
+                                                                hpFolderFiles
+                                                        )
+                                                    )
+                                            } else {
+                                                pathFailed =
+                                                    "Cek path TARGET=" +
+                                                        "$target TIDAK ADA " +
+                                                        "— dibatalkan"
+                                            }
+                                        } else {
+                                            remote.run(
+                                                folderStagingCommand(
+                                                    hpFolder,
+                                                    hpFolderFiles
+                                                )
+                                            )
+                                            val copyPath =
+                                                "/home/hatch/workspace/" +
+                                                    "bindmount/$hpFolder"
+                                            effective = effective +
+                                                (hpSourceName to copyPath)
+                                            logs.add(
+                                                "Folder Files ditulis " +
+                                                    "ke copy $copyPath"
+                                            )
+                                        }
+                                    } else if (hpBytes != null) {
+                                        val dest =
+                                            "/home/hatch/workspace/" +
+                                                "backup-erofs/$hpArchive"
+                                        remote.run(
+                                            "mkdir -p /home/hatch/" +
+                                                "workspace/backup-erofs"
+                                        )
+                                        remote.upload(hpBytes, dest)
+                                        effective = effective +
+                                            (hpSourceName to dest)
+                                        logs.add(
+                                            "Sumber: file Files " +
+                                                "$hpArchive diupload " +
+                                                "ke $dest"
+                                        )
+                                    }
                                 }
-                                ScriptRunResult(
-                                    profile.name,
-                                    listOfNotNull(checkLog, output).joinToString("\n"),
-                                    ok = true
-                                )
+                                if (!script.isFileScript &&
+                                    hpOutput == null &&
+                                    pathFailed == null
+                                ) {
+                                    for (pathVar in pathVars) {
+                                        if (pathVar.name == "DEST") continue
+                                        if (hpFromFiles &&
+                                            hpFolderFiles.isNotEmpty() &&
+                                            pathVar.name == hpSourceName
+                                        ) continue
+                                        val value = (
+                                            effective[pathVar.name]
+                                                ?: pathVar.value
+                                            ).trim()
+                                        val check = remote.checkPath(
+                                            value, pathVar.kind
+                                        )
+                                        if (check.satisfies(pathVar.kind)) {
+                                            logs.add(
+                                                "Cek path ${pathVar.name}=" +
+                                                    "$value ADA"
+                                            )
+                                        } else {
+                                            pathFailed =
+                                                "Cek path ${pathVar.name}=" +
+                                                    "$value TIDAK ADA " +
+                                                    "— dibatalkan"
+                                            break
+                                        }
+                                    }
+                                }
+                                if (pathFailed != null) {
+                                    ScriptRunResult(
+                                        profile.name,
+                                        (logs + pathFailed)
+                                            .joinToString("\n"),
+                                        ok = false
+                                    )
+                                } else {
+                                    val output = hpOutput ?: when {
+                                        script.isFolder ->
+                                            remote.patchBindmountFolder(
+                                                script.copy(
+                                                    targetPath = chosenTarget
+                                                )
+                                            )
+                                        script.isFileScript ->
+                                            remote.patchBindmountFile(
+                                                chosenTarget,
+                                                script.fileContent
+                                            )
+                                        else -> remote.run(
+                                            applyScriptPathVars(
+                                                script.code, effective
+                                            )
+                                        )
+                                    }
+                                    ScriptRunResult(
+                                        profile.name,
+                                        (logs + output)
+                                            .joinToString("\n"),
+                                        ok = true
+                                    )
+                                }
                             }
                         } catch (e: Exception) {
                             if (e is kotlinx.coroutines.CancellationException) throw e
@@ -3088,15 +3755,50 @@ private fun ScriptRunScreen(
         }
     }
 
+    browsing?.let { pathVar ->
+        browseProfile?.let { profile ->
+            RemotePathPickerDialog(
+                store = store,
+                profile = profile,
+                startPath = pathVar.value,
+                kind = pathVar.kind,
+                onDismiss = { browsing = null },
+                onPick = { picked ->
+                    if (script.isFileScript && pathVar.name == "TARGET") {
+                        targetValue = picked
+                    } else {
+                        pathValues = pathValues + (pathVar.name to picked)
+                    }
+                    browsing = null
+                    saveLastPaths()
+                }
+            )
+        }
+    }
+
     Scaffold(
         topBar = {
             SubTopBar(script.name, onBack) {
                 TextButton(
-                    enabled = !running && selected.isNotEmpty(),
+                    enabled = !running && selected.isNotEmpty() &&
+                        pathsReady,
                     onClick = { run() }
                 ) {
-                    Text(if (running) "Menjalankan…" else "Run")
+                    Text(if (running) "Menjalankan…" else "Set & Run")
                 }
+            }
+        },
+        bottomBar = {
+            Button(
+                onClick = { run() },
+                enabled = !running && selected.isNotEmpty() && pathsReady,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+            ) {
+                Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                Spacer(Modifier.width(6.dp))
+                Text(if (running) "Menjalankan…" else "Set & Run")
             }
         }
     ) { padding ->
@@ -3113,10 +3815,21 @@ private fun ScriptRunScreen(
                     ) {
                         when {
                             script.isFolder -> {
-                                Text("Folder Timpa", style = MaterialTheme.typography.titleSmall)
+                                Text(prompt, style = MaterialTheme.typography.titleSmall)
                                 StatRow("Folder", script.fileName)
                                 StatRow("Copy di VM", "~/workspace/bindmount/${script.fileName}/")
-                                StatRow("Target", script.targetPath)
+                                ScriptPathRow(
+                                    label = "TARGET",
+                                    value = targetValue,
+                                    browseEnabled = browseProfile != null,
+                                    onValueChange = { targetValue = it },
+                                    onBrowse = {
+                                        browsing = ScriptPathVar(
+                                            "TARGET", targetValue,
+                                            PathKind.DIR
+                                        )
+                                    }
+                                )
                                 Text(
                                     "${script.folderFiles.size} file termasuk subfolder",
                                     style = MaterialTheme.typography.bodySmall,
@@ -3124,18 +3837,187 @@ private fun ScriptRunScreen(
                                 )
                             }
                             script.isFileScript -> {
-                                Text("File Timpa", style = MaterialTheme.typography.titleSmall)
+                                Text(prompt, style = MaterialTheme.typography.titleSmall)
                                 StatRow("File", script.fileName)
                                 StatRow("Copy di VM", "~/workspace/bindmount/${script.fileName}")
-                                StatRow("Target", script.targetPath)
+                                ScriptPathRow(
+                                    label = "TARGET",
+                                    value = targetValue,
+                                    browseEnabled = browseProfile != null,
+                                    onValueChange = { targetValue = it },
+                                    onBrowse = {
+                                        browsing = ScriptPathVar(
+                                            "TARGET", targetValue,
+                                            PathKind.FILE
+                                        )
+                                    }
+                                )
                             }
                             else -> {
-                                Text("Code", style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    script.code,
-                                    fontFamily = FontFamily.Monospace,
-                                    style = MaterialTheme.typography.bodySmall
-                                )
+                                if (pathVars.isNotEmpty()) {
+                                    Text(
+                                        prompt,
+                                        style = MaterialTheme.typography
+                                            .titleSmall
+                                    )
+                                    pathVars.forEach { pathVar ->
+                                        ScriptPathRow(
+                                            label = pathVar.name,
+                                            value = pathValues[pathVar.name]
+                                                ?: pathVar.value,
+                                            browseEnabled =
+                                                browseProfile != null,
+                                            onValueChange = {
+                                                pathValues = pathValues +
+                                                    (pathVar.name to it)
+                                            },
+                                            onBrowse = {
+                                                browsing = pathVar.copy(
+                                                    value = pathValues[
+                                                        pathVar.name]
+                                                        ?: pathVar.value
+                                                )
+                                            }
+                                        )
+                                        if (pathVar.name ==
+                                            sourceVar?.name
+                                        ) {
+                                            SingleChoiceSegmentedButtonRow(
+                                                Modifier.fillMaxWidth()
+                                            ) {
+                                                SegmentedButton(
+                                                    selected = !fromFiles,
+                                                    onClick = {
+                                                        fromFiles = false
+                                                    },
+                                                    shape =
+                                                        SegmentedButtonDefaults
+                                                            .itemShape(0, 2)
+                                                ) { Text("Dari VM") }
+                                                SegmentedButton(
+                                                    selected = fromFiles,
+                                                    onClick = {
+                                                        fromFiles = true
+                                                    },
+                                                    shape =
+                                                        SegmentedButtonDefaults
+                                                            .itemShape(1, 2)
+                                                ) { Text("Dari Files") }
+                                            }
+                                            if (fromFiles) {
+                                                Row(
+                                                    horizontalArrangement =
+                                                        Arrangement
+                                                            .spacedBy(8.dp)
+                                                ) {
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            hpFolderLauncher
+                                                                .launch(null)
+                                                        }
+                                                    ) {
+                                                        Text("Impor Folder")
+                                                    }
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            hpArchiveLauncher
+                                                                .launch(
+                                                                    arrayOf(
+                                                                        "*/*"
+                                                                    )
+                                                                )
+                                                        }
+                                                    ) {
+                                                        Text(
+                                                            "Impor File " +
+                                                                "Arsip"
+                                                        )
+                                                    }
+                                                }
+                                                if (hpFiles.isNotEmpty()) {
+                                                    Text(
+                                                        "Folder Files: " +
+                                                            "$hpFolderName " +
+                                                            "(${hpFiles.size}" +
+                                                            " file)",
+                                                        style =
+                                                            MaterialTheme
+                                                                .typography
+                                                                .bodySmall,
+                                                        color = Color(
+                                                            0xFF2E7D32
+                                                        )
+                                                    )
+                                                } else if (
+                                                    hpArchiveBytes != null
+                                                ) {
+                                                    Text(
+                                                        "File Files: " +
+                                                            hpArchiveName,
+                                                        style =
+                                                            MaterialTheme
+                                                                .typography
+                                                                .bodySmall,
+                                                        color = Color(
+                                                            0xFF2E7D32
+                                                        )
+                                                    )
+                                                }
+                                                hpMessage?.let {
+                                                    Text(
+                                                        it,
+                                                        style =
+                                                            MaterialTheme
+                                                                .typography
+                                                                .bodySmall,
+                                                        color = Color(
+                                                            0xFFEF6C00
+                                                        )
+                                                    )
+                                                }
+                                                Text(
+                                                    if (pathVar.name ==
+                                                        "ARCHIVE"
+                                                    ) {
+                                                        "Folder HP ditimpa " +
+                                                            "ke TARGET; " +
+                                                            "file arsip HP " +
+                                                            "diupload ke " +
+                                                            "~/workspace/" +
+                                                            "backup-erofs/ " +
+                                                            "lalu di-restore."
+                                                    } else {
+                                                        "Folder/file HP " +
+                                                            "ditulis ke VM " +
+                                                            "dulu, SRC " +
+                                                            "menunjuk " +
+                                                            "copy-nya."
+                                                    },
+                                                    style = MaterialTheme
+                                                        .typography
+                                                        .bodySmall,
+                                                    color = MaterialTheme
+                                                        .colorScheme
+                                                        .onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        browseProfile?.let {
+                                            "Browse membuka direktori " +
+                                                "${it.name} (server terpilih " +
+                                                "pertama). Nilai pilihan " +
+                                                "dipakai saat Set & Run, " +
+                                                "script tidak diubah."
+                                        } ?: "Tambah akun SFTP/VPS dulu " +
+                                            "untuk Browse.",
+                                        style = MaterialTheme.typography
+                                            .bodySmall,
+                                        color = MaterialTheme.colorScheme
+                                            .onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     }
