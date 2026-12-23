@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.3.48
+
+- Reasoning model AI Chat tidak lagi memenuhi layar sebagai paragraf jawaban: field reasoning terpisah dari provider (`reasoning_content`/`reasoning`/`thinking` OpenAI-compatible termasuk DeepSeek/Qwen, thinking block + `thinking_delta` Claude, part `thought` Gemini) dipisah dari content sejak streaming maupun respons JSON utuh, tampil sebagai pill ringkas abu terlipat default "Thinking n.n s · n baris" (live "Thinking… · n baris"), ketuk untuk expand isi reasoning, ketuk lagi melipat. Reasoning disimpan sebagai item sesi terpisah supaya tampil ulang, dan tidak dikirim balik ke provider sebagai assistant content (field reasoning dibuang dari message history). Provider/model yang mencampur reasoning ke content tanpa field terpisah tidak ditebak pemotongannya; system prompt sekarang meminta model tidak menulis reasoning/monolog internal ("The user says...", "Let me check...") di jawaban akhir. Jawaban akhir tetap markdown rapi seperti sebelumnya.
+- Composer AI Chat: tombol + fixed di kiri dan tombol kirim/stop fixed di kanan, tidak ikut kegeser lagi; hanya chip tengah (/ , Plan, Skills, chip server SFTP, chip token) yang scroll horizontal, dengan fade di kedua tepi area scroll dan chip pertama tidak kepotong (iOS + Android).
+
 ## v0.3.47
 
 - Fix compile run #288 dua platform, tanpa ubah fitur. Android: `activeSkills` di AI Chat tadinya `val` lokal bergustom getter (properti lokal Kotlin tidak boleh punya getter, memicu Unresolved get/return prohibited/must be initialized) diganti fungsi `activeSkills()`; definisi tool `browser_action` kurang satu kurung tutup sehingga `.put(panelToolDef(...))` menempel ke JSONObject (no candidate put + syntax error) ditambah kurungnya. iOS: interpolasi string multi-baris di PanelsViews (query cPanel/Cloudflare + S3) diekstrak jadi variabel `encoded` sebelum string-nya; operator range `..<` di awal baris lanjutan di AIMarkdown/AIProviders (spasi operator tidak konsisten, Expected ',' separator) ditulis sebaris dengan operand-nya. Pola sama diaudit di semua file Swift/Kotlin terkait dan bersih (iOS + Android).

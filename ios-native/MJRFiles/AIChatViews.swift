@@ -20,7 +20,7 @@ struct AISkill: Identifiable, Codable, Equatable {
 
 struct AIItem: Identifiable, Codable, Equatable {
     var id = UUID().uuidString
-    var kind: String            // user | assistant | tool | error
+    var kind: String            // user | assistant | tool | error | reasoning
     var tool: String? = nil     // run_script | web_search | web_fetch | browser_action
     var text: String = ""
     var script: String = ""
@@ -336,6 +336,11 @@ func aiMessageContentText(_ message: [String: Any]) -> String {
         text = s
     } else if let parts = message["content"] as? [[String: Any]] {
         for part in parts {
+            let partType = (part["type"] as? String) ?? ""
+            if partType == "thinking" || partType == "reasoning"
+                || (part["thought"] as? Bool) == true {
+                continue  // reasoning dipisah, bukan jawaban
+            }
             if let t = part["text"] as? String {
                 text += t
             } else if let img = part["image_url"] as? [String: Any],
@@ -359,6 +364,31 @@ func aiMessageContentText(_ message: [String: Any]) -> String {
         }
     }
     return text.trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+// Reasoning terpisah dari jawaban: field reasoning_content/
+// reasoning/thinking, atau content part thought/thinking (Gemini/
+// Claude). Provider yang mencampur reasoning ke content tanpa
+// field terpisah tidak ditebak-tebak pemotongannya.
+func aiMessageReasoningText(_ message: [String: Any]) -> String {
+    for key in ["reasoning_content", "reasoning", "thinking"] {
+        if let v = message[key] as? String,
+           !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return v.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+    var out = ""
+    if let parts = message["content"] as? [[String: Any]] {
+        for part in parts {
+            let partType = (part["type"] as? String) ?? ""
+            if partType == "thinking" || partType == "reasoning"
+                || (part["thought"] as? Bool) == true {
+                out += (part["thinking"] as? String)
+                    ?? (part["text"] as? String) ?? ""
+            }
+        }
+    }
+    return out.trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
 func aiUsageInt(_ u: [String: Any], _ key: String) -> Int? {
@@ -391,6 +421,9 @@ final class AIChatEngine: ObservableObject {
     // Teks jawaban yang sedang streaming (dirender markdown
     // langsung; fence/tabel belum tertutup tetap rapi).
     @Published var streamingText: String = ""
+    // Reasoning yang sedang streaming; tampil pill terlipat,
+    // tidak dicampur ke streamingText/jawaban.
+    @Published var streamingReasoning: String = ""
 
     var activeSkills: [AISkill] {
         if let ids = session.skillIds {
@@ -461,7 +494,10 @@ final class AIChatEngine: ObservableObject {
         non-interaktif dan selesai sendiri. Lampiran user ada di \
         /home/hatch/workspace/ai-workdir/ (AI workdir), baca lewat \
         run_script bila perlu. Jawab dalam bahasa yang dipakai user, \
-        ringkas dan jelas.
+        ringkas dan jelas. Jangan menulis reasoning, monolog \
+        internal, atau rencana berpikir ("The user says...", "Let me \
+        check...") di jawaban akhir; langsung sampaikan hasil atau \
+        tindakanmu.
         """
         let active = activeSkills
         if !active.isEmpty {
@@ -527,6 +563,7 @@ final class AIChatEngine: ObservableObject {
         defer {
             thinking = false
             streamingText = ""
+            streamingReasoning = ""
             liveTool = nil
             liveToolState = ""
             persist()
@@ -554,7 +591,7 @@ final class AIChatEngine: ObservableObject {
             }
             thinking = false
             guard let choices = reply["choices"] as? [[String: Any]],
-                  let message = choices.first?["message"] as? [String: Any]
+                  var message = choices.first?["message"] as? [String: Any]
             else {
                 session.items.append(AIItem(
                     kind: "error",
@@ -562,8 +599,23 @@ final class AIChatEngine: ObservableObject {
                         + "Cek Base URL dan nama model di Model Settings."))
                 return
             }
+            // Reasoning disimpan terpisah sebagai item terlipat;
+            // tidak dikirim balik sebagai assistant content.
+            let reasoning = ((reply["reasoning"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let reasoningSecs = (reply["reasoning_seconds"]
+                as? Double) ?? 0
+            for k in ["reasoning_content", "reasoning", "thinking"] {
+                message.removeValue(forKey: k)
+            }
             appendHistory(message)
             streamingText = ""
+            streamingReasoning = ""
+            if !reasoning.isEmpty {
+                session.items.append(AIItem(
+                    kind: "reasoning", text: reasoning,
+                    duration: reasoningSecs))
+            }
             let toolCalls = (message["tool_calls"] as? [[String: Any]]) ?? []
             let content = aiMessageContentText(message)
             if toolCalls.isEmpty || planMode {
@@ -695,12 +747,21 @@ final class AIChatEngine: ObservableObject {
             }
         }
         streamingText = ""
+        streamingReasoning = ""
+        let callStart = Date()
         let reply = try await aiCallProvider(
             system: systemPrompt(server: server), history: history,
             tools: planMode ? nil : aiToolDefinitions(), key: key,
             onText: { [weak self] text in
                 Task { @MainActor in self?.streamingText = text }
+            },
+            onReasoning: { [weak self] text in
+                Task { @MainActor in
+                    self?.streamingReasoning = text
+                }
             })
+        let reasoningSecs = reply.reasoning.isEmpty
+            ? 0 : Date().timeIntervalSince(callStart)
         // Hanya angka usage resmi server. Tidak ada usage =
         // request dicatat tidak dilaporkan, token tidak ditebak.
         var sessionUsage = session.usage ?? AITokenUsage()
@@ -729,7 +790,9 @@ final class AIChatEngine: ObservableObject {
         session.usage = sessionUsage
         AIStore.usage = globalUsage
         persist()
-        return ["choices": [["message": reply.message]]]
+        return ["choices": [["message": reply.message]],
+                "reasoning": reply.reasoning,
+                "reasoning_seconds": reasoningSecs]
     }
 
     static func fetchModels() async throws -> [String] {
@@ -1586,11 +1649,17 @@ struct AIChatView: View {
                         AIToolCard(item: live,
                                    liveState: engine.liveToolState)
                     }
+                    if !engine.streamingReasoning.isEmpty {
+                        AIReasoningView(
+                            text: engine.streamingReasoning,
+                            duration: 0, live: true)
+                    }
                     if !engine.streamingText.isEmpty {
                         AIMarkdownView(text: engine.streamingText)
                     }
                     if engine.thinking
-                        && engine.streamingText.isEmpty {
+                        && engine.streamingText.isEmpty
+                        && engine.streamingReasoning.isEmpty {
                         HStack(spacing: 6) {
                             ForEach(0..<3, id: \.self) { _ in
                                 Circle().fill(Color.blue)
@@ -1614,6 +1683,9 @@ struct AIChatView: View {
                 withAnimation { proxy.scrollTo("ai-bottom", anchor: .bottom) }
             }
             .onChange(of: engine.streamingText) { _ in
+                proxy.scrollTo("ai-bottom", anchor: .bottom)
+            }
+            .onChange(of: engine.streamingReasoning) { _ in
                 proxy.scrollTo("ai-bottom", anchor: .bottom)
             }
         }
@@ -1661,15 +1733,18 @@ struct AIChatView: View {
                       text: $input, axis: .vertical)
                 .lineLimit(1...5)
                 .textFieldStyle(.plain)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    Button { showAttachSheet = true } label: {
-                        Image(systemName: "plus")
-                            .font(.subheadline.bold())
-                            .frame(width: 34, height: 34)
-                            .background(Circle().fill(
-                                Color(.secondarySystemBackground).opacity(0.95)))
-                    }
+            // + fixed kiri, kirim/stop fixed kanan; hanya chip
+            // tengah (/ Plan Skills server token) yang scroll.
+            HStack(spacing: 8) {
+                Button { showAttachSheet = true } label: {
+                    Image(systemName: "plus")
+                        .font(.subheadline.bold())
+                        .frame(width: 34, height: 34)
+                        .background(Circle().fill(
+                            Color(.secondarySystemBackground).opacity(0.95)))
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
                     Menu {
                         Button("/new — chat baru") { newChat() }
                         Button("/plan — mode rencana") {
@@ -1734,7 +1809,19 @@ struct AIChatView: View {
                     Button { showUsage = true } label: {
                         chipLabel(engine.usage.chipText, icon: "gauge")
                     }
-                    if engine.isRunning {
+                    }
+                    .padding(.horizontal, 2)
+                }
+                .mask(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0),
+                            .init(color: .black, location: 0.04),
+                            .init(color: .black, location: 0.96),
+                            .init(color: .clear, location: 1),
+                        ],
+                        startPoint: .leading, endPoint: .trailing))
+                if engine.isRunning {
                         Button { engine.stop() } label: {
                             Image(systemName: "stop.fill")
                                 .foregroundStyle(.white)
@@ -1752,7 +1839,6 @@ struct AIChatView: View {
                         }
                         .disabled(!canSend)
                     }
-                }
             }
         }
         .padding(12)
@@ -2063,6 +2149,9 @@ struct AIItemView: View {
             }
         case "tool":
             AIToolCard(item: item, liveState: "")
+        case "reasoning":
+            AIReasoningView(text: item.text,
+                            duration: item.duration, live: false)
         case "error":
             Text(item.text)
                 .font(.subheadline)
@@ -2074,6 +2163,67 @@ struct AIItemView: View {
         default:
             AIMarkdownView(text: item.text)
                 .foregroundStyle(Color.primary.opacity(0.92))
+        }
+    }
+}
+
+// Reasoning model: pill ringkas abu terlipat default
+// ("Thinking 3.2s · n baris"), tap expand isi, tap lagi lipat.
+struct AIReasoningView: View {
+    let text: String
+    let duration: Double
+    let live: Bool
+    @State var expanded = false
+    private var lineCount: Int {
+        text.isEmpty ? 0 : text.components(separatedBy: "\n").count
+    }
+    private var label: String {
+        if live { return "Thinking… · \(lineCount) baris" }
+        if duration > 0 {
+            return String(format: "Thinking %.1fs · %d baris",
+                          duration, lineCount)
+        }
+        return "Reasoning · \(lineCount) baris"
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    expanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "brain")
+                        .font(.caption)
+                    Text(label)
+                        .font(.caption.weight(.semibold))
+                    Image(systemName: expanded
+                          ? "chevron.down" : "chevron.right")
+                        .font(.caption2.weight(.bold))
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(
+                    Color(.secondarySystemBackground).opacity(0.85)))
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            if expanded {
+                Text(text)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(RoundedRectangle(cornerRadius: 14)
+                        .fill(Color(.secondarySystemBackground)
+                            .opacity(0.55)))
+            }
+        }
+        .containerRelativeFrame(.horizontal, alignment: .leading) {
+            width, _ in width * 0.92
         }
     }
 }

@@ -16,6 +16,11 @@ import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -123,7 +128,7 @@ import java.util.UUID
 
 data class AIItem(
     val id: String = UUID.randomUUID().toString(),
-    val kind: String, // user | assistant | tool | error
+    val kind: String, // user | assistant | tool | error | reasoning
     val tool: String = "run_script", // run_script | web_search | web_fetch | browser_action
     val text: String = "",
     val script: String = "",
@@ -937,6 +942,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
     var input by remember { mutableStateOf("") }
     var thinking by remember { mutableStateOf(false) }
     var streamingText by remember { mutableStateOf("") }
+    var streamingReasoning by remember { mutableStateOf("") }
     var skillsVersion by remember { mutableStateOf(0) }
     // Fungsi, bukan val berg getter: properti lokal Kotlin tidak
     // boleh punya custom getter.
@@ -1114,7 +1120,10 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
             "non-interaktif dan selesai sendiri. Lampiran user ada di " +
             "/home/hatch/workspace/ai-workdir/ (AI workdir), baca lewat " +
             "run_script bila perlu. Jawab dalam bahasa yang dipakai user, " +
-            "ringkas dan jelas."
+            "ringkas dan jelas. Jangan menulis reasoning, monolog " +
+            "internal, atau rencana berpikir (\"The user says...\", " +
+            "\"Let me check...\") di jawaban akhir; langsung " +
+            "sampaikan hasil atau tindakanmu."
         val active = activeSkills()
         if (active.isNotEmpty()) {
             text += "\n\nSkills aktif:\n" + active.joinToString("\n") {
@@ -1349,11 +1358,18 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                                 listOf("method", "path")))
                     }
                     streamingText = ""
+                    streamingReasoning = ""
+                    val callStart = System.currentTimeMillis()
                     val reply = aiCallProvider(settings, systemPrompt(),
-                        historyMsgs, toolsArray, key) { text ->
-                        streamingText = text
-                    }
+                        historyMsgs, toolsArray, key,
+                        onText = { text -> streamingText = text },
+                        onReasoning = { text ->
+                            streamingReasoning = text
+                        })
+                    val reasoningSecs =
+                        (System.currentTimeMillis() - callStart) / 1000.0
                     streamingText = ""
+                    streamingReasoning = ""
                     thinking = false
                     // Hanya angka usage resmi server. Tidak ada
                     // usage = tidak dilaporkan, tidak ditebak.
@@ -1406,7 +1422,20 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                             "URL dan nama model di Model Settings."))
                         return@launch
                     }
+                    // Reasoning terpisah item terlipat; tidak
+                    // dikirim balik sebagai assistant content.
+                    val reasoningText = reply.optString("reasoning")
+                        .ifBlank { aiMessageReasoningText(message) }
+                    for (k in listOf("reasoning_content", "reasoning",
+                        "thinking")) {
+                        message.remove(k)
+                    }
                     session.history.add(message.toString())
+                    if (reasoningText.isNotBlank()) {
+                        items.add(AIItem(kind = "reasoning",
+                            text = reasoningText,
+                            duration = reasoningSecs))
+                    }
                     val content = aiMessageContentText(message)
                     val calls = message.optJSONArray("tool_calls")
                     if (calls == null || calls.length() == 0 || planMode) {
@@ -1512,6 +1541,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
             } finally {
                 thinking = false
                 streamingText = ""
+                streamingReasoning = ""
                 liveTool = null
                 liveState = ""
                 approval = null
@@ -1628,13 +1658,19 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                 }
             }
             items(items, key = { it.id }) { item -> AIItemRow(item) }
+            if (streamingReasoning.isNotEmpty()) {
+                item(key = "streaming-reasoning") {
+                    AIReasoningView(streamingReasoning, 0.0, live = true)
+                }
+            }
             if (streamingText.isNotEmpty()) {
                 item(key = "streaming") { AIMarkdownView(streamingText) }
             }
             liveTool?.let { live ->
                 item(key = "live") { AIToolCard(live, liveState) }
             }
-            if (thinking && streamingText.isEmpty()) {
+            if (thinking && streamingText.isEmpty() &&
+                streamingReasoning.isEmpty()) {
                 item(key = "thinking") {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         repeat(3) {
@@ -1724,6 +1760,8 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                     maxLines = 5
                 )
                 Spacer(Modifier.height(8.dp))
+                // + fixed kiri, kirim/stop fixed kanan; hanya
+                // chip tengah yang scroll horizontal.
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1732,6 +1770,28 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                         Icon(Icons.Filled.Add,
                             contentDescription = "Lampiran")
                     }
+                    Row(
+                        Modifier.weight(1f)
+                            .graphicsLayer {
+                                compositingStrategy =
+                                    CompositingStrategy.Offscreen
+                            }
+                            .drawWithContent {
+                                drawContent()
+                                drawRect(
+                                    brush = Brush.horizontalGradient(
+                                        colorStops = arrayOf(
+                                            0f to Color.Transparent,
+                                            0.04f to Color.Black,
+                                            0.96f to Color.Black,
+                                            1f to Color.Transparent)),
+                                    blendMode = BlendMode.DstIn)
+                            }
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                     Box {
                         var slashOpen by remember { mutableStateOf(false) }
                         AIChip("/") { slashOpen = true }
@@ -1809,7 +1869,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                         }
                     }
                     AIChip(aiUsageChipText(usage)) { dialog = "usage" }
-                    Spacer(Modifier.weight(1f))
+                    }
                     if (running) {
                         IconButton(onClick = {
                             approval?.third?.complete(false)
@@ -2063,6 +2123,8 @@ private fun AIItemRow(item: AIItem) {
             }
         }
         "tool" -> AIToolCard(item, "")
+        "reasoning" -> AIReasoningView(item.text, item.duration,
+            live = false)
         "error" -> Surface(shape = RoundedCornerShape(14.dp),
             color = Color(0xFFD64545).copy(alpha = 0.12f),
             modifier = Modifier.fillMaxWidth()) {
@@ -2070,6 +2132,58 @@ private fun AIItemRow(item: AIItem) {
                 modifier = Modifier.padding(11.dp))
         }
         else -> AIMarkdownView(item.text)
+    }
+}
+
+// Reasoning model: pill ringkas abu terlipat default
+// ("Thinking 3.2s · n baris"), tap expand, tap lagi lipat.
+@Composable
+private fun AIReasoningView(text: String, duration: Double,
+                            live: Boolean) {
+    var expanded by remember(text) { mutableStateOf(false) }
+    val lines = if (text.isEmpty()) 0 else text.count { it == '\n' } + 1
+    val label = when {
+        live -> "Thinking… · $lines baris"
+        duration > 0 -> String.format("Thinking %.1fs · %d baris",
+            duration, lines)
+        else -> "Reasoning · $lines baris"
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.fillMaxWidth(0.92f)) {
+        Surface(shape = RoundedCornerShape(50),
+            color = MaterialTheme.colorScheme.surfaceVariant
+                .copy(alpha = 0.85f),
+            modifier = Modifier.clickable { expanded = !expanded }) {
+            Row(Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(
+                    if (expanded) Icons.Filled.KeyboardArrowDown
+                    else Icons.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp))
+            }
+        }
+        if (expanded) {
+            Surface(shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant
+                    .copy(alpha = 0.55f),
+                modifier = Modifier.fillMaxWidth()) {
+                SelectionContainer {
+                    Text(text,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme
+                            .onSurfaceVariant,
+                        modifier = Modifier.padding(
+                            horizontal = 12.dp, vertical = 10.dp))
+                }
+            }
+        }
     }
 }
 

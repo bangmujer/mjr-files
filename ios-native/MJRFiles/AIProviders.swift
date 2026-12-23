@@ -17,6 +17,9 @@ import Foundation
 struct AIReply {
     var message: [String: Any]
     var usage: [String: Any]?
+    // Reasoning terpisah dari content jawaban; tidak masuk
+    // history sebagai assistant content.
+    var reasoning: String = ""
 }
 
 func aiToolDefinitions() -> [[String: Any]] {
@@ -245,16 +248,18 @@ private func aiStreamLines(_ request: URLRequest,
 
 func aiCallProvider(system: String, history: [[String: Any]],
                     tools: [[String: Any]]?, key: String,
-                    onText: @escaping (String) -> Void)
+                    onText: @escaping (String) -> Void,
+                    onReasoning: @escaping (String) -> Void = { _ in })
     async throws -> AIReply {
     if AIStore.isClaude {
         return try await aiCallClaude(system: system, history: history,
                                       tools: tools, key: key,
-                                      onText: onText)
+                                      onText: onText,
+                                      onReasoning: onReasoning)
     }
     return try await aiCallOpenAICompatible(
         system: system, history: history, tools: tools, key: key,
-        onText: onText)
+        onText: onText, onReasoning: onReasoning)
 }
 
 // Gemini native melaporkan usageMetadata; normalisasi ke bentuk
@@ -282,7 +287,8 @@ func aiNormalizedUsage(_ json: [String: Any]) -> [String: Any]? {
 private func aiCallOpenAICompatible(
     system: String, history: [[String: Any]],
     tools: [[String: Any]]?, key: String,
-    onText: @escaping (String) -> Void) async throws -> AIReply {
+    onText: @escaping (String) -> Void,
+    onReasoning: @escaping (String) -> Void) async throws -> AIReply {
     let base = aiBaseTrimmed()
     guard let url = URL(string: base + "/chat/completions") else {
         throw RemoteError.message("Base URL tidak valid: \(AIStore.baseURL)")
@@ -310,6 +316,7 @@ private func aiCallOpenAICompatible(
     request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
     var content = ""
+    var reasoning = ""
     var toolCalls: [Int: [String: Any]] = [:]
     var usage: [String: Any]?
     var images: [[String: Any]] = []
@@ -325,12 +332,32 @@ private func aiCallOpenAICompatible(
         else { return }
         let delta = (choice["delta"] as? [String: Any])
             ?? (choice["message"] as? [String: Any]) ?? [:]
+        // Reasoning field terpisah (DeepSeek/Qwen reasoning_content,
+        // sebagian provider reasoning/thinking): jangan campur content.
+        for key in ["reasoning_content", "reasoning", "thinking"] {
+            if let piece = delta[key] as? String, !piece.isEmpty {
+                reasoning += piece
+                onReasoning(reasoning)
+            }
+        }
         if let piece = delta["content"] as? String, !piece.isEmpty {
             content += piece
             onText(content)
         }
         if let parts = delta["content"] as? [[String: Any]] {
             for part in parts {
+                let partType = (part["type"] as? String) ?? ""
+                if partType == "thinking" || partType == "reasoning"
+                    || (part["thought"] as? Bool) == true {
+                    // Part thought Gemini / thinking: reasoning saja.
+                    let piece = (part["thinking"] as? String)
+                        ?? (part["text"] as? String) ?? ""
+                    if !piece.isEmpty {
+                        reasoning += piece
+                        onReasoning(reasoning)
+                    }
+                    continue
+                }
                 if let t = part["text"] as? String, !t.isEmpty {
                     content += t
                     onText(content)
@@ -375,7 +402,8 @@ private func aiCallOpenAICompatible(
                 + "Cek Base URL dan nama model di Model Settings.")
         }
         return AIReply(message: message,
-                       usage: aiNormalizedUsage(json))
+                       usage: aiNormalizedUsage(json),
+                       reasoning: aiMessageReasoningText(message))
     }
     var message: [String: Any] = ["role": "assistant",
                                   "content": content]
@@ -388,7 +416,9 @@ private func aiCallOpenAICompatible(
         return call
     }
     if !calls.isEmpty { message["tool_calls"] = calls }
-    return AIReply(message: message, usage: usage)
+    return AIReply(message: message, usage: usage,
+                   reasoning: reasoning.trimmingCharacters(
+                       in: .whitespacesAndNewlines))
 }
 
 // MARK: Claude Anthropic Messages API
@@ -520,7 +550,8 @@ private func aiClaudeMessages(
 private func aiCallClaude(
     system: String, history: [[String: Any]],
     tools: [[String: Any]]?, key: String,
-    onText: @escaping (String) -> Void) async throws -> AIReply {
+    onText: @escaping (String) -> Void,
+    onReasoning: @escaping (String) -> Void) async throws -> AIReply {
     guard let url = aiClaudeEndpoint("/messages") else {
         throw RemoteError.message("Base URL tidak valid: \(AIStore.baseURL)")
     }
@@ -550,6 +581,7 @@ private func aiCallClaude(
     request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
     var content = ""
+    var reasoning = ""
     var blocks: [Int: [String: Any]] = [:]  // tool_use per index
     var inputTokens = 0
     var outputTokens = 0
@@ -573,6 +605,12 @@ private func aiCallClaude(
         case "content_block_start":
             let idx = (event["index"] as? Int) ?? blocks.count
             let block = (event["content_block"] as? [String: Any]) ?? [:]
+            if (block["type"] as? String) == "thinking",
+               let piece = block["thinking"] as? String,
+               !piece.isEmpty {
+                reasoning += piece
+                onReasoning(reasoning)
+            }
             if (block["type"] as? String) == "tool_use" {
                 blocks[idx] = [
                     "id": (block["id"] as? String) ?? "toolu_\(idx)",
@@ -583,7 +621,12 @@ private func aiCallClaude(
         case "content_block_delta":
             let idx = (event["index"] as? Int) ?? -1
             let delta = (event["delta"] as? [String: Any]) ?? [:]
-            if (delta["type"] as? String) == "text_delta",
+            if (delta["type"] as? String) == "thinking_delta",
+               let piece = delta["thinking"] as? String,
+               !piece.isEmpty {
+                reasoning += piece
+                onReasoning(reasoning)
+            } else if (delta["type"] as? String) == "text_delta",
                let piece = delta["text"] as? String, !piece.isEmpty {
                 content += piece
                 onText(content)
@@ -618,7 +661,9 @@ private func aiCallClaude(
         var text = ""
         var calls: [[String: Any]] = []
         for block in (json["content"] as? [[String: Any]]) ?? [] {
-            if (block["type"] as? String) == "text" {
+            if (block["type"] as? String) == "thinking" {
+                reasoning += (block["thinking"] as? String) ?? ""
+            } else if (block["type"] as? String) == "text" {
                 text += (block["text"] as? String) ?? ""
             } else if (block["type"] as? String) == "tool_use" {
                 let input = (block["input"] as? [String: Any]) ?? [:]
@@ -639,7 +684,9 @@ private func aiCallClaude(
         if !calls.isEmpty { message["tool_calls"] = calls }
         guard let u = json["usage"] as? [String: Any],
               !u.isEmpty else {
-            return AIReply(message: message, usage: nil)
+            return AIReply(message: message, usage: nil,
+                           reasoning: reasoning.trimmingCharacters(
+                               in: .whitespacesAndNewlines))
         }
         let inp = ((u["input_tokens"] as? Int) ?? 0)
             + ((u["cache_read_input_tokens"] as? Int) ?? 0)
@@ -649,7 +696,8 @@ private func aiCallClaude(
             "prompt_tokens": inp, "completion_tokens": out,
             "cached_tokens": (u["cache_read_input_tokens"] as? Int) ?? 0,
             "total_tokens": inp + out,
-        ])
+        ], reasoning: reasoning.trimmingCharacters(
+            in: .whitespacesAndNewlines))
     }
     let calls = blocks.keys.sorted().map { idx -> [String: Any] in
         let block = blocks[idx] ?? [:]
@@ -670,7 +718,8 @@ private func aiCallClaude(
         "completion_tokens": outputTokens,
         "cached_tokens": cachedTokens,
         "total_tokens": inputTokens + outputTokens,
-    ] : nil)
+    ] : nil, reasoning: reasoning.trimmingCharacters(
+        in: .whitespacesAndNewlines))
 }
 
 // Daftar model dari API provider bila mendukung; gagal/kosong =

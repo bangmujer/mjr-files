@@ -71,6 +71,11 @@ fun aiMessageContentText(message: JSONObject): String {
         is JSONArray -> {
             for (i in 0 until content.length()) {
                 val part = content.optJSONObject(i) ?: continue
+                val partType = part.optString("type")
+                if (partType == "thinking" || partType == "reasoning" ||
+                    part.optBoolean("thought")) {
+                    continue // reasoning dipisah, bukan jawaban
+                }
                 val t = part.optString("text")
                 if (t.isNotEmpty()) text += t
                 val img = part.optJSONObject("image_url")
@@ -98,6 +103,30 @@ fun aiMessageContentText(message: JSONObject): String {
         }
     }
     return text.trim()
+}
+
+// Reasoning terpisah: field reasoning_content/reasoning/thinking
+// atau content part thought/thinking (Gemini/Claude). Provider
+// yang mencampur ke content tanpa field terpisah tidak ditebak.
+fun aiMessageReasoningText(message: JSONObject): String {
+    for (key in listOf("reasoning_content", "reasoning", "thinking")) {
+        val v = message.optString(key)
+        if (v.isNotBlank()) return v.trim()
+    }
+    var out = ""
+    val parts = message.optJSONArray("content")
+    if (parts != null) {
+        for (i in 0 until parts.length()) {
+            val part = parts.optJSONObject(i) ?: continue
+            val partType = part.optString("type")
+            if (partType == "thinking" || partType == "reasoning" ||
+                part.optBoolean("thought")) {
+                out += part.optString("thinking")
+                    .ifEmpty { part.optString("text") }
+            }
+        }
+    }
+    return out.trim()
 }
 
 private fun aiBaseTrimmed(settings: AISettings): String =
@@ -158,12 +187,15 @@ private suspend fun aiStreamPost(
 
 suspend fun aiCallProvider(
     settings: AISettings, system: String, history: List<JSONObject>,
-    tools: JSONArray?, key: String, onText: (String) -> Unit
+    tools: JSONArray?, key: String, onText: (String) -> Unit,
+    onReasoning: (String) -> Unit = {}
 ): JSONObject {
     return if (settings.provider == "claude") {
-        aiCallClaude(settings, system, history, tools, key, onText)
+        aiCallClaude(settings, system, history, tools, key, onText,
+            onReasoning)
     } else {
-        aiCallOpenAICompatible(settings, system, history, tools, key, onText)
+        aiCallOpenAICompatible(settings, system, history, tools, key,
+            onText, onReasoning)
     }
 }
 
@@ -186,7 +218,8 @@ private fun aiNormalizedUsage(json: JSONObject): JSONObject? {
 
 private suspend fun aiCallOpenAICompatible(
     settings: AISettings, system: String, history: List<JSONObject>,
-    tools: JSONArray?, key: String, onText: (String) -> Unit
+    tools: JSONArray?, key: String, onText: (String) -> Unit,
+    onReasoning: (String) -> Unit
 ): JSONObject {
     val messages = JSONArray()
     messages.put(JSONObject().put("role", "system").put("content", system))
@@ -202,6 +235,7 @@ private suspend fun aiCallOpenAICompatible(
         body.put("tool_choice", "auto")
     }
     var content = ""
+    var reasoning = ""
     val toolCalls = sortedMapOf<Int, JSONObject>()
     var usage: JSONObject? = null
     val images = JSONArray()
@@ -218,6 +252,14 @@ private suspend fun aiCallOpenAICompatible(
             ?: return@aiStreamPost
         val delta = choice.optJSONObject("delta")
             ?: choice.optJSONObject("message") ?: return@aiStreamPost
+        for (key in listOf("reasoning_content", "reasoning",
+            "thinking")) {
+            val piece = delta.optString(key)
+            if (piece.isNotEmpty()) {
+                reasoning += piece
+                onReasoning(reasoning)
+            }
+        }
         val piece = delta.optString("content")
         if (piece.isNotEmpty()) {
             content += piece
@@ -227,6 +269,17 @@ private suspend fun aiCallOpenAICompatible(
         if (parts != null) {
             for (i in 0 until parts.length()) {
                 val part = parts.optJSONObject(i) ?: continue
+                val partType = part.optString("type")
+                if (partType == "thinking" || partType == "reasoning" ||
+                    part.optBoolean("thought")) {
+                    val piece = part.optString("thinking")
+                        .ifEmpty { part.optString("text") }
+                    if (piece.isNotEmpty()) {
+                        reasoning += piece
+                        onReasoning(reasoning)
+                    }
+                    continue
+                }
                 val t = part.optString("text")
                 if (t.isNotEmpty()) {
                     content += t
@@ -276,6 +329,11 @@ private suspend fun aiCallOpenAICompatible(
                 "Model Settings.")
         }
         aiNormalizedUsage(json)?.let { json.put("usage", it) }
+        json.optJSONArray("choices")?.optJSONObject(0)
+            ?.optJSONObject("message")?.let { msg ->
+                val r = aiMessageReasoningText(msg)
+                if (r.isNotEmpty()) json.put("reasoning", r)
+            }
         if (json.optJSONArray("choices")?.optJSONObject(0)
                 ?.optJSONObject("message") == null) {
             throw RemoteException("Respons ${aiPreset(settings).name} " +
@@ -298,6 +356,7 @@ private suspend fun aiCallOpenAICompatible(
     val reply = JSONObject().put("choices",
         JSONArray().put(JSONObject().put("message", message)))
     usage?.let { reply.put("usage", it) }
+    if (reasoning.isNotBlank()) reply.put("reasoning", reasoning.trim())
     return reply
 }
 
@@ -433,7 +492,8 @@ private fun aiClaudeMessages(history: List<JSONObject>): JSONArray {
 
 private suspend fun aiCallClaude(
     settings: AISettings, system: String, history: List<JSONObject>,
-    tools: JSONArray?, key: String, onText: (String) -> Unit
+    tools: JSONArray?, key: String, onText: (String) -> Unit,
+    onReasoning: (String) -> Unit
 ): JSONObject {
     val body = JSONObject().put("model", settings.model)
         .put("max_tokens", 8192).put("system", system)
@@ -455,6 +515,7 @@ private suspend fun aiCallClaude(
         body.put("tool_choice", JSONObject().put("type", "auto"))
     }
     var content = ""
+    var reasoning = ""
     val blocks = sortedMapOf<Int, JSONObject>()
     var inputTokens = 0
     var outputTokens = 0
@@ -480,6 +541,13 @@ private suspend fun aiCallClaude(
             }
             "content_block_start" -> {
                 val block = event.optJSONObject("content_block")
+                if (block?.optString("type") == "thinking") {
+                    val piece = block.optString("thinking")
+                    if (piece.isNotEmpty()) {
+                        reasoning += piece
+                        onReasoning(reasoning)
+                    }
+                }
                 if (block?.optString("type") == "tool_use") {
                     val idx = event.optInt("index", blocks.size)
                     blocks[idx] = JSONObject()
@@ -491,6 +559,13 @@ private suspend fun aiCallClaude(
             "content_block_delta" -> {
                 val delta = event.optJSONObject("delta")
                 when (delta?.optString("type")) {
+                    "thinking_delta" -> {
+                        val piece = delta.optString("thinking")
+                        if (piece.isNotEmpty()) {
+                            reasoning += piece
+                            onReasoning(reasoning)
+                        }
+                    }
                     "text_delta" -> {
                         val piece = delta.optString("text")
                         if (piece.isNotEmpty()) {
@@ -532,6 +607,8 @@ private suspend fun aiCallClaude(
             for (i in 0 until contentArr.length()) {
                 val block = contentArr.optJSONObject(i) ?: continue
                 when (block.optString("type")) {
+                    "thinking" -> reasoning +=
+                        block.optString("thinking")
                     "text" -> text += block.optString("text")
                     "tool_use" -> calls.put(JSONObject()
                         .put("id", block.optString("id", "toolu_0"))
@@ -549,15 +626,19 @@ private suspend fun aiCallClaude(
         val u = json.optJSONObject("usage")
         if (u == null || u.length() == 0) {
             // Tidak dilaporkan server, jangan klaim 0 token.
-            return JSONObject()
+            val noUsage = JSONObject()
                 .put("choices", JSONArray().put(
                     JSONObject().put("message", message)))
+            if (reasoning.isNotBlank()) {
+                noUsage.put("reasoning", reasoning.trim())
+            }
+            return noUsage
         }
         val inp = (u.optInt("input_tokens")) +
             (u?.optInt("cache_read_input_tokens") ?: 0) +
             (u?.optInt("cache_creation_input_tokens") ?: 0)
         val out = u?.optInt("output_tokens") ?: 0
-        return JSONObject()
+        val withUsage = JSONObject()
             .put("choices", JSONArray().put(
                 JSONObject().put("message", message)))
             .put("usage", JSONObject().put("prompt_tokens", inp)
@@ -565,6 +646,10 @@ private suspend fun aiCallClaude(
                 .put("cached_tokens",
                     u.optInt("cache_read_input_tokens"))
                 .put("total_tokens", inp + out))
+        if (reasoning.isNotBlank()) {
+            withUsage.put("reasoning", reasoning.trim())
+        }
+        return withUsage
     }
     message.put("content", content)
     if (blocks.isNotEmpty()) {
@@ -584,6 +669,7 @@ private suspend fun aiCallClaude(
         .put("choices", JSONArray().put(
             JSONObject().put("message", message)))
     // Tanpa event usage Anthropic = tidak dilaporkan server.
+    if (reasoning.isNotBlank()) reply.put("reasoning", reasoning.trim())
     if (sawUsage) {
         reply.put("usage", JSONObject()
             .put("prompt_tokens", inputTokens)
