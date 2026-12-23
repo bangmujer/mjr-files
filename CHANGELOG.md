@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.3.44
+
+- Kartu alat AI Chat jadi **Terminal Mini** (opsi B) untuk semua alat (Run script, Browser/web_search/web_fetch/browser_action, cPanel/DirectAdmin/Plesk/Cloudflare): satu kartu gelap kecil lebar maks 85% rata kiri, tidak full layar — header tiga titik merah/kuning/hijau + ikon + judul alat + pil status/durasi (waiting oranye, running biru, selesai hijau, gagal merah, cancelled abu), isi maks 3 baris monospaced hijau terpotong, footer **Tool output · n baris** + chevron + **Copy** (menyalin output, atau script bila output kosong; berubah "Disalin"). Tap header/footer/isi mini membuka expand penuh (script/aksi + Tool output lengkap, bisa diseleksi di iOS), tap lagi melipat ke mini. Kartu Tool output terpisah dilebur ke kartu ini. Persetujuan per tool tidak berubah.
+- AI Chat sekarang mengikuti tema HP, tidak lagi dipaksa terang: mode terang chat terang gaya Opsi B dengan kartu terminal gelap kontras seperti mockup; mode gelap chat ikut gelap (latar, header/composer material, bubble user, teks markdown, tabel markdown menyesuaikan) dan kartu Terminal Mini menyatu gelap dengan latar sedikit lebih terang + border/tepi lebih terang agar batasnya tetap kelihatan, teks kode hijau terbaca di dua mode. iOS memakai colorScheme sistem, Android isSystemInDarkTheme + darkColorScheme (iOS + Android).
+
 ## v0.3.43
 
 - AI Chat rapi: jawaban AI sekarang dirender markdown beneran — tabel markdown jadi tabel asli (header jelas, zebra, align kiri/tengah/kanan, scroll horizontal), blok kode ``` jadi kotak gelap sendiri berlabel bahasa + tombol Copy yang bekerja (isi tidak ikut terformat), inline **bold** *italic* `code` ~~coret~~, heading, list bullet/nomor/checkbox, blockquote, garis hr, link bisa diketuk. Gambar dari AI tampil inline (![alt](url), hasil generate dari field images/content image provider, dan foto lampiran user di bubble-nya), ketuk untuk zoom (pinch) + Simpan ke Foto/Galeri + Bagikan; gagal muat jadi placeholder berisi alt + link aslinya. Jawaban sekarang streaming token demi token (SSE) dan fence/tabel yang belum tertutup tetap dirender rapi tanpa loncat parah; provider yang membalas JSON utuh tetap diterima.

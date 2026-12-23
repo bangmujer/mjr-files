@@ -12,6 +12,7 @@ import android.provider.MediaStore
 import android.util.Base64
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
@@ -225,7 +226,7 @@ private fun aiMDInline(text: String): AnnotatedString {
                     }
                 token.startsWith("`") ->
                     withStyle(SpanStyle(fontFamily = FontFamily.Monospace,
-                        background = Color(0xFFE8EEF6))) {
+                        background = MaterialTheme.colorScheme.surfaceVariant)) {
                         append(token.drop(1).dropLast(1))
                     }
                 token.startsWith("~~") ->
@@ -262,7 +263,7 @@ private fun AIMDText(text: String, italic: Boolean = false) {
         ClickableText(
             text = annotated,
             style = MaterialTheme.typography.bodyLarge.copy(
-                color = Color(0xFF14181D),
+                color = MaterialTheme.colorScheme.onSurface,
                 fontStyle = if (italic) FontStyle.Italic else FontStyle.Normal),
             onClick = { offset ->
                 annotated.getStringAnnotations("URL", offset, offset)
@@ -391,7 +392,8 @@ private fun AITableView(table: AIMDBlock.Table) {
             .maxOf { it.length }
         (longest * 7 + 24).coerceIn(84, 230).dp
     }
-    Surface(shape = RoundedCornerShape(12.dp), color = Color.White,
+    Surface(shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface,
         shadowElevation = 2.dp) {
         Column(Modifier.horizontalScroll(rememberScrollState())) {
             AITableRow(table.header, table.aligns, widths, true, false)
@@ -406,15 +408,17 @@ private fun AITableView(table: AIMDBlock.Table) {
 private fun AITableRow(cells: List<String>, aligns: List<String>,
                        widths: List<androidx.compose.ui.unit.Dp>,
                        header: Boolean, zebra: Boolean) {
+    val dark = isSystemInDarkTheme()
     Row {
         widths.forEachIndexed { col, width ->
             val align = aligns.getOrElse(col) { "l" }
             Box(
                 Modifier.width(width)
                     .background(when {
-                        header -> Color(0xFFDBE8FF)
-                        zebra -> Color(0xFFF5F7FC)
-                        else -> Color.White
+                        header -> if (dark) Color(0xFF1D3A5F)
+                            else Color(0xFFDBE8FF)
+                        zebra -> MaterialTheme.colorScheme.surfaceVariant
+                        else -> MaterialTheme.colorScheme.surface
                     })
                     .padding(horizontal = 10.dp, vertical = 7.dp),
                 contentAlignment = when (align) {
@@ -483,7 +487,7 @@ fun AIChatImageView(urlString: String, alt: String) {
                 .clip(RoundedCornerShape(14.dp))
                 .clickable { zoom = true })
         failed -> Surface(shape = RoundedCornerShape(14.dp),
-            color = Color.Black.copy(alpha = 0.05f),
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f),
             modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp)) {
                 Text("Gambar gagal dimuat", fontWeight = FontWeight.Bold,
@@ -502,7 +506,7 @@ fun AIChatImageView(urlString: String, alt: String) {
             }
         }
         else -> Box(Modifier.fillMaxWidth().height(160.dp)
-            .background(Color.Black.copy(alpha = 0.06f),
+            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f),
                 RoundedCornerShape(14.dp)),
             contentAlignment = Alignment.Center) {
             CircularProgressIndicator()
@@ -520,7 +524,8 @@ private fun AIImageZoomDialog(bitmap: Bitmap, urlString: String,
     var scale by remember { mutableStateOf(1f) }
     var status by remember { mutableStateOf("") }
     Dialog(onDismissRequest = onDismiss) {
-        Surface(shape = RoundedCornerShape(18.dp), color = Color.White) {
+        Surface(shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.padding(14.dp)) {
                 Text(alt.ifBlank { "Gambar" }, fontWeight = FontWeight.Bold,
                     maxLines = 1)

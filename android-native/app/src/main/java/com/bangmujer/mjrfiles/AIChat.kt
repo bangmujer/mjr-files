@@ -43,6 +43,8 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Videocam
@@ -69,6 +71,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.material3.OutlinedTextField
@@ -1457,7 +1461,15 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         }
     }
 
-    MaterialTheme(colorScheme = lightColorScheme(
+    val darkTheme = isSystemInDarkTheme()
+    MaterialTheme(colorScheme = if (darkTheme) darkColorScheme(
+        primary = Color(0xFF6FB1F0),
+        surface = Color(0xFF141A22),
+        background = Color(0xFF0B0F14),
+        surfaceVariant = Color(0xFF1E2733),
+        onSurface = Color(0xFFE8EDF3),
+        onSurfaceVariant = Color(0xFF9AA7B5)
+    ) else lightColorScheme(
         primary = Color(0xFF2E7CD6),
         surface = Color.White,
         background = Color(0xFFF4F8FE),
@@ -1467,12 +1479,13 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
     )) {
     Column(Modifier.fillMaxSize().background(
         Brush.verticalGradient(
-            listOf(Color.White, Color(0xFFEAF2FD))))) {
+            if (darkTheme) listOf(Color(0xFF0B0F14), Color(0xFF101823))
+            else listOf(Color.White, Color(0xFFEAF2FD))))) {
         // Header kapsul kaca terang gaya Liquid Glass
         Row(
             Modifier.fillMaxWidth()
                 .padding(horizontal = 10.dp, vertical = 6.dp)
-                .background(Color.White.copy(alpha = 0.78f),
+                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.82f),
                     RoundedCornerShape(28.dp))
                 .padding(horizontal = 6.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -1578,7 +1591,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         // Composer
         Surface(
             shape = RoundedCornerShape(26.dp),
-            color = Color.White.copy(alpha = 0.9f),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
             shadowElevation = 8.dp,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
         ) {
@@ -1957,7 +1970,7 @@ private fun AIChip(text: String, active: Boolean = false,
     Surface(
         shape = RoundedCornerShape(50),
         color = if (active) Color(0xFF2E7CD6)
-            else Color(0xFFEDF2F8),
+            else MaterialTheme.colorScheme.surfaceVariant,
         modifier = Modifier.clickable(onClick = onClick)
     ) {
         Text(text,
@@ -1978,17 +1991,17 @@ private fun AIItemRow(item: AIItem) {
                     AIChatImageView(url, "Lampiran")
                 }
                 Surface(shape = RoundedCornerShape(20.dp),
-                    color = Color(0xFFCFE4FD), shadowElevation = 3.dp) {
-                    Text(item.text, color = Color(0xFF14181D),
+                    color = if (isSystemInDarkTheme())
+                        Color(0xFF1D3A5F) else Color(0xFFCFE4FD),
+                    shadowElevation = 3.dp) {
+                    Text(item.text,
+                        color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.padding(
                             horizontal = 14.dp, vertical = 11.dp))
                 }
             }
         }
-        "tool" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            AIToolCard(item, "")
-            AIToolOutputCard(item.output)
-        }
+        "tool" -> AIToolCard(item, "")
         "error" -> Surface(shape = RoundedCornerShape(14.dp),
             color = Color(0xFFD64545).copy(alpha = 0.12f),
             modifier = Modifier.fillMaxWidth()) {
@@ -1999,155 +2012,204 @@ private fun AIItemRow(item: AIItem) {
     }
 }
 
+// Kartu alat gaya Terminal Mini (opsi B): gelap, lebar maks 85% rata
+// kiri, header tiga titik + judul + status, isi maks 3 baris hijau,
+// footer Tool output + Copy. Tap header/footer: expand penuh
+// (script + output lengkap), tap lagi lipat ke mini. Mode gelap:
+// kartu sedikit lebih terang dari latar chat + tepi lebih terang.
 @Composable
 private fun AIToolCard(item: AIItem, liveState: String) {
     var expanded by remember(item.id) { mutableStateOf(false) }
-    var closed by remember(item.id) { mutableStateOf(false) }
+    var copied by remember(item.id) { mutableStateOf(false) }
     val context = LocalContext.current
+    val dark = isSystemInDarkTheme()
     val status = when {
         liveState == "waiting" -> "waiting"
         liveState == "running" -> "running"
         item.state == "cancelled" -> "cancelled"
-        item.state == "failed" -> String.format("gagal · %.1fs", item.duration)
+        item.state == "failed" ->
+            String.format("gagal · %.1fs", item.duration)
         else -> String.format("%.1fs", item.duration)
     }
-    val color = when {
+    val statusColor = when {
         liveState == "waiting" -> Color(0xFFFB8C00)
-        liveState == "running" -> Color(0xFF2E7CD6)
-        item.state == "done" -> Color(0xFF43A047)
-        else -> Color(0xFFD64545)
+        liveState == "running" -> Color(0xFF64B5F6)
+        item.state == "done" -> Color(0xFF66BB6A)
+        item.state == "cancelled" -> Color(0xFF9AA7B5)
+        else -> Color(0xFFEF5350)
+    }
+    val title = when (item.tool) {
+        "web_search" -> "Browser"
+        "web_fetch" -> "Fetch URL"
+        "browser_action" -> "Browser"
+        "cpanel_action" -> "cPanel"
+        "directadmin_action" -> "DirectAdmin"
+        "plesk_action" -> "Plesk"
+        "cloudflare_action" -> "Cloudflare"
+        else -> "Run script"
+    }
+    val detailLabel = when (item.tool) {
+        "web_search" -> "Query"
+        "web_fetch" -> "URL"
+        "browser_action", "cpanel_action", "directadmin_action",
+        "plesk_action", "cloudflare_action" -> "Aksi"
+        else -> "Script"
+    }
+    val lines = if (item.output.isEmpty()) 0
+        else item.output.count { it == '\n' } + 1
+    val termGreen = Color(0xFF4CE07A)
+    val preview = item.script.trim().let {
+        if (item.tool == "run_script" && it.isNotEmpty()) "$ $it" else it
     }
     Card(
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
-        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
-        modifier = Modifier.fillMaxWidth()
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (dark) Color(0xFF161E29)
+                else Color(0xFF0D1117)),
+        border = androidx.compose.foundation.BorderStroke(
+            1.dp,
+            if (liveState == "running") Color(0xFF2E7CD6)
+                .copy(alpha = 0.7f)
+            else if (dark) Color.White.copy(alpha = 0.28f)
+            else Color.White.copy(alpha = 0.08f)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+        modifier = Modifier.fillMaxWidth(0.85f)
     ) {
-        Column(Modifier.padding(14.dp)) {
+        Column {
+            // Header: tiga titik + judul alat + status/durasi.
             Row(
-                Modifier.fillMaxWidth().clickable { closed = !closed },
+                Modifier.fillMaxWidth()
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Surface(shape = RoundedCornerShape(8.dp),
-                    color = color.copy(alpha = 0.18f)) {
-                    Icon(when (item.tool) {
-                        "web_search" -> Icons.Filled.Search
-                        "web_fetch" -> Icons.Filled.Language
-                        "browser_action" -> Icons.Filled.Language
-                        "cpanel_action", "directadmin_action",
-                        "plesk_action" -> Icons.Filled.Dns
-                        "cloudflare_action" -> Icons.Filled.Cloud
-                        else -> Icons.Filled.Terminal
-                    }, contentDescription = null,
-                        tint = color, modifier = Modifier.padding(6.dp))
-                }
-                Spacer(Modifier.width(9.dp))
-                Text(when (item.tool) {
-                    "web_search" -> "Browser"
-                    "web_fetch" -> "Fetch URL"
-                    "browser_action" -> "Browser"
-                    "cpanel_action" -> "cPanel"
-                    "directadmin_action" -> "DirectAdmin"
-                    "plesk_action" -> "Plesk"
-                    "cloudflare_action" -> "Cloudflare"
-                    else -> "Run script"
-                }, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.width(8.dp))
-                Text(status,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Box(Modifier.size(11.dp).background(
+                    Color(0xFFFF5F57), CircleShape))
+                Spacer(Modifier.width(7.dp))
+                Box(Modifier.size(11.dp).background(
+                    Color(0xFFFEBC2E), CircleShape))
+                Spacer(Modifier.width(7.dp))
+                Box(Modifier.size(11.dp).background(
+                    Color(0xFF28C840), CircleShape))
+                Spacer(Modifier.width(12.dp))
+                Icon(when (item.tool) {
+                    "web_search" -> Icons.Filled.Search
+                    "web_fetch" -> Icons.Filled.Language
+                    "browser_action" -> Icons.Filled.Language
+                    "cpanel_action", "directadmin_action",
+                    "plesk_action" -> Icons.Filled.Dns
+                    "cloudflare_action" -> Icons.Filled.Cloud
+                    else -> Icons.Filled.Terminal
+                }, contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.75f),
+                    modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(title, color = Color.White,
+                    fontWeight = FontWeight.SemiBold, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false))
                 Spacer(Modifier.weight(1f))
-                Icon(if (closed) Icons.Filled.KeyboardArrowRight
-                    else if (expanded) Icons.Filled.KeyboardArrowUp
-                    else Icons.Filled.KeyboardArrowDown,
-                    contentDescription = null)
-            }
-            if (!closed) {
-            Spacer(Modifier.height(8.dp))
-            if (expanded) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(when (item.tool) {
-                        "web_search" -> "Query"
-                        "web_fetch" -> "URL"
-                        "browser_action" -> "Aksi"
-                        "cpanel_action", "directadmin_action",
-                        "plesk_action", "cloudflare_action" -> "Aksi"
-                        else -> "Script"
-                    },
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.weight(1f))
-                    TextButton(onClick = {
-                        val cm = context.getSystemService(
-                            Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(
-                            ClipData.newPlainText("script", item.script))
-                    }) {
-                        Icon(Icons.Filled.ContentCopy,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp))
+                Surface(shape = RoundedCornerShape(50),
+                    color = statusColor.copy(alpha = 0.16f)) {
+                    Row(
+                        Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(when {
+                            liveState == "waiting" -> Icons.Filled.History
+                            liveState == "running" -> Icons.Filled.Terminal
+                            item.state == "done" -> Icons.Filled.Check
+                            else -> Icons.Filled.Close
+                        }, contentDescription = null, tint = statusColor,
+                            modifier = Modifier.size(12.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Copy")
+                        Text(status, color = statusColor, maxLines = 1,
+                            style = MaterialTheme.typography.labelMedium)
                     }
                 }
-                Surface(shape = RoundedCornerShape(12.dp),
-                    color = Color(0xFFF1F5FA),
-                    modifier = Modifier.fillMaxWidth()
-                        .clickable { expanded = false }) {
-                    Text(item.script, fontFamily = FontFamily.Monospace,
+            }
+            // Isi: mini maks 3 baris, expand script + output lengkap.
+            if (expanded) {
+                Column(Modifier.padding(
+                    start = 12.dp, end = 12.dp, bottom = 10.dp)) {
+                    Text(detailLabel,
+                        color = Color.White.copy(alpha = 0.45f),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold)
+                    Text(item.script.ifEmpty { "—" },
+                        fontFamily = FontFamily.Monospace,
                         style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(10.dp))
+                        color = termGreen)
+                    Spacer(Modifier.height(8.dp))
+                    HorizontalDivider(
+                        color = Color.White.copy(alpha = 0.12f))
+                    Spacer(Modifier.height(8.dp))
+                    Text("Tool output · $lines baris",
+                        color = Color.White.copy(alpha = 0.45f),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold)
+                    Text(item.output.ifEmpty { "(tidak ada output)" },
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.85f))
                 }
             } else {
-                Text(item.script, fontFamily = FontFamily.Monospace,
+                Text(preview.ifEmpty { "—" },
+                    fontFamily = FontFamily.Monospace,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    color = termGreen, maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.fillMaxWidth()
-                        .clickable { expanded = true })
+                        .clickable { expanded = true }
+                        .padding(start = 12.dp, end = 12.dp, bottom = 10.dp))
             }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AIToolOutputCard(output: String) {
-    var expanded by remember(output) { mutableStateOf(false) }
-    var closed by remember(output) { mutableStateOf(false) }
-    val lines = if (output.isEmpty()) 0 else output.count { it == '\n' } + 1
-    Card(
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = Color.White.copy(alpha = 0.94f)),
-        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(Modifier.padding(14.dp)) {
+            HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+            // Footer: Tool output n baris + chevron + Copy.
             Row(
-                Modifier.fillMaxWidth().clickable { closed = !closed },
+                Modifier.fillMaxWidth()
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(Icons.AutoMirrored.Filled.List,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.width(8.dp))
-                Text("Tool output · $lines",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    tint = Color.White.copy(alpha = 0.65f),
+                    modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(7.dp))
+                Text("Tool output", color = Color.White,
+                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.width(6.dp))
+                Text("$lines baris",
+                    color = Color.White.copy(alpha = 0.5f),
+                    style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.weight(1f))
-                Icon(if (closed) Icons.Filled.KeyboardArrowRight
-                    else if (expanded) Icons.Filled.KeyboardArrowUp
-                    else Icons.Filled.KeyboardArrowDown,
-                    contentDescription = null)
-            }
-            if (!closed) {
-                Spacer(Modifier.height(8.dp))
-                Text(if (expanded) output else output.take(400),
-                    fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFF3D4652),
-                    maxLines = if (expanded) Int.MAX_VALUE else 4,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth()
-                        .clickable { expanded = !expanded })
+                Icon(if (expanded) Icons.Filled.KeyboardArrowDown
+                    else Icons.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.65f),
+                    modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                TextButton(contentPadding = PaddingValues(
+                    horizontal = 4.dp, vertical = 0.dp), onClick = {
+                    val cm = context.getSystemService(
+                        Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText(
+                        "tool-output",
+                        item.output.ifEmpty { item.script }))
+                    copied = true
+                }) {
+                    Icon(if (copied) Icons.Filled.Check
+                        else Icons.Filled.ContentCopy,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (copied) "Disalin" else "Copy",
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.bodySmall)
+                }
             }
         }
     }

@@ -1234,6 +1234,7 @@ func aiWebFetchPlain(_ rawURL: String) async throws -> String {
 // MARK: - Layar AI Chat
 
 struct AIChatView: View {
+    @Environment(\.colorScheme) var colorScheme
     @EnvironmentObject var store: Store
     @Environment(\.dismiss) var dismiss
     @StateObject var engine: AIChatEngine
@@ -1278,11 +1279,13 @@ struct AIChatView: View {
         }
         .background(
             LinearGradient(
-                colors: [Color.white,
-                         Color(red: 0.92, green: 0.95, blue: 1.0)],
+                colors: colorScheme == .dark
+                    ? [Color(red: 0.04, green: 0.05, blue: 0.07),
+                       Color(red: 0.07, green: 0.09, blue: 0.13)]
+                    : [Color.white,
+                       Color(red: 0.92, green: 0.95, blue: 1.0)],
                 startPoint: .top, endPoint: .bottom)
             .ignoresSafeArea())
-        .preferredColorScheme(.light)
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $showModelPopup) { modelPopup }
@@ -1400,13 +1403,13 @@ struct AIChatView: View {
                 Image(systemName: "chevron.left")
                     .font(.headline)
                     .frame(width: 40, height: 40)
-                    .background(Circle().fill(Color.white.opacity(0.85)))
+                    .background(Circle().fill(Color(.secondarySystemBackground).opacity(0.9)))
             }
             Button { showHistory = true } label: {
                 Image(systemName: "clock.arrow.circlepath")
                     .font(.title3)
                     .frame(width: 40, height: 40)
-                    .background(Circle().fill(Color.white.opacity(0.85)))
+                    .background(Circle().fill(Color(.secondarySystemBackground).opacity(0.9)))
             }
             Button { showModelPopup = true } label: {
                 VStack(spacing: 1) {
@@ -1468,7 +1471,7 @@ struct AIChatView: View {
         .background(.ultraThinMaterial,
                     in: RoundedRectangle(cornerRadius: 28))
         .overlay(RoundedRectangle(cornerRadius: 28)
-            .stroke(Color.white.opacity(0.7), lineWidth: 1))
+            .stroke(Color.primary.opacity(0.12), lineWidth: 1))
         .shadow(color: Color.black.opacity(0.07),
                 radius: 14, x: 0, y: 5)
         .padding(.horizontal, 10)
@@ -1582,7 +1585,7 @@ struct AIChatView: View {
                             .font(.subheadline.bold())
                             .frame(width: 34, height: 34)
                             .background(Circle().fill(
-                                Color.white.opacity(0.9)))
+                                Color(.secondarySystemBackground).opacity(0.95)))
                     }
                     Menu {
                         Button("/new — chat baru") { newChat() }
@@ -1639,7 +1642,7 @@ struct AIChatView: View {
                                 .font(.caption2)
                         }
                         .font(.subheadline.bold())
-                        .foregroundStyle(Color(red: 0, green: 0.5, blue: 0.52))
+                        .foregroundStyle(Color.teal)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
                         .background(Capsule()
@@ -1673,7 +1676,7 @@ struct AIChatView: View {
         .background(.ultraThinMaterial,
                     in: RoundedRectangle(cornerRadius: 26))
         .overlay(RoundedRectangle(cornerRadius: 26)
-            .stroke(Color.white.opacity(0.75), lineWidth: 1))
+            .stroke(Color.primary.opacity(0.12), lineWidth: 1))
         .shadow(color: Color.black.opacity(0.09),
                 radius: 16, x: 0, y: 6)
         .padding(.horizontal, 10)
@@ -1691,7 +1694,7 @@ struct AIChatView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(Capsule().fill(
-            active ? Color.blue : Color(red: 0.93, green: 0.95, blue: 0.98)))
+            active ? Color.blue : Color(.secondarySystemBackground)))
     }
 
     private var canSend: Bool {
@@ -1946,6 +1949,7 @@ struct AIChatView: View {
 }
 
 struct AIItemView: View {
+    @Environment(\.colorScheme) var colorScheme
     let item: AIItem
     var body: some View {
         switch item.kind {
@@ -1957,13 +1961,16 @@ struct AIItemView: View {
                         AIChatImageView(urlString: url, alt: "Lampiran")
                     }
                     Text(item.text)
-                    .foregroundStyle(Color.black.opacity(0.88))
+                    .foregroundStyle(Color.primary.opacity(0.92))
                     .padding(.horizontal, 14)
                     .padding(.vertical, 11)
                     .background(
                         LinearGradient(
-                            colors: [Color(red: 0.82, green: 0.90, blue: 1.0),
-                                     Color(red: 0.68, green: 0.83, blue: 1.0)],
+                            colors: colorScheme == .dark
+                                ? [Color(red: 0.13, green: 0.24, blue: 0.40),
+                                   Color(red: 0.10, green: 0.19, blue: 0.34)]
+                                : [Color(red: 0.82, green: 0.90, blue: 1.0),
+                                   Color(red: 0.68, green: 0.83, blue: 1.0)],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing),
                         in: RoundedRectangle(cornerRadius: 20))
@@ -1972,10 +1979,7 @@ struct AIItemView: View {
                 }
             }
         case "tool":
-            VStack(alignment: .leading, spacing: 8) {
-                AIToolCard(item: item, liveState: "")
-                AIToolOutputCard(output: item.output)
-            }
+            AIToolCard(item: item, liveState: "")
         case "error":
             Text(item.text)
                 .font(.subheadline)
@@ -1986,16 +1990,21 @@ struct AIItemView: View {
                     .fill(Color.red.opacity(0.12)))
         default:
             AIMarkdownView(text: item.text)
-                .foregroundStyle(Color.black.opacity(0.9))
+                .foregroundStyle(Color.primary.opacity(0.92))
         }
     }
 }
 
+// Kartu alat gaya Terminal Mini (opsi B): gelap, lebar maks 85% rata
+// kiri, header tiga titik + judul + status, isi maks 3 baris hijau,
+// footer Tool output + Copy. Tap header/footer: expand penuh
+// (script + output lengkap), tap lagi lipat ke mini.
 struct AIToolCard: View {
     let item: AIItem
     let liveState: String   // "" selesai | waiting | running
+    @Environment(\.colorScheme) var colorScheme
     @State var expanded = false
-    @State var closed = false   // tap header: lipat penuh / buka lagi
+    @State var copied = false
 
     private var statusText: String {
         if liveState == "waiting" { return "waiting" }
@@ -2006,10 +2015,11 @@ struct AIToolCard: View {
         }
         return String(format: "%.1fs", item.duration)
     }
-    private var iconColor: Color {
+    private var statusColor: Color {
         if liveState == "waiting" { return .orange }
         if liveState == "running" { return .blue }
         if item.state == "done" { return .green }
+        if item.state == "cancelled" { return .gray }
         return .red
     }
     private var toolName: String { item.tool ?? "run_script" }
@@ -2040,127 +2050,183 @@ struct AIToolCard: View {
         switch toolName {
         case "web_search": return "Query"
         case "web_fetch": return "URL"
-        case "browser_action": return "Aksi"
-        case "cpanel_action", "directadmin_action", "plesk_action",
-             "cloudflare_action": return "Aksi"
+        case "browser_action", "cpanel_action", "directadmin_action",
+             "plesk_action", "cloudflare_action": return "Aksi"
         default: return "Script"
         }
     }
-    private var badgeIcon: String {
-        if liveState == "waiting" { return "clock.fill" }
-        if liveState == "running" { return "gearshape.fill" }
-        if item.state == "done" { return "checkmark.circle.fill" }
-        return "xmark.circle.fill"
+    private var statusIcon: String {
+        if liveState == "waiting" { return "clock" }
+        if liveState == "running" { return "gearshape" }
+        if item.state == "done" { return "checkmark" }
+        if item.state == "cancelled" { return "minus.circle" }
+        return "xmark"
+    }
+    private var lineCount: Int {
+        item.output.isEmpty
+            ? 0 : item.output.components(separatedBy: "\n").count
+    }
+    private var preview: String {
+        let body = item.script.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        return toolName == "run_script" && !body.isEmpty
+            ? "$ " + body : body
+    }
+    private let termGreen = Color(red: 0.30, green: 0.92, blue: 0.42)
+    // Terang: terminal gelap kontras di chat terang. Gelap: kartu
+    // sedikit lebih terang dari latar chat + tepi lebih terang.
+    private var termBg: Color {
+        colorScheme == .dark
+            ? Color(red: 0.085, green: 0.115, blue: 0.16)
+            : Color(red: 0.045, green: 0.065, blue: 0.09)
+    }
+    private var termBorder: Color {
+        if liveState == "running" { return Color.blue.opacity(0.55) }
+        return colorScheme == .dark
+            ? Color.white.opacity(0.28) : Color.white.opacity(0.08)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Button { closed.toggle() } label: {
-                HStack(spacing: 9) {
-                    ZStack(alignment: .bottomTrailing) {
-                        Image(systemName: toolIcon)
-                            .foregroundStyle(iconColor)
-                            .frame(width: 32, height: 32)
-                            .background(RoundedRectangle(cornerRadius: 8)
-                                .fill(iconColor.opacity(0.18)))
-                        Image(systemName: badgeIcon)
-                            .font(.system(size: 13))
-                            .foregroundStyle(iconColor)
-                            .offset(x: 4, y: 4)
-                    }
-                    Text(title).bold()
-                    Text(statusText).foregroundStyle(.secondary)
-                    Spacer()
-                    Image(systemName: closed
-                          ? "chevron.right"
-                          : (expanded ? "chevron.up" : "chevron.down"))
-                        .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 0) {
+            // Header: tiga titik + judul alat + status/durasi.
+            Button {
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    expanded.toggle()
                 }
+            } label: {
+                HStack(spacing: 7) {
+                    Circle().fill(Color.red.opacity(0.9))
+                        .frame(width: 11, height: 11)
+                    Circle().fill(Color.yellow.opacity(0.9))
+                        .frame(width: 11, height: 11)
+                    Circle().fill(Color.green.opacity(0.9))
+                        .frame(width: 11, height: 11)
+                    Image(systemName: toolIcon)
+                        .font(.caption)
+                        .foregroundStyle(Color.white.opacity(0.75))
+                        .padding(.leading, 5)
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Spacer(minLength: 6)
+                    HStack(spacing: 4) {
+                        Image(systemName: statusIcon)
+                            .font(.caption2.weight(.bold))
+                        Text(statusText)
+                            .font(.caption.monospacedDigit())
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(statusColor)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Capsule()
+                        .fill(statusColor.opacity(0.16)))
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            if closed {
-                // Terlipat penuh: tinggal header + durasi + chevron.
-            } else if expanded {
-                HStack {
-                    Text(detailLabel).foregroundStyle(.secondary)
-                    Spacer()
-                    Button {
-                        UIPasteboard.general.string = item.script
-                    } label: {
-                        Label("Copy", systemImage: "doc.on.doc")
-                    }
+
+            // Isi: mini maks 3 baris, expand script + output lengkap.
+            if expanded {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(detailLabel)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Color.white.opacity(0.45))
+                    Text(item.script.isEmpty ? "—" : item.script)
+                        .font(.footnote.monospaced())
+                        .foregroundStyle(termGreen)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Divider().overlay(Color.white.opacity(0.12))
+                    Text("Tool output · \(lineCount) baris")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Color.white.opacity(0.45))
+                    Text(item.output.isEmpty
+                         ? "(tidak ada output)" : item.output)
+                        .font(.footnote.monospaced())
+                        .foregroundStyle(Color.white.opacity(0.85))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Text(item.script)
-                    .font(.footnote.monospaced())
-                    .foregroundStyle(Color.black.opacity(0.8))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(10)
-                    .background(RoundedRectangle(cornerRadius: 12)
-                        .fill(Color(red: 0.95, green: 0.97, blue: 1.0)))
-                    .onTapGesture { expanded = false }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 10)
             } else {
-                Text(item.script)
+                Text(preview.isEmpty ? "—" : preview)
                     .font(.footnote.monospaced())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .foregroundStyle(termGreen)
+                    .lineLimit(3)
+                    .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 10)
                     .contentShape(Rectangle())
-                    .onTapGesture { expanded = true }
+                    .onTapGesture {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            expanded = true
+                        }
+                    }
             }
-        }
-        .padding(14)
-        .background(RoundedRectangle(cornerRadius: 20)
-            .fill(Color.white))
-        .overlay(RoundedRectangle(cornerRadius: 20)
-            .stroke(liveState == "running"
-                    ? Color.blue.opacity(0.6)
-                    : Color.black.opacity(0.04)))
-        .shadow(color: Color.black.opacity(0.07),
-                radius: 12, x: 0, y: 4)
-    }
-}
 
-struct AIToolOutputCard: View {
-    let output: String
-    @State var expanded = false
-    @State var closed = false   // tap header: lipat penuh / buka lagi
-    var lineCount: Int {
-        output.isEmpty ? 0 : output.components(separatedBy: "\n").count
-    }
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Button { closed.toggle() } label: {
-                HStack {
-                    Image(systemName: "list.bullet")
-                    Text("Tool output · \(lineCount)")
-                        .foregroundStyle(Color.black.opacity(0.85))
-                    Spacer()
-                    Image(systemName: closed
-                          ? "chevron.right"
-                          : (expanded ? "chevron.up" : "chevron.down"))
-                }
-                .foregroundStyle(.secondary)
-            }
-            .buttonStyle(.plain)
-            if !closed {
-                Text(expanded ? output : String(output.prefix(400)))
-                    .font(.footnote.monospaced())
-                    .foregroundStyle(Color.black.opacity(0.72))
-                    .lineLimit(expanded ? nil : 4)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            Divider().overlay(Color.white.opacity(0.12))
+
+            // Footer: Tool output n baris + chevron + Copy.
+            HStack(spacing: 7) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        expanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: "list.bullet.rectangle")
+                            .font(.caption)
+                        Text("Tool output")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.white)
+                        Text("\(lineCount) baris")
+                            .font(.footnote)
+                            .foregroundStyle(Color.white.opacity(0.5))
+                        Spacer(minLength: 6)
+                        Image(systemName: expanded
+                              ? "chevron.down" : "chevron.right")
+                            .font(.caption.weight(.semibold))
+                    }
                     .contentShape(Rectangle())
-                    .onTapGesture { expanded.toggle() }
+                }
+                .buttonStyle(.plain)
+                Divider()
+                    .frame(height: 16)
+                    .overlay(Color.white.opacity(0.15))
+                Button {
+                    UIPasteboard.general.string = item.output.isEmpty
+                        ? item.script : item.output
+                    copied = true
+                    DispatchQueue.main.asyncAfter(
+                        deadline: .now() + 1.5) { copied = false }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: copied
+                              ? "checkmark" : "doc.on.doc")
+                        Text(copied ? "Disalin" : "Copy")
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
             }
+            .foregroundStyle(Color.white.opacity(0.65))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
         }
-        .padding(14)
-        .background(RoundedRectangle(cornerRadius: 20)
-            .fill(Color.white.opacity(0.94)))
-        .overlay(RoundedRectangle(cornerRadius: 20)
-            .stroke(Color.black.opacity(0.04)))
-        .shadow(color: Color.black.opacity(0.06),
-                radius: 12, x: 0, y: 4)
+        .background(RoundedRectangle(cornerRadius: 16).fill(termBg))
+        .overlay(RoundedRectangle(cornerRadius: 16)
+            .stroke(termBorder))
+        .shadow(color: Color.black.opacity(0.18), radius: 10, x: 0, y: 4)
+        .containerRelativeFrame(.horizontal, alignment: .leading) {
+            width, _ in width * 0.85
+        }
     }
 }
 

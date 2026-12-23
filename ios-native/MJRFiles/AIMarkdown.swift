@@ -249,7 +249,7 @@ struct AIMarkdownView: View {
                     .fill(Color.blue.opacity(0.55))
                     .frame(width: 3)
                 AIParagraphView(text: t)
-                    .foregroundStyle(Color.black.opacity(0.72))
+                    .foregroundStyle(Color.primary.opacity(0.72))
                     .italic()
             }
         case .rule:
@@ -357,6 +357,7 @@ struct AICodeBlockView: View {
 }
 
 struct AITableView: View {
+    @Environment(\.colorScheme) var colorScheme
     let header: [String]
     let aligns: [String]
     let rows: [[String]]
@@ -396,7 +397,7 @@ struct AITableView: View {
                 }
             }
             .overlay(RoundedRectangle(cornerRadius: 12)
-                .stroke(Color.black.opacity(0.14), lineWidth: 1))
+                .stroke(Color.primary.opacity(0.18), lineWidth: 1))
             .clipShape(RoundedRectangle(cornerRadius: 12))
         }
     }
@@ -413,12 +414,14 @@ struct AITableView: View {
                     .padding(.vertical, 7)
                     .frame(width: widths[col], alignment: alignment(col))
                     .background(isHeader
-                        ? Color(red: 0.86, green: 0.91, blue: 1.0)
+                        ? (colorScheme == .dark
+                            ? Color(red: 0.13, green: 0.24, blue: 0.40)
+                            : Color(red: 0.86, green: 0.91, blue: 1.0))
                         : zebra
-                            ? Color(red: 0.96, green: 0.97, blue: 0.99)
-                            : Color.white)
+                            ? Color(.secondarySystemBackground)
+                            : Color(.systemBackground))
                     .overlay(Rectangle()
-                        .stroke(Color.black.opacity(0.08), lineWidth: 0.5))
+                        .stroke(Color.primary.opacity(0.10), lineWidth: 0.5))
             }
         }
     }
@@ -458,7 +461,7 @@ struct AIChatImageView: View {
                     default:
                         ZStack {
                             RoundedRectangle(cornerRadius: 14)
-                                .fill(Color.black.opacity(0.06))
+                                .fill(Color.primary.opacity(0.07))
                             ProgressView()
                         }
                         .frame(height: 160)
@@ -494,7 +497,7 @@ struct AIChatImageView: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 14)
-            .fill(Color.black.opacity(0.05)))
+            .fill(Color.primary.opacity(0.06)))
     }
 }
 
