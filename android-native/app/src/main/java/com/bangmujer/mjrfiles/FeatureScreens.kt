@@ -2283,7 +2283,8 @@ private fun importScriptFolder(context: Context, treeUri: Uri): ImportResult {
         code = "",
         group = "VM",
         fileName = rootName,
-        targetPath = "",
+        // Folder prompts: target EROFS sudah diketahui, diisi otomatis.
+        targetPath = if (rootName == "prompts") "/opt/hatch-private/prompts/hatch-safety/crates/hatch-safety/prompts" else "",
         fileContent = "",
         isFolder = true,
         folderFiles = files
@@ -2406,7 +2407,7 @@ private fun ScriptScreen(store: AppStore, onBack: () -> Unit) {
                                     }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("Impor Folder (Timpa Folder)") },
+                                    text = { Text("Impor Folder (Restore/Timpa)") },
                                     leadingIcon = { Icon(Icons.Filled.FolderOpen, null) },
                                     onClick = {
                                         addMenu = false
@@ -2735,7 +2736,14 @@ private fun ScriptEditorScreen(
                             Modifier.padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text("Folder Timpa", style = MaterialTheme.typography.titleSmall)
+                            Text("Folder Restore/Timpa", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "Folder dari HP sudah diimpor. Run menulis copy ke " +
+                                    "~/workspace/bindmount/${initial.fileName}/ lalu " +
+                                    "bind-mount menimpa folder target EROFS di VM terpilih.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                             StatRow("Folder", initial.fileName)
                             StatRow("Copy di VM", "~/workspace/bindmount/${initial.fileName}/")
                             Text(

@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.3.26
+
+- Menu Script: label "Impor Folder (Restore/Timpa)" + penjelasan alur di editor folder; folder bernama prompts otomatis mengisi Path folder target EROFS prompts saat impor (iOS + Android).
+
 ## v0.3.25
 
 - Restore/Timpa Folder EROFS: menu konteks arsip/folder

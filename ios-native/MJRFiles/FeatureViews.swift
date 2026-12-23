@@ -1826,7 +1826,7 @@ struct ScriptLibraryView: View {
                             importFolder(urls)
                         }
                     } label: {
-                        Label("Impor Folder (Timpa Folder)",
+                        Label("Impor Folder (Restore/Timpa)",
                               systemImage: "folder.badge.plus")
                     }
                 } label: {
@@ -1983,7 +1983,10 @@ struct ScriptLibraryView: View {
         files.sort { $0.relativePath < $1.relativePath }
         let script = SavedScript(
             name: "Timpa Folder \(folderName)", code: "", group: "VM",
-            fileName: folderName, targetPath: "", fileContent: "",
+            fileName: folderName,
+            // Folder prompts: target EROFS sudah diketahui, diisi otomatis.
+            targetPath: folderName == "prompts" ? "/opt/hatch-private/prompts/hatch-safety/crates/hatch-safety/prompts" : "",
+            fileContent: "",
             isFolder: true, folderFiles: files)
         scripts.append(script)
         save()
@@ -2065,7 +2068,12 @@ struct ScriptEditor: View {
                     TextField("Group (opsional)", text: $script.group)
                 }
                 if script.isFolder {
-                    Section("Folder Timpa") {
+                    Section {
+                        Text("Folder dari HP sudah diimpor. Run menulis "
+                             + "copy ke ~/workspace/bindmount/"
+                             + "\(script.fileName)/ lalu bind-mount "
+                             + "menimpa folder target EROFS di VM terpilih.")
+                            .font(.caption).foregroundStyle(.secondary)
                         LabeledContent("Folder", value: script.fileName)
                         LabeledContent(
                             "Copy di VM",
@@ -2077,6 +2085,8 @@ struct ScriptEditor: View {
                             .textInputAutocapitalization(.never)
                         Text("\(script.folderFiles.count) file termasuk subfolder")
                             .foregroundStyle(.secondary)
+                    } header: {
+                        Text("Folder Restore/Timpa")
                     }
                     Section("Isi Folder") {
                         ForEach(script.folderFiles,
