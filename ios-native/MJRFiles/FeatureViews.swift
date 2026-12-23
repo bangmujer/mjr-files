@@ -406,7 +406,7 @@ struct TerminalListView: View {
     @State var closeMessage = ""
 
     var servers: [HostProfile] {
-        store.profiles.filter { !$0.isApi }.filter {
+        store.profiles.filter { $0.isSSH }.filter {
             search.isEmpty
                 || $0.name.localizedCaseInsensitiveContains(search)
                 || $0.detail.localizedCaseInsensitiveContains(search)
@@ -419,7 +419,7 @@ struct TerminalListView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if store.profiles.filter({ !$0.isApi }).isEmpty {
+                if store.profiles.filter({ $0.isSSH }).isEmpty {
                     EmptyAccountsView(title: "Belum ada server")
                 } else {
                     List {
@@ -1352,10 +1352,10 @@ struct MetricsView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if store.profiles.filter({ !$0.isApi }).isEmpty {
+                if store.profiles.filter({ $0.isSSH }).isEmpty {
                     EmptyAccountsView(title: "Belum ada server")
                 } else {
-                    List(store.profiles.filter { !$0.isApi }) { profile in
+                    List(store.profiles.filter { $0.isSSH }) { profile in
                         MetricCard(profile: profile)
                             .listRowSeparator(.hidden)
                             .listRowBackground(Color.clear)
@@ -1510,10 +1510,10 @@ struct ContainerView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if store.profiles.filter({ !$0.isApi }).isEmpty {
+                if store.profiles.filter({ $0.isSSH }).isEmpty {
                     EmptyAccountsView(title: "Belum ada server")
                 } else {
-                    List(store.profiles.filter { !$0.isApi }) { profile in
+                    List(store.profiles.filter { $0.isSSH }) { profile in
                         NavigationLink {
                             VpsView(profile: profile)
                         } label: { ContainerCard(profile: profile) }
@@ -2878,7 +2878,7 @@ struct ScriptRunView: View {
     @State var hpMessage: String?
     @State var pickerPresenter = TemplatePickerPresenter()
 
-    var servers: [HostProfile] { store.profiles.filter { !$0.isApi } }
+    var servers: [HostProfile] { store.profiles.filter { $0.isSSH } }
     var pathVars: [ScriptPathVar] {
         script.isFileScript ? [] : scriptPathVars(in: script.code)
     }
@@ -3877,7 +3877,7 @@ struct AddKeyToServersView: View {
     @State var selected: Set<String> = []
     @State var done = false
 
-    var servers: [HostProfile] { store.profiles.filter { !$0.isApi } }
+    var servers: [HostProfile] { store.profiles.filter { $0.isSSH } }
 
     var body: some View {
         NavigationStack {

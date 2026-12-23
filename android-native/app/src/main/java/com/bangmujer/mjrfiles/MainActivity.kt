@@ -137,12 +137,18 @@ private fun AppRoot(store: AppStore) {
     if (top != null) {
         when (top) {
             is RootScreen.Local -> LocalFilesScreen(onBack = { pop() })
-            is RootScreen.Browser -> BrowserScreen(
-                store = store,
-                profile = top.profile,
-                onBack = { pop() },
-                openTerminal = { push(RootScreen.TerminalSession(it)) }
-            )
+            is RootScreen.Browser -> when (top.profile.type) {
+                "cpanel", "directadmin", "plesk", "cloudflare" ->
+                    PanelDashboardScreen(top.profile) { pop() }
+                "ftp", "webdav", "s3" ->
+                    RemoteBrowserScreen(top.profile) { pop() }
+                else -> BrowserScreen(
+                    store = store,
+                    profile = top.profile,
+                    onBack = { pop() },
+                    openTerminal = { push(RootScreen.TerminalSession(it)) }
+                )
+            }
             is RootScreen.TerminalSession -> TerminalSessionScreen(
                 store = store,
                 profile = top.profile,
@@ -190,14 +196,24 @@ private fun AppRoot(store: AppStore) {
 
 @Composable
 private fun OsLogo(store: AppStore, profile: HostProfile) {
-    if (profile.isApi) {
+    if (profile.isApi || profile.isPanel) {
+        val (icon, color) = when (profile.type) {
+            "cloudflare" -> Icons.Default.Cloud to Color(0xFFFB8C00)
+            "ftp" -> Icons.Default.SwapVert to Color(0xFF3949AB)
+            "webdav" -> Icons.Default.Storage to Color(0xFF00ACC1)
+            "s3" -> Icons.Default.Inventory2 to Color(0xFFFB8C00)
+            "cpanel" -> Icons.Default.Dns to Color(0xFF00897B)
+            "directadmin" -> Icons.Default.Dns to Color(0xFF1E88E5)
+            "plesk" -> Icons.Default.Dns to Color(0xFF8E24AA)
+            else -> Icons.Default.Cloud to Color(0xFF1E88E5)
+        }
         Box(
             modifier = Modifier.size(46.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .background(Color(0xFF1E88E5)),
+                .background(color),
             contentAlignment = Alignment.Center
         ) {
-            Icon(Icons.Default.Cloud, contentDescription = null, tint = Color.White)
+            Icon(icon, contentDescription = null, tint = Color.White)
         }
     } else {
         val osId = store.osId(profile.id).lowercase()
@@ -292,7 +308,7 @@ fun HostsScreen(
                             Icon(Icons.Default.Dns, contentDescription = null, modifier = Modifier.size(44.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text("Belum ada akun", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                "Ketuk + untuk menambah Backend API, SFTP, atau VPS.",
+                                "Ketuk + untuk menambah Backend API, SFTP, VPS, cPanel, DirectAdmin, Plesk, FTP, WebDAV, S3, atau Cloudflare.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
@@ -485,6 +501,7 @@ fun LocalFilesScreen(onBack: () -> Unit) {
 // Profile editor
 // ---------------------------------------------------------------------------
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ProfileEditorScreen(store: AppStore, initial: HostProfile?, onDone: () -> Unit) {
     val scope = rememberCoroutineScope()
@@ -528,8 +545,52 @@ fun ProfileEditorScreen(store: AppStore, initial: HostProfile?, onDone: () -> Un
         }
     }
 
+    fun normalizedPanel(): HostProfile {
+        var p = buildProfile(initial, name, type, apiBase, apiToken,
+            host, port, user, password, privateKey, path, fingerprint)
+        if (p.port == 22 || p.port <= 0) {
+            p = p.copy(port = when (type) {
+                "cpanel" -> 2083
+                "directadmin" -> 2222
+                "plesk" -> 8443
+                "ftp" -> 21
+                else -> p.port
+            })
+        }
+        if (type == "s3" && (p.apiBase.contains("mjr-dev") ||
+                p.apiBase.isBlank())) {
+            p = p.copy(apiBase = "auto")
+        }
+        if ((type == "webdav" || type == "s3") && p.path == "/root") {
+            p = p.copy(path = "")
+        }
+        if (type == "ftp" && p.path == "/root") {
+            p = p.copy(path = "")
+        }
+        return p
+    }
+
+    fun testPanel() {
+        busy = true; error = null; info = null
+        val probe = normalizedPanel()
+        scope.launch {
+            try {
+                info = panelTestConnection(probe)
+            } catch (e: Exception) {
+                error = errText(e)
+            } finally {
+                busy = false
+            }
+        }
+    }
+
     fun save() {
         if (name.isBlank()) { error = "Nama masih kosong."; return }
+        if (type in panelTypes) {
+            store.upsertProfile(normalizedPanel())
+            onDone()
+            return
+        }
         if (type == "api") {
             if (apiBase.isBlank()) { error = "Alamat Backend API masih kosong."; return }
             if (pairCode.isNotBlank()) { doPair(thenSave = true); return }
@@ -562,13 +623,22 @@ fun ProfileEditorScreen(store: AppStore, initial: HostProfile?, onDone: () -> Un
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                listOf("api" to "Backend API", "sftp" to "SFTP", "vps" to "VPS").forEachIndexed { index, (value, label) ->
-                    SegmentedButton(
+            Text("Jenis", style = MaterialTheme.typography.titleSmall)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    "api" to "Backend API", "sftp" to "SFTP",
+                    "vps" to "VPS", "cpanel" to "cPanel",
+                    "directadmin" to "DirectAdmin", "plesk" to "Plesk",
+                    "ftp" to "FTP / FTPS", "webdav" to "WebDAV",
+                    "s3" to "S3-compatible", "cloudflare" to "Cloudflare"
+                ).forEach { (value, label) ->
+                    FilterChip(
                         selected = type == value,
                         onClick = { type = value },
-                        shape = SegmentedButtonDefaults.itemShape(index = index, count = 3)
-                    ) { Text(label) }
+                        label = { Text(label) })
                 }
             }
             OutlinedTextField(
@@ -577,7 +647,120 @@ fun ProfileEditorScreen(store: AppStore, initial: HostProfile?, onDone: () -> Un
                 modifier = Modifier.fillMaxWidth()
             )
 
-            if (type == "api") {
+            if (type in panelTypes) {
+                Text(
+                    when (type) {
+                        "cpanel" -> "Hosting cPanel"
+                        "directadmin" -> "DirectAdmin"
+                        "plesk" -> "Plesk"
+                        "ftp" -> "FTP / FTPS"
+                        "webdav" -> "WebDAV"
+                        "s3" -> "S3-compatible"
+                        else -> "Cloudflare"
+                    },
+                    style = MaterialTheme.typography.titleSmall)
+                @Composable
+                fun panelField(
+                    label: String, value: String,
+                    onChange: (String) -> Unit, secure: Boolean = false
+                ) {
+                    OutlinedTextField(
+                        value = value, onValueChange = onChange,
+                        label = { Text(label) }, singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        visualTransformation = if (secure)
+                            PasswordVisualTransformation()
+                        else VisualTransformation.None)
+                }
+                when (type) {
+                    "cpanel" -> {
+                        panelField("Domain hosting (contoh.com)", host,
+                            { host = it })
+                        panelField("Username cPanel", user, { user = it })
+                        panelField("API Token cPanel", apiToken,
+                            { apiToken = it }, secure = true)
+                        panelField("Port (2083)", port,
+                            { port = it.filter { c -> c.isDigit() } })
+                    }
+                    "directadmin" -> {
+                        panelField("Host DirectAdmin", host, { host = it })
+                        panelField("Username", user, { user = it })
+                        panelField("Login Key / Password", password,
+                            { password = it }, secure = true)
+                        panelField("Port (2222)", port,
+                            { port = it.filter { c -> c.isDigit() } })
+                    }
+                    "plesk" -> {
+                        panelField("Host Plesk", host, { host = it })
+                        panelField("API Key Plesk", apiToken,
+                            { apiToken = it }, secure = true)
+                        panelField("Port (8443)", port,
+                            { port = it.filter { c -> c.isDigit() } })
+                    }
+                    "ftp" -> {
+                        panelField("Host FTP", host, { host = it })
+                        panelField("Username", user, { user = it })
+                        panelField("Password", password,
+                            { password = it }, secure = true)
+                        panelField("Port (21 FTP / 990 FTPS)", port,
+                            { port = it.filter { c -> c.isDigit() } })
+                        panelField("Folder awal", path, { path = it })
+                    }
+                    "webdav" -> {
+                        panelField("URL WebDAV", apiBase, { apiBase = it })
+                        panelField("Username", user, { user = it })
+                        panelField("Password", password,
+                            { password = it }, secure = true)
+                        panelField("Folder awal", path, { path = it })
+                    }
+                    "s3" -> {
+                        panelField("Endpoint S3 (https://…)", host,
+                            { host = it })
+                        panelField("Region (auto / us-east-1)", apiBase,
+                            { apiBase = it })
+                        panelField("Access Key ID", user, { user = it })
+                        panelField("Secret Access Key", apiToken,
+                            { apiToken = it }, secure = true)
+                        panelField("Bucket awal (kosong = daftar)", path,
+                            { path = it })
+                    }
+                    else -> {
+                        panelField("API Token Cloudflare", apiToken,
+                            { apiToken = it }, secure = true)
+                    }
+                }
+                Text(
+                    when (type) {
+                        "cpanel" -> "Token dibuat di cPanel → Manage API " +
+                            "Tokens. Disimpan terenkripsi, tidak " +
+                            "ditampilkan ulang/dilog."
+                        "directadmin" -> "Pakai Login Key DirectAdmin. " +
+                            "Disimpan terenkripsi."
+                        "plesk" -> "API key di Plesk → Tools & Settings " +
+                            "→ API Keys. Disimpan terenkripsi."
+                        "ftp" -> "FTP biasa port 21, FTPS implicit " +
+                            "port 990. FTPS explicit AUTH TLS belum " +
+                            "didukung."
+                        "webdav" -> "URL WebDAV penuh. Password " +
+                            "disimpan terenkripsi."
+                        "s3" -> "Endpoint R2/AWS/MinIO/B2. Region R2 " +
+                            "= auto. Secret disimpan terenkripsi."
+                        else -> "API Token Cloudflare → My Profile → " +
+                            "API Tokens. Beri izin sesuai menu (Zone, " +
+                            "DNS, Cache, SSL, Workers, R2, KV). Token " +
+                            "disimpan terenkripsi, tidak dilog."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Button(
+                    onClick = { testPanel() }, enabled = !busy,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.Link, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (busy) "Menghubungi…" else "Tes Koneksi")
+                }
+            } else if (type == "api") {
                 Text("Backend API", style = MaterialTheme.typography.titleSmall)
                 OutlinedTextField(
                     value = apiBase, onValueChange = { apiBase = it },

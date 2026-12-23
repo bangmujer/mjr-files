@@ -597,7 +597,7 @@ private fun RateBox(
 
 @Composable
 fun MetricsScreen(store: AppStore) {
-    val servers = store.profiles.filter { !it.isApi }
+    val servers = store.profiles.filter { it.isSSH }
     if (servers.isEmpty()) {
         EmptyServers("Belum ada server")
     } else {
@@ -812,7 +812,7 @@ fun ContainerScreen(store: AppStore) {
     if (current != null) {
         VpsScreen(store, current) { selected = null }
     } else {
-        val servers = store.profiles.filter { !it.isApi }
+        val servers = store.profiles.filter { it.isSSH }
         if (servers.isEmpty()) {
             EmptyServers("Belum ada server")
         } else {
@@ -1422,7 +1422,7 @@ private fun StatRow(label: String, value: String) {
 fun TerminalScreen(store: AppStore, openSession: (HostProfile) -> Unit) {
     var search by remember { mutableStateOf("") }
     var closeMessage by remember { mutableStateOf("") }
-    val allServers = store.profiles.filter { !it.isApi }
+    val allServers = store.profiles.filter { it.isSSH }
     val servers = allServers.filter {
         search.isEmpty() ||
             it.name.contains(search, ignoreCase = true) ||
@@ -3450,7 +3450,7 @@ private fun ScriptRunScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val servers = store.profiles.filter { !it.isApi }
+    val servers = store.profiles.filter { it.isSSH }
     var selected by remember(script.id) { mutableStateOf<Set<String>>(emptySet()) }
     var activeIds by remember(script.id) { mutableStateOf<Set<String>>(emptySet()) }
     var results by remember(script.id) { mutableStateOf<List<ScriptRunResult>>(emptyList()) }
@@ -4946,7 +4946,7 @@ private fun AddKeyToServersScreen(
     onBack: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    val servers = store.profiles.filter { !it.isApi }
+    val servers = store.profiles.filter { it.isSSH }
     var selected by remember(key.id) { mutableStateOf<Set<String>>(emptySet()) }
     var installing by remember(key.id) { mutableStateOf(false) }
     var activeId by remember(key.id) { mutableStateOf<String?>(null) }

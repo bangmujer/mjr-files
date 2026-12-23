@@ -33,9 +33,21 @@ data class HostProfile(
     var fingerprint: String = ""
 ) {
     val isApi: Boolean get() = type == "api"
+    val isPanel: Boolean get() = type in panelTypes
+    val isSSH: Boolean get() = type == "sftp" || type == "vps"
     val detail: String
-        get() = if (isApi) apiBase.removePrefix("https://").removePrefix("http://")
-        else "$user@$host:$port"
+        get() = when (type) {
+            "api" -> apiBase.removePrefix("https://")
+                .removePrefix("http://")
+            "cpanel" -> "cPanel · $user@$host"
+            "directadmin" -> "DirectAdmin · $user@$host"
+            "plesk" -> "Plesk · $host"
+            "ftp" -> "FTP · $user@$host:$port"
+            "webdav" -> "WebDAV · $apiBase"
+            "s3" -> "S3 · $host"
+            "cloudflare" -> "Cloudflare · API Token"
+            else -> "$user@$host:$port"
+        }
 }
 
 data class FileEntry(val name: String, val path: String, val isDir: Boolean, val size: Long)

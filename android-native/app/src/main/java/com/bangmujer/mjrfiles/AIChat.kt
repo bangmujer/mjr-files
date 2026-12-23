@@ -1012,6 +1012,13 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
             "Batas browser: tidak ada login otomatis, captcha/OTP harus " +
             "diselesaikan user sendiri, dan jangan pernah memasukkan " +
             "kredensial, password, atau kode OTP ke halaman web. " +
+            "Bila target profil cPanel pakai cpanel_action " +
+            "(module+function UAPI+params), DirectAdmin pakai " +
+            "directadmin_action (command CMD_API_*+params), Plesk " +
+            "pakai plesk_action (method+path /api/v2), Cloudflare " +
+            "pakai cloudflare_action (method+path API v4, mencakup " +
+            "zona/DNS/cache/SSL/speed/rules/email routing/workers/" +
+            "R2/KV/analytics/registrar sesuai izin token). " +
             "dokumentasi, atau halaman web. Pakai alat-alat itu untuk " +
             "memeriksa dan mengerjakan permintaan user, jangan " +
             "mengarang isi file atau hasil perintah. Perintah harus " +
@@ -1146,6 +1153,28 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                                                 .put("description", argDesc)))
                                         .put("required",
                                             JSONArray().put(arg))))
+                        fun panelToolDef(
+                            name: String, desc: String,
+                            props: List<String>, required: List<String>
+                        ): JSONObject {
+                            val properties = JSONObject()
+                            for (prop in props) {
+                                properties.put(prop, JSONObject().put(
+                                    "type",
+                                    if (prop == "params" || prop == "body")
+                                        "object" else "string"))
+                            }
+                            val req = JSONArray()
+                            for (r in required) req.put(r)
+                            return JSONObject().put("type", "function")
+                                .put("function", JSONObject()
+                                    .put("name", name)
+                                    .put("description", desc)
+                                    .put("parameters", JSONObject()
+                                        .put("type", "object")
+                                        .put("properties", properties)
+                                        .put("required", req)))
+                        }
                         body.put("tools", JSONArray()
                             .put(toolDef("run_script",
                                 "Jalankan perintah shell di server target " +
@@ -1204,7 +1233,33 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                                             .put("amount", JSONObject()
                                                 .put("type", "integer")))
                                         .put("required",
-                                            JSONArray().put("action"))))))
+                                            JSONArray().put("action"))))
+                            .put(panelToolDef("cpanel_action",
+                                "Panggil cPanel UAPI di profil cPanel " +
+                                "target: module+function+params. Contoh " +
+                                "DomainInfo/list_domains, " +
+                                "Mysql/list_databases, " +
+                                "Fileman/list_files {dir: public_html}.",
+                                listOf("module", "function", "params"),
+                                listOf("module", "function")))
+                            .put(panelToolDef("directadmin_action",
+                                "Panggil DirectAdmin API: command " +
+                                "CMD_API_* + params.",
+                                listOf("command", "params"),
+                                listOf("command")))
+                            .put(panelToolDef("plesk_action",
+                                "Panggil Plesk REST API: method + path " +
+                                "/api/v2/... + body JSON opsional.",
+                                listOf("method", "path", "body"),
+                                listOf("method", "path")))
+                            .put(panelToolDef("cloudflare_action",
+                                "Panggil Cloudflare API v4: method + " +
+                                "path + body JSON opsional. Contoh GET " +
+                                "/zones, GET /zones/{zone_id}/" +
+                                "dns_records, POST /zones/{zone_id}/" +
+                                "purge_cache.",
+                                listOf("method", "path", "body"),
+                                listOf("method", "path"))))
                         body.put("tool_choice", "auto")
                     }
                     val base = settings.baseUrl.trim().trimEnd('/')
@@ -1262,6 +1317,9 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                             "web_search" -> args.optString("query")
                             "web_fetch" -> args.optString("url")
                             "browser_action" -> aiBrowserActionDetail(args)
+                            "cpanel_action", "directadmin_action",
+                            "plesk_action", "cloudflare_action" ->
+                                aiPanelActionDetail(toolName, args)
                             else -> args.optString("script")
                         }
                         var item = AIItem(kind = "tool", tool = toolName,
@@ -1291,6 +1349,9 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                                     "web_search" -> aiWebSearch(script)
                                     "web_fetch" -> aiWebFetch(script, browser)
                                     "browser_action" -> browser.perform(args)
+                                    "cpanel_action", "directadmin_action",
+                                    "plesk_action", "cloudflare_action" ->
+                                        aiPanelAction(toolName, server, args)
                                     else -> {
                                         val target = server
                                             ?: throw RemoteException(
@@ -1645,17 +1706,23 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                 "web_search" -> "Search the web?"
                 "web_fetch" -> "Fetch this URL?"
                 "browser_action" -> "Browser action?"
+                "cpanel_action" -> "cPanel action?"
+                "directadmin_action" -> "DirectAdmin action?"
+                "plesk_action" -> "Plesk action?"
+                "cloudflare_action" -> "Cloudflare action?"
                 else -> "Run this command?"
             }) },
             text = {
                 Column {
-                    Text(if (toolName == "run_script")
-                            server?.name ?: "-" else "Browser (dari HP)",
+                    Text(if (toolName.startsWith("web_") ||
+                            toolName == "browser_action")
+                            "Browser (dari HP)" else server?.name ?: "-",
                         fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(8.dp))
                     Text(script, fontFamily = FontFamily.Monospace,
                         style = MaterialTheme.typography.bodySmall)
-                    if (toolName != "run_script") {
+                    if (toolName.startsWith("web_") ||
+                        toolName == "browser_action") {
                         Spacer(Modifier.height(8.dp))
                         Text("Dijalankan dari HP langsung, tanpa API " +
                             "key dan tanpa kredensial server." +
@@ -1887,6 +1954,9 @@ private fun AIToolCard(item: AIItem, liveState: String) {
                         "web_search" -> Icons.Filled.Search
                         "web_fetch" -> Icons.Filled.Language
                         "browser_action" -> Icons.Filled.Language
+                        "cpanel_action", "directadmin_action",
+                        "plesk_action" -> Icons.Filled.Dns
+                        "cloudflare_action" -> Icons.Filled.Cloud
                         else -> Icons.Filled.Terminal
                     }, contentDescription = null,
                         tint = color, modifier = Modifier.padding(6.dp))
@@ -1896,6 +1966,10 @@ private fun AIToolCard(item: AIItem, liveState: String) {
                     "web_search" -> "Browser"
                     "web_fetch" -> "Fetch URL"
                     "browser_action" -> "Browser"
+                    "cpanel_action" -> "cPanel"
+                    "directadmin_action" -> "DirectAdmin"
+                    "plesk_action" -> "Plesk"
+                    "cloudflare_action" -> "Cloudflare"
                     else -> "Run script"
                 }, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.width(8.dp))
@@ -1915,6 +1989,8 @@ private fun AIToolCard(item: AIItem, liveState: String) {
                         "web_search" -> "Query"
                         "web_fetch" -> "URL"
                         "browser_action" -> "Aksi"
+                        "cpanel_action", "directadmin_action",
+                        "plesk_action", "cloudflare_action" -> "Aksi"
                         else -> "Script"
                     },
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -2292,7 +2368,9 @@ private fun AIChatSettingsDialog(settings: AISettings, onDismiss: () -> Unit) {
                     if (mode == "auto") "AI menjalankan perintah tanpa " +
                         "bertanya. Hati-hati: aksesnya root di server target."
                     else "Setiap alat (run_script, web_search, " +
-                        "web_fetch, browser_action) muncul kartu " +
+                        "web_fetch, browser_action, cpanel_action, " +
+                        "directadmin_action, plesk_action, " +
+                        "cloudflare_action) muncul kartu " +
                         "persetujuan. Pilih tanya setiap kali atau " +
                         "Selalu izinkan tool ini — berlaku per tool.",
                     style = MaterialTheme.typography.bodySmall,

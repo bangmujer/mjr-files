@@ -39,6 +39,13 @@ func profileIcon(_ profile: HostProfile) -> (String, Color) {
     case .api: return ("cloud", .blue)
     case .vps: return ("server.rack", .green)
     case .sftp: return ("folder", .orange)
+    case .cpanel: return ("server.rack", .teal)
+    case .directadmin: return ("server.rack", .blue)
+    case .plesk: return ("server.rack", .purple)
+    case .ftp: return ("arrow.up.arrow.down.circle", .indigo)
+    case .webdav: return ("externaldrive.connected.to.line.below", .cyan)
+    case .s3: return ("archivebox", .orange)
+    case .cloudflare: return ("cloud.fill", .orange)
     }
 }
 
@@ -47,7 +54,7 @@ struct ProfileRow: View {
     var body: some View {
         let (icon, color) = profileIcon(profile)
         HStack(spacing: 12) {
-            if profile.isApi {
+            if profile.isApi || profile.isPanel {
                 Image(systemName: icon)
                     .foregroundStyle(.white)
                     .frame(width: 46, height: 46)
@@ -177,7 +184,19 @@ struct HostsView: View {
                     }
                     ForEach(store.profiles) { profile in
                         NavigationLink {
-                            BrowserView(profile: profile, path: profile.path)
+                            if profile.isCpanel {
+                                CPanelDashboardView(profile: profile)
+                            } else if profile.type == .directadmin
+                                || profile.type == .plesk
+                                || profile.type == .cloudflare {
+                                PanelDashboardView(profile: profile)
+                            } else if profile.type == .ftp
+                                || profile.type == .webdav
+                                || profile.type == .s3 {
+                                RemoteBrowserView(profile: profile)
+                            } else {
+                                BrowserView(profile: profile, path: profile.path)
+                            }
                         } label: {
                             ProfileRow(profile: profile)
                         }
@@ -231,7 +250,7 @@ struct HostsView: View {
                     ContentUnavailableView(
                         "Belum ada akun",
                         systemImage: "server.rack",
-                        description: Text("Ketuk + untuk menambah Backend API, SFTP, atau VPS."))
+                        description: Text("Ketuk + untuk menambah Backend API, SFTP, VPS, cPanel, DirectAdmin, Plesk, FTP, WebDAV, S3, atau Cloudflare."))
                 }
             }
         }
@@ -245,6 +264,8 @@ struct ProfileEditor: View {
     @State var pairCode = ""
     @State var error: String?
     @State var busy = false
+    @State var testing = false
+    @State var testResult: String?
 
     init(profile: HostProfile?) {
         _draft = State(initialValue: profile
@@ -259,11 +280,33 @@ struct ProfileEditor: View {
                         Text("Backend API").tag(ProfileType.api)
                         Text("SFTP").tag(ProfileType.sftp)
                         Text("VPS").tag(ProfileType.vps)
+                        Text("cPanel").tag(ProfileType.cpanel)
+                        Text("DirectAdmin").tag(ProfileType.directadmin)
+                        Text("Plesk").tag(ProfileType.plesk)
+                        Text("FTP / FTPS").tag(ProfileType.ftp)
+                        Text("WebDAV").tag(ProfileType.webdav)
+                        Text("S3-compatible").tag(ProfileType.s3)
+                        Text("Cloudflare").tag(ProfileType.cloudflare)
                     }
-                    .pickerStyle(.segmented)
+                    .pickerStyle(.menu)
                     TextField("Nama", text: $draft.name)
                 }
-                if draft.isApi {
+                if draft.isPanel {
+                    Section(panelSectionTitle) {
+                        ForEach(panelFields) { field in
+                            panelFieldRow(field)
+                        }
+                        Text(panelNote)
+                            .font(.caption).foregroundStyle(.secondary)
+                        Button(testing ? "Menghubungi…"
+                               : "Tes Koneksi") { testPanel() }
+                            .disabled(testing)
+                        if let testResult {
+                            Text(testResult).font(.caption)
+                                .foregroundStyle(.green)
+                        }
+                    }
+                } else if draft.isApi {
                     Section("Backend API") {
                         TextField("Alamat", text: $draft.apiBase)
                             .textInputAutocapitalization(.never)
@@ -313,10 +356,215 @@ struct ProfileEditor: View {
         }
     }
 
+    struct PanelFieldSpec: Identifiable {
+        let key: String
+        let label: String
+        var secure: Bool = false
+        var id: String { key }
+    }
+
+    var panelSectionTitle: String {
+        switch draft.type {
+        case .cpanel: return "Hosting cPanel"
+        case .directadmin: return "DirectAdmin"
+        case .plesk: return "Plesk"
+        case .ftp: return "FTP / FTPS"
+        case .webdav: return "WebDAV"
+        case .s3: return "S3-compatible"
+        case .cloudflare: return "Cloudflare"
+        default: return "Panel"
+        }
+    }
+
+    var panelNote: String {
+        switch draft.type {
+        case .cpanel:
+            return "Token dibuat di cPanel → Manage API Tokens. "
+                + "Disimpan di Keychain, tidak ditampilkan ulang/dilog."
+        case .directadmin:
+            return "Pakai Login Key DirectAdmin (lebih aman dari "
+                + "password akun). Disimpan di Keychain."
+        case .plesk:
+            return "API key dibuat di Plesk → Tools & Settings "
+                + "→ API Keys. Disimpan di Keychain."
+        case .ftp:
+            return "FTP biasa port 21, FTPS implicit port 990. "
+                + "FTPS explicit AUTH TLS belum didukung."
+        case .webdav:
+            return "URL WebDAV penuh, mis. https://contoh.com/remote.php/"
+                + "dav/files/user. Password disimpan di Keychain."
+        case .s3:
+            return "Endpoint mis. https://<account>.r2.cloudflarestorage"
+                + ".com (R2), https://s3.<region>.amazonaws.com (AWS), "
+                + "atau MinIO/B2. Region R2 = auto. Secret disimpan "
+                + "di Keychain."
+        case .cloudflare:
+            return "API Token dari Cloudflare → My Profile → "
+                + "API Tokens. Beri izin sesuai menu yang mau dipakai "
+                + "(Zone, DNS, Cache, SSL, Workers, R2, KV). Token "
+                + "disimpan di Keychain, tidak dilog."
+        default:
+            return ""
+        }
+    }
+
+    var panelFields: [PanelFieldSpec] {
+        switch draft.type {
+        case .cpanel:
+            return [
+                PanelFieldSpec(key: "host",
+                               label: "Domain hosting (contoh.com)"),
+                PanelFieldSpec(key: "user", label: "Username cPanel"),
+                PanelFieldSpec(key: "apiToken", label: "API Token cPanel",
+                               secure: true),
+                PanelFieldSpec(key: "port", label: "Port (2083)"),
+            ]
+        case .directadmin:
+            return [
+                PanelFieldSpec(key: "host", label: "Host DirectAdmin"),
+                PanelFieldSpec(key: "user", label: "Username"),
+                PanelFieldSpec(key: "password",
+                               label: "Login Key / Password",
+                               secure: true),
+                PanelFieldSpec(key: "port", label: "Port (2222)"),
+            ]
+        case .plesk:
+            return [
+                PanelFieldSpec(key: "host", label: "Host Plesk"),
+                PanelFieldSpec(key: "apiToken", label: "API Key Plesk",
+                               secure: true),
+                PanelFieldSpec(key: "port", label: "Port (8443)"),
+            ]
+        case .ftp:
+            return [
+                PanelFieldSpec(key: "host", label: "Host FTP"),
+                PanelFieldSpec(key: "user", label: "Username"),
+                PanelFieldSpec(key: "password", label: "Password",
+                               secure: true),
+                PanelFieldSpec(key: "port",
+                               label: "Port (21 FTP / 990 FTPS)"),
+                PanelFieldSpec(key: "path", label: "Folder awal"),
+            ]
+        case .webdav:
+            return [
+                PanelFieldSpec(key: "apiBase", label: "URL WebDAV"),
+                PanelFieldSpec(key: "user", label: "Username"),
+                PanelFieldSpec(key: "password", label: "Password",
+                               secure: true),
+                PanelFieldSpec(key: "path", label: "Folder awal"),
+            ]
+        case .s3:
+            return [
+                PanelFieldSpec(key: "host",
+                               label: "Endpoint S3 (https://…)"),
+                PanelFieldSpec(key: "apiBase",
+                               label: "Region (auto / us-east-1)"),
+                PanelFieldSpec(key: "user", label: "Access Key ID"),
+                PanelFieldSpec(key: "apiToken", label: "Secret Access Key",
+                               secure: true),
+                PanelFieldSpec(key: "path",
+                               label: "Bucket awal (kosong = daftar)"),
+            ]
+        case .cloudflare:
+            return [
+                PanelFieldSpec(key: "apiToken",
+                               label: "API Token Cloudflare",
+                               secure: true),
+            ]
+        default:
+            return []
+        }
+    }
+
+    func panelBinding(_ key: String) -> Binding<String> {
+        switch key {
+        case "host": return $draft.host
+        case "user": return $draft.user
+        case "password": return $draft.password
+        case "apiToken": return $draft.apiToken
+        case "apiBase": return $draft.apiBase
+        case "path": return $draft.path
+        case "port":
+            return Binding(
+                get: { String(draft.port) },
+                set: { draft.port = Int($0.filter { $0.isNumber }) ?? 0 })
+        default: return $draft.name
+        }
+    }
+
+    @ViewBuilder
+    func panelFieldRow(_ field: PanelFieldSpec) -> some View {
+        if field.secure {
+            SecureField(field.label, text: panelBinding(field.key))
+        } else {
+            TextField(field.label, text: panelBinding(field.key))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(field.key == "port" ? .numberPad : .default)
+        }
+    }
+
+    func normalizedDraft() -> HostProfile {
+        var probe = draft
+        if probe.port == 22 || probe.port <= 0 {
+            switch probe.type {
+            case .cpanel: probe.port = 2083
+            case .directadmin: probe.port = 2222
+            case .plesk: probe.port = 8443
+            case .ftp: probe.port = 21
+            default: break
+            }
+        }
+        if probe.type == .s3
+            && (probe.apiBase.contains("mjr-dev")
+                || probe.apiBase.isEmpty) {
+            probe.apiBase = "auto"
+        }
+        if probe.type == .webdav && probe.path == "/" {
+            probe.path = ""
+        }
+        return probe
+    }
+
+    func testPanel() {
+        testing = true
+        testResult = nil
+        error = nil
+        let probe = normalizedDraft()
+        Task {
+            do {
+                testResult = try await panelTestConnection(probe)
+            } catch {
+                self.error = error.localizedDescription
+            }
+            testing = false
+        }
+    }
+
+    func testCpanel() {
+        testing = true
+        testResult = nil
+        error = nil
+        var probe = draft
+        if probe.port == 22 { probe.port = 2083 }
+        Task {
+            do {
+                testResult = try await CPanelClient(profile: probe)
+                    .testConnection()
+            } catch {
+                self.error = error.localizedDescription
+            }
+            testing = false
+        }
+    }
+
     func save() {
         busy = true
         Task {
             do {
+                if draft.isPanel {
+                    draft = normalizedDraft()
+                }
                 if draft.isApi && !pairCode.isEmpty {
                     draft.apiToken = try await Remote.pair(
                         base: draft.apiBase, code: pairCode)

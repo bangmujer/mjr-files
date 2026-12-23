@@ -255,7 +255,15 @@ final class AIChatEngine: ObservableObject {
         info terkini, dokumentasi, atau halaman web. Batas browser: \
         tidak ada login otomatis, captcha/OTP harus diselesaikan \
         user sendiri, dan jangan pernah memasukkan kredensial, \
-        password, atau kode OTP ke halaman web. Pakai \
+        password, atau kode OTP ke halaman web. Bila target server \
+        profil cPanel, pakai alat cpanel_action (module+function \
+        UAPI+params, mis. DomainInfo/list_domains, \
+        Mysql/list_databases, Fileman/list_files dir=public_html, \
+        Email/add_pop, ZoneEdit/add_zone_record) untuk mengelola \
+        hosting; run_script tidak jalan di cPanel. Bila target \
+        DirectAdmin pakai directadmin_action (command CMD_API_* + \
+        params), Plesk pakai plesk_action (method+path REST /api/v2), \
+        Cloudflare pakai cloudflare_action (method+path API v4). Pakai \
         alat-alat itu untuk memeriksa dan mengerjakan permintaan user, \
         jangan mengarang isi file atau hasil perintah. Perintah harus \
         non-interaktif dan selesai sendiri. Lampiran user ada di \
@@ -393,6 +401,9 @@ final class AIChatEngine: ObservableObject {
                     detail = (args["url"] as? String) ?? ""
                 case "browser_action":
                     detail = aiBrowserActionDetail(args)
+                case "cpanel_action", "directadmin_action",
+                     "plesk_action", "cloudflare_action":
+                    detail = aiPanelActionDetail(toolName, args)
                 default:
                     detail = (args["script"] as? String) ?? ""
                 }
@@ -423,8 +434,9 @@ final class AIChatEngine: ObservableObject {
             liveToolState = "waiting"
             pendingApproval = AIPendingApproval(
                 tool: tool, script: script,
-                serverName: tool == "run_script"
-                    ? (server?.name ?? "-") : "Browser (dari HP)")
+                serverName: tool.hasPrefix("web_")
+                        || tool == "browser_action"
+                    ? "Browser (dari HP)" : (server?.name ?? "-"))
             let ok = await withCheckedContinuation { cont in
                 approvalContinuation = cont
             }
@@ -449,6 +461,12 @@ final class AIChatEngine: ObservableObject {
                 out = try await aiWebFetch(script)
             case "browser_action":
                 out = try await AIBrowserSession.shared.perform(args)
+            case "cpanel_action":
+                out = try await aiCPanelAction(profile: server, args: args)
+            case "directadmin_action", "plesk_action",
+                 "cloudflare_action":
+                out = try await aiPanelAction(
+                    tool: tool, profile: server, args: args)
             default:
                 guard let server else {
                     throw RemoteError.message(
@@ -587,6 +605,86 @@ final class AIChatEngine: ObservableObject {
                                 "amount": ["type": "integer"],
                             ],
                             "required": ["action"],
+                        ],
+                    ],
+                ],
+                [
+                    "type": "function",
+                    "function": [
+                        "name": "cpanel_action",
+                        "description": "Panggil cPanel UAPI di profil "
+                            + "cPanel target: module+function+params. "
+                            + "Contoh DomainInfo/list_domains, "
+                            + "Mysql/list_databases, "
+                            + "Fileman/list_files {dir: public_html}, "
+                            + "Email/add_pop, ZoneEdit/fetch_zone_records "
+                            + "{domain}. Untuk baca dan tulis hosting.",
+                        "parameters": [
+                            "type": "object",
+                            "properties": [
+                                "module": ["type": "string"],
+                                "function": ["type": "string"],
+                                "params": ["type": "object"],
+                            ],
+                            "required": ["module", "function"],
+                        ],
+                    ],
+                ],
+                [
+                    "type": "function",
+                    "function": [
+                        "name": "directadmin_action",
+                        "description": "Panggil DirectAdmin API di profil "
+                            + "DirectAdmin target: command CMD_API_* + "
+                            + "params. Contoh CMD_API_SHOW_DOMAINS, "
+                            + "CMD_API_DATABASES, CMD_API_EMAIL_POP "
+                            + "{domain, action: list}.",
+                        "parameters": [
+                            "type": "object",
+                            "properties": [
+                                "command": ["type": "string"],
+                                "params": ["type": "object"],
+                            ],
+                            "required": ["command"],
+                        ],
+                    ],
+                ],
+                [
+                    "type": "function",
+                    "function": [
+                        "name": "plesk_action",
+                        "description": "Panggil Plesk REST API di profil "
+                            + "Plesk target: method + path /api/v2/... "
+                            + "+ body JSON opsional. Contoh GET /domains, "
+                            + "GET /server.",
+                        "parameters": [
+                            "type": "object",
+                            "properties": [
+                                "method": ["type": "string"],
+                                "path": ["type": "string"],
+                                "body": ["type": "object"],
+                            ],
+                            "required": ["method", "path"],
+                        ],
+                    ],
+                ],
+                [
+                    "type": "function",
+                    "function": [
+                        "name": "cloudflare_action",
+                        "description": "Panggil Cloudflare API v4 di profil "
+                            + "Cloudflare target: method + path + body "
+                            + "JSON opsional. Contoh GET /zones, GET "
+                            + "/zones/{zone_id}/dns_records, POST "
+                            + "/zones/{zone_id}/purge_cache.",
+                        "parameters": [
+                            "type": "object",
+                            "properties": [
+                                "method": ["type": "string"],
+                                "path": ["type": "string"],
+                                "body": ["type": "object"],
+                            ],
+                            "required": ["method", "path"],
                         ],
                     ],
                 ],
@@ -1339,7 +1437,17 @@ struct AIChatView: View {
                 : engine.pendingApproval?.tool == "web_fetch"
                     ? "Fetch this URL?"
                     : engine.pendingApproval?.tool == "browser_action"
-                        ? "Browser action?" : "Run this command?",
+                        ? "Browser action?"
+                        : engine.pendingApproval?.tool == "cpanel_action"
+                        ? "cPanel action?"
+                        : engine.pendingApproval?.tool
+                            == "directadmin_action"
+                        ? "DirectAdmin action?"
+                        : engine.pendingApproval?.tool == "plesk_action"
+                        ? "Plesk action?"
+                        : engine.pendingApproval?.tool
+                            == "cloudflare_action"
+                        ? "Cloudflare action?" : "Run this command?",
             isPresented: Binding(
                 get: { engine.pendingApproval != nil },
                 set: { if !$0 { engine.resolveApproval(false) } }),
@@ -1360,15 +1468,16 @@ struct AIChatView: View {
                 engine.resolveApproval(false)
             }
         } message: { pending in
-            Text(pending.tool == "run_script"
-                 ? "\(pending.serverName)\n\n\(pending.script)"
-                 : "\(pending.script)\n\nDijalankan dari HP langsung, "
+            Text(pending.tool.hasPrefix("web_")
+                    || pending.tool == "browser_action"
+                 ? "\(pending.script)\n\nDijalankan dari HP langsung, "
                    + "tanpa API key dan tanpa kredensial server."
                    + (pending.tool == "browser_action"
                       ? " Tanpa login otomatis; captcha/OTP "
                         + "diselesaikan user, jangan masukkan "
                         + "kredensial."
-                      : ""))
+                      : "")
+                 : "\(pending.serverName)\n\n\(pending.script)")
         }
         .onAppear {
             modelName = AIStore.model
@@ -1979,6 +2088,10 @@ struct AIToolCard: View {
         case "web_search": return "Browser"
         case "web_fetch": return "Fetch URL"
         case "browser_action": return "Browser"
+        case "cpanel_action": return "cPanel"
+        case "directadmin_action": return "DirectAdmin"
+        case "plesk_action": return "Plesk"
+        case "cloudflare_action": return "Cloudflare"
         default: return "Run script"
         }
     }
@@ -1987,6 +2100,9 @@ struct AIToolCard: View {
         case "web_search": return "magnifyingglass"
         case "web_fetch": return "globe"
         case "browser_action": return "safari"
+        case "cpanel_action", "directadmin_action", "plesk_action":
+            return "server.rack"
+        case "cloudflare_action": return "cloud.fill"
         default: return "terminal.fill"
         }
     }
@@ -1995,6 +2111,8 @@ struct AIToolCard: View {
         case "web_search": return "Query"
         case "web_fetch": return "URL"
         case "browser_action": return "Aksi"
+        case "cpanel_action", "directadmin_action", "plesk_action",
+             "cloudflare_action": return "Aksi"
         default: return "Script"
         }
     }
@@ -2347,7 +2465,9 @@ struct AIChatSettingsView: View {
                          ? "AI menjalankan perintah tanpa bertanya. "
                            + "Hati-hati: aksesnya root di server target."
                          : "Setiap alat (run_script, web_search, "
-                           + "web_fetch, browser_action) muncul kartu "
+                           + "web_fetch, browser_action, cpanel_action, "
+                           + "directadmin_action, plesk_action, "
+                           + "cloudflare_action) muncul kartu "
                            + "persetujuan. "
                            + "Pilih tanya setiap kali atau Selalu "
                            + "izinkan tool ini — berlaku per tool.")

@@ -9,7 +9,10 @@ import NIOCore
 
 // MARK: - Model
 
-enum ProfileType: String, Codable { case api, sftp, vps }
+enum ProfileType: String, Codable {
+    case api, sftp, vps, cpanel, directadmin, plesk, ftp, webdav, s3,
+         cloudflare
+}
 
 struct HostProfile: Identifiable, Codable, Equatable {
     var id = UUID().uuidString
@@ -26,9 +29,27 @@ struct HostProfile: Identifiable, Codable, Equatable {
     var fingerprint = ""
 
     var isApi: Bool { type == .api }
+    var isCpanel: Bool { type == .cpanel }
+    var isPanel: Bool {
+        [.cpanel, .directadmin, .plesk, .ftp, .webdav, .s3, .cloudflare]
+            .contains(type)
+    }
+    var isSSH: Bool { type == .sftp || type == .vps }
     var detail: String {
-        isApi ? apiBase.replacingOccurrences(of: "https://", with: "")
-              : "\(user)@\(host):\(port)"
+        if isApi {
+            return apiBase.replacingOccurrences(of: "https://", with: "")
+        }
+        switch type {
+        case .cpanel: return "cPanel · \(user)@\(host)"
+        case .directadmin: return "DirectAdmin · \(user)@\(host)"
+        case .plesk: return "Plesk · \(host)"
+        case .ftp: return "FTP · \(user)@\(host):\(port)"
+        case .webdav: return "WebDAV · \(apiBase)"
+        case .s3: return "S3 · \(host)"
+        case .cloudflare: return "Cloudflare · API Token"
+        default: break
+        }
+        return "\(user)@\(host):\(port)"
     }
 }
 
