@@ -1156,6 +1156,7 @@ struct BrowserView: View {
     @State var sortMode = 0
     @State var showGoTo = false
     @State var goToPath = "/"
+    @State var archiveEntry: FileEntry?
 
     var remote: Remote { Remote(profile: profile) }
     var scope: String { "\(profile.name)|\(profile.detail)" }
@@ -1207,6 +1208,8 @@ struct BrowserView: View {
                         Text("\(selected.count) dipilih")
                         Spacer()
                         Button("Compress") { compressSelected() }
+                            .disabled(selected.isEmpty)
+                        Button("Decompress") { decompressSelected() }
                             .disabled(selected.isEmpty)
                         Button("Hapus", role: .destructive) { deleteSelected() }
                             .disabled(selected.isEmpty)
@@ -1338,6 +1341,12 @@ struct BrowserView: View {
                     Button {
                         diskUsage()
                     } label: { Label("Disk Usage", systemImage: "chart.bar") }
+                    Button {
+                        decompressAllInFolder()
+                    } label: {
+                        Label("Decompress Semua Arsip di Folder Ini",
+                              systemImage: "archivebox")
+                    }
                     Divider()
                     Button("Folder baru") { creatingDir = true }
                     Button("File baru") { creatingFile = true }
@@ -1422,6 +1431,12 @@ struct BrowserView: View {
         }
         .sheet(item: $previewEntry) { entry in
             PreviewView(profile: profile, entry: entry)
+        }
+        .sheet(item: $archiveEntry) { entry in
+            ArchiveContentsView(profile: profile, entry: entry) {
+                archiveEntry = nil
+                extract(entry)
+            }
         }
         .alert("Diff dengan file lain", isPresented: Binding(
             get: { diffEntry != nil },
@@ -1631,13 +1646,15 @@ struct BrowserView: View {
                 } label: { Label("Lepas Bind Mount", systemImage: "link.badge.minus") }
             }
             if !entry.isDir {
-                if entry.name.lowercased().hasSuffix(".zip")
-                    || entry.name.lowercased().hasSuffix(".tar.gz")
-                    || entry.name.lowercased().hasSuffix(".tgz")
-                    || entry.name.lowercased().hasSuffix(".tar") {
+                if Remote.isArchive(entry.name) {
+                    Button {
+                        archiveEntry = entry
+                    } label: {
+                        Label("Lihat Isi Arsip", systemImage: "list.bullet.rectangle")
+                    }
                     Button {
                         extract(entry)
-                    } label: { Label("Ekstrak di sini", systemImage: "archivebox") }
+                    } label: { Label("Decompress", systemImage: "archivebox") }
                 }
                 Button {
                     moveDest = path
@@ -1938,12 +1955,53 @@ struct BrowserView: View {
     }
 
     func extract(_ entry: FileEntry) {
-        busyMessage = "Mengekstrak \(entry.name)…"
+        busyMessage = "Decompress \(entry.name)…"
         Task {
-            do { try await remote.extract(entry.path); load() }
-            catch { self.error = error.localizedDescription }
+            do {
+                let dest = try await remote.extract(entry.path)
+                bindMessage = "Decompress selesai: \(entry.name) -> \(dest)"
+                load()
+            } catch { self.error = error.localizedDescription }
             busyMessage = nil
         }
+    }
+
+    func decompress(_ targets: [FileEntry]) {
+        let archives = targets.filter { !$0.isDir && Remote.isArchive($0.name) }
+        let skipped = targets.count - archives.count
+        guard !archives.isEmpty else {
+            error = "Tidak ada file arsip yang dipilih."
+            return
+        }
+        busyMessage = "Decompress \(archives.count) arsip…"
+        Task {
+            var lines: [String] = []
+            for entry in archives {
+                do {
+                    let dest = try await remote.extract(entry.path)
+                    lines.append("OK \(entry.name) -> \(dest)")
+                } catch {
+                    lines.append("GAGAL \(entry.name): \(error.localizedDescription)")
+                }
+            }
+            if skipped > 0 {
+                lines.append("Dilewati \(skipped) item bukan arsip.")
+            }
+            busyMessage = nil
+            bindMessage = lines.joined(separator: "\n")
+            load()
+        }
+    }
+
+    func decompressSelected() {
+        let targets = entries.filter { selected.contains($0.path) }
+        selecting = false
+        selected = []
+        decompress(targets)
+    }
+
+    func decompressAllInFolder() {
+        decompress(visible)
     }
 
     func moveCopy(_ entry: FileEntry, dest: String, move: Bool) {
@@ -2130,6 +2188,54 @@ struct PreviewView: View {
                         pdfURL = url
                     }
                 } catch { self.error = error.localizedDescription }
+            }
+        }
+    }
+}
+
+struct ArchiveContentsView: View {
+    let profile: HostProfile
+    let entry: FileEntry
+    let onDecompress: () -> Void
+    @State var contents: String?
+    @State var error: String?
+    @Environment(\.dismiss) var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let contents {
+                    ScrollView([.vertical, .horizontal]) {
+                        Text(contents)
+                            .font(.caption.monospaced())
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding()
+                    }
+                } else if let error {
+                    Text(error).foregroundStyle(.red).padding()
+                } else {
+                    ProgressView("Membaca isi arsip…")
+                }
+            }
+            .navigationTitle(entry.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Tutup") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Decompress") { onDecompress() }
+                        .bold()
+                }
+            }
+            .task {
+                do {
+                    contents = try await Remote(profile: profile)
+                        .listArchive(entry.path)
+                } catch {
+                    self.error = error.localizedDescription
+                }
             }
         }
     }

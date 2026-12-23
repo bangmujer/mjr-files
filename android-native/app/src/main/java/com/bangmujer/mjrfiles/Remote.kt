@@ -22,6 +22,21 @@ import java.security.MessageDigest
 
 class RemoteException(message: String) : Exception(message)
 
+val archiveExtensions = listOf(
+    ".tar.gz", ".tar.xz", ".tar.bz2", ".tgz", ".zip", ".tar", ".gz", ".7z", ".rar"
+)
+
+fun isArchiveName(name: String): Boolean =
+    archiveExtensions.any { name.lowercase().endsWith(it) }
+
+fun archiveStem(name: String): String {
+    val lower = name.lowercase()
+    for (ext in archiveExtensions) {
+        if (lower.endsWith(ext)) return name.dropLast(ext.length)
+    }
+    return name
+}
+
 private fun sha256Fingerprint(blob: ByteArray): String {
     val hash = MessageDigest.getInstance("SHA-256").digest(blob)
     return "SHA256:" + Base64.encodeToString(hash, Base64.NO_WRAP).trimEnd('=')
@@ -322,23 +337,96 @@ class Remote(val profile: HostProfile, val store: AppStore? = null) {
         }
     }
 
-    suspend fun extract(path: String) = withContext(Dispatchers.IO) {
+    // Decompress semua isi arsip ke folder di sebelahnya (nama arsip
+    // tanpa ekstensi); induk EROFS -> fallback ~/workspace/decompress.
+    suspend fun extract(path: String): String = withContext(Dispatchers.IO) {
         if (profile.isApi) {
             apiJson("POST", "/api/extract", JSONObject().put("path", path))
-        } else {
             val parent = parentOf(path)
-            val cmd = when {
-                path.endsWith(".zip", true) ->
-                    "cd ${shellQuote(parent)} && unzip -oq ${shellQuote(path)}"
-                path.endsWith(".tar.gz", true) || path.endsWith(".tgz", true) ->
-                    "tar -xzf ${shellQuote(path)} -C ${shellQuote(parent)}"
-                path.endsWith(".tar", true) ->
-                    "tar -xf ${shellQuote(path)} -C ${shellQuote(parent)}"
-                else -> throw RemoteException("Format arsip tidak dikenal")
+            val stem = archiveStem(path.substringAfterLast('/'))
+            if (parent == "/") "/$stem" else "$parent/$stem"
+        } else {
+            val script = """
+                SRC=${shellQuote(path)}
+                PARENT=\$(dirname "\$SRC"); BASE=\$(basename "\$SRC")
+                STEM="\$BASE"
+                for ext in .tar.gz .tar.xz .tar.bz2 .tgz .zip .tar .gz .7z .rar; do
+                  case "\$(printf %s "\$BASE" | tr '[:upper:]' '[:lower:]')" in
+                    *\$ext) STEM=\$(printf %s "\$BASE" | sed "s/\\\$ext\$//I"); break;;
+                  esac
+                done
+                DEST="\$PARENT/\$STEM"
+                if [ ! -w "\$PARENT" ]; then DEST="/home/hatch/workspace/decompress/\$STEM"; fi
+                mkdir -p "\$DEST" || exit 1
+                LOWER=\$(printf %s "\$BASE" | tr '[:upper:]' '[:lower:]')
+                case "\$LOWER" in
+                  *.zip)
+                    command -v unzip >/dev/null || { echo "Tool unzip tidak ada di server" >&2; exit 1; }
+                    unzip -oq "\$SRC" -d "\$DEST" ;;
+                  *.tar.gz|*.tgz|*.tar.xz|*.tar.bz2|*.tar)
+                    tar -xf "\$SRC" -C "\$DEST" ;;
+                  *.gz)
+                    command -v gzip >/dev/null || { echo "Tool gzip tidak ada di server" >&2; exit 1; }
+                    gzip -dc "\$SRC" > "\$DEST/\$STEM" ;;
+                  *.7z)
+                    if command -v 7z >/dev/null; then 7z x -y -o"\$DEST" "\$SRC" >/dev/null
+                    elif command -v 7za >/dev/null; then 7za x -y -o"\$DEST" "\$SRC" >/dev/null
+                    else echo "Tool 7z tidak ada di server" >&2; exit 1; fi ;;
+                  *.rar)
+                    if command -v unrar >/dev/null; then unrar x -o+ "\$SRC" "\$DEST/" >/dev/null
+                    elif command -v 7z >/dev/null; then 7z x -y -o"\$DEST" "\$SRC" >/dev/null
+                    else echo "Tool unrar/7z tidak ada di server" >&2; exit 1; fi ;;
+                  *) echo "Format arsip tidak dikenal: \$BASE" >&2; exit 1 ;;
+                esac || exit 1
+                echo "\$DEST"
+            """.trimIndent()
+            val b64 = Base64.encodeToString(script.toByteArray(), Base64.NO_WRAP)
+            val out = execRaw("{ echo $b64 | base64 -d | /bin/sh; } 2>&1; echo \"[exit \$?]\"")
+            val lines = out.trim().lines()
+            if (lines.lastOrNull()?.contains("[exit 0]") != true) {
+                throw RemoteException(lines.dropLast(1).joinToString("\n").trim())
             }
-            execRaw(cmd)
+            lines.dropLast(1).lastOrNull()?.trim().orEmpty()
         }
-        Unit
+    }
+
+    // Lihat isi arsip TANPA decompress.
+    suspend fun listArchive(path: String): String = withContext(Dispatchers.IO) {
+        if (profile.isApi) {
+            throw RemoteException(
+                "Lihat isi arsip lewat API belum didukung, pakai profil SFTP/SSH."
+            )
+        }
+        val script = """
+            SRC=${shellQuote(path)}
+            LOWER=\$(printf %s "\$SRC" | tr '[:upper:]' '[:lower:]')
+            case "\$LOWER" in
+              *.zip)
+                command -v unzip >/dev/null || { echo "Tool unzip tidak ada di server" >&2; exit 1; }
+                unzip -l "\$SRC" ;;
+              *.tar.gz|*.tgz|*.tar.xz|*.tar.bz2|*.tar)
+                tar -tvf "\$SRC" ;;
+              *.gz)
+                command -v gzip >/dev/null || { echo "Tool gzip tidak ada di server" >&2; exit 1; }
+                gzip -lv "\$SRC" ;;
+              *.7z)
+                if command -v 7z >/dev/null; then 7z l "\$SRC"
+                elif command -v 7za >/dev/null; then 7za l "\$SRC"
+                else echo "Tool 7z tidak ada di server" >&2; exit 1; fi ;;
+              *.rar)
+                if command -v unrar >/dev/null; then unrar l "\$SRC"
+                elif command -v 7z >/dev/null; then 7z l "\$SRC"
+                else echo "Tool unrar/7z tidak ada di server" >&2; exit 1; fi ;;
+              *) echo "Format arsip tidak dikenal" >&2; exit 1 ;;
+            esac
+        """.trimIndent()
+        val b64 = Base64.encodeToString(script.toByteArray(), Base64.NO_WRAP)
+        val out = execRaw("{ echo $b64 | base64 -d | /bin/sh; } 2>&1; echo \"[exit \$?]\"")
+        val lines = out.trim().lines()
+        if (lines.lastOrNull()?.contains("[exit 0]") != true) {
+            throw RemoteException(lines.dropLast(1).joinToString("\n").trim())
+        }
+        lines.dropLast(1).joinToString("\n")
     }
 
     suspend fun moveCopy(path: String, dest: String, move: Boolean) = withContext(Dispatchers.IO) {

@@ -763,6 +763,8 @@ fun BrowserScreen(
     var creatingFile by remember { mutableStateOf(false) }
     var goToOpen by remember { mutableStateOf(false) }
     var confirmDeleteSelected by remember { mutableStateOf(false) }
+    var archiveEntry by remember { mutableStateOf<FileEntry?>(null) }
+    var archiveContents by remember { mutableStateOf<String?>(null) }
 
     fun snack(message: String) { scope.launch { snackbar.showSnackbar(message) } }
     fun fail(e: Throwable) { errorText = errText(e) }
@@ -779,6 +781,29 @@ fun BrowserScreen(
             } finally {
                 busyMessage = null
             }
+        }
+    }
+
+    fun decompressAll(targets: List<FileEntry>) {
+        val archives = targets.filter { !it.isDir && isArchiveName(it.name) }
+        val skipped = targets.size - archives.size
+        if (archives.isEmpty()) {
+            errorText = "Tidak ada file arsip yang dipilih."
+            return
+        }
+        runOp("Decompress ${archives.size} arsip…") {
+            val lines = mutableListOf<String>()
+            for (entry in archives) {
+                try {
+                    val dest = remote.extract(entry.path)
+                    lines.add("OK ${entry.name} -> $dest")
+                } catch (e: Exception) {
+                    lines.add("GAGAL ${entry.name}: ${errText(e)}")
+                }
+            }
+            if (skipped > 0) lines.add("Dilewati $skipped item bukan arsip.")
+            infoDialog = "Hasil Decompress" to lines.joinToString("\n")
+            null
         }
     }
 
@@ -1025,6 +1050,14 @@ fun BrowserScreen(
                                         }
                                     }
                                 )
+                                DropdownMenuItem(
+                                    text = { Text("Decompress Semua Arsip di Folder Ini") },
+                                    leadingIcon = { Icon(Icons.Default.Archive, contentDescription = null) },
+                                    onClick = {
+                                        mainMenu = false
+                                        decompressAll(entries)
+                                    }
+                                )
                                 HorizontalDivider()
                                 DropdownMenuItem(
                                     text = { Text("Refresh") },
@@ -1154,6 +1187,14 @@ fun BrowserScreen(
                                 }
                             }
                         ) { Text("Compress") }
+                        TextButton(
+                            enabled = selected.isNotEmpty(),
+                            onClick = {
+                                val targets = entries.filter { it.path in selected }
+                                selecting = false; selected = emptySet()
+                                decompressAll(targets)
+                            }
+                        ) { Text("Decompress") }
                         TextButton(
                             enabled = selected.isNotEmpty(),
                             onClick = { confirmDeleteSelected = true }
@@ -1475,10 +1516,36 @@ fun BrowserScreen(
             confirmButton = { TextButton(onClick = { showBindList = false }) { Text("Tutup") } }
         )
     }
+    archiveEntry?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { archiveEntry = null },
+            title = { Text(entry.name) },
+            text = {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        archiveContents ?: "Membaca isi arsip…",
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    archiveEntry = null
+                    runOp("Decompress ${entry.name}…") {
+                        val dest = remote.extract(entry.path)
+                        "Decompress selesai: ${entry.name} -> $dest"
+                    }
+                }) { Text("Decompress") }
+            },
+            dismissButton = {
+                TextButton(onClick = { archiveEntry = null }) { Text("Tutup") }
+            }
+        )
+    }
     actionEntry?.let { entry ->
         val bookmarked = store.isBookmarked(entry.path)
-        val isArchive = !entry.isDir && listOf(".zip", ".tar.gz", ".tgz", ".tar")
-            .any { entry.name.lowercase().endsWith(it) }
+        val isArchive = !entry.isDir && isArchiveName(entry.name)
         ActionSheetDialog(
             title = entry.name,
             subtitle = entry.path,
@@ -1495,9 +1562,22 @@ fun BrowserScreen(
                 add("Compress tar.gz" to {
                     runOp("Mengompres ${entry.name}…") { remote.compress(entry.path, "tar.gz"); "Arsip tar.gz dibuat" }
                 })
-                if (isArchive) add("Ekstrak di sini" to {
-                    runOp("Mengekstrak ${entry.name}…") { remote.extract(entry.path); "Ekstrak selesai" }
-                })
+                if (isArchive) {
+                    add("Lihat Isi Arsip" to {
+                        archiveEntry = entry
+                        archiveContents = null
+                        runOp("Membaca isi ${entry.name}…", reload = false) {
+                            archiveContents = remote.listArchive(entry.path)
+                            null
+                        }
+                    })
+                    add("Decompress" to {
+                        runOp("Decompress ${entry.name}…") {
+                            val dest = remote.extract(entry.path)
+                            "Decompress selesai: ${entry.name} -> $dest"
+                        }
+                    })
+                }
                 add("Get Info" to {
                     runOp("Memuat info…", reload = false) {
                         infoDialog = "Get Info" to remote.info(entry.path)

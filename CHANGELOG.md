@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.3.23
+
+- Decompress: menu konteks arsip "Decompress" (zip, tar.gz, tgz,
+  tar, tar.xz, tar.bz2, gz, 7z, rar) mengekstrak semua isi ke folder
+  di sebelahnya (nama arsip tanpa ekstensi); folder induk EROFS
+  fallback ke ~/workspace/decompress. Mode Select: tombol Decompress
+  untuk semua arsip terpilih sekaligus (non-arsip dilewati, hasil per
+  file dilaporkan). Menu browser: Decompress Semua Arsip di Folder Ini.
+- Lihat Isi Arsip: daftar isi arsip (nama + ukuran) tanpa decompress,
+  dengan tombol Decompress langsung dari layar isi arsip.
+  iOS + Android.
+
 ## v0.3.22
 
 - Tampilan Metrics menyamai NeoServer: kartu ringkas, ring

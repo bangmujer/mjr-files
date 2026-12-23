@@ -628,23 +628,117 @@ final class Remote {
         return written.trimmingCharacters(in: .whitespaces)
     }
 
-    func extract(_ path: String) async throws {
+    static let archiveExtensions = [".tar.gz", ".tar.xz", ".tar.bz2",
+        ".tgz", ".zip", ".tar", ".gz", ".7z", ".rar"]
+
+    static func isArchive(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        return archiveExtensions.contains { lower.hasSuffix($0) }
+    }
+
+    static func archiveStem(_ name: String) -> String {
+        let lower = name.lowercased()
+        for ext in archiveExtensions where lower.hasSuffix(ext) {
+            return String(name.dropLast(ext.count))
+        }
+        return name
+    }
+
+    // Decompress semua isi arsip ke folder di sebelahnya (nama arsip
+    // tanpa ekstensi) supaya isi tidak berserakan/menimpa file lain.
+    // Folder induk EROFS/tidak writable: fallback ~/workspace/decompress.
+    @discardableResult
+    func extract(_ path: String) async throws -> String {
         if profile.isApi {
             let body = try JSONSerialization.data(withJSONObject: ["path": path])
             _ = try await api("POST", "/api/extract", body: body, isJSON: true)
-            return
+            let parent = (path as NSString).deletingLastPathComponent
+            let stem = Self.archiveStem((path as NSString).lastPathComponent)
+            return parent == "/" ? "/" + stem : parent + "/" + stem
         }
-        let parent = (path as NSString).deletingLastPathComponent
-        let lower = path.lowercased()
-        let command: String
-        if lower.hasSuffix(".zip") {
-            command = "unzip -o \(shellQuote(path)) -d \(shellQuote(parent))"
-        } else if lower.hasSuffix(".tar.gz") || lower.hasSuffix(".tgz") {
-            command = "tar -xzf \(shellQuote(path)) -C \(shellQuote(parent))"
-        } else {
-            command = "tar -xf \(shellQuote(path)) -C \(shellQuote(parent))"
+        let script = """
+        SRC=\(shellQuote(path))
+        PARENT=$(dirname "$SRC"); BASE=$(basename "$SRC")
+        STEM="$BASE"
+        for ext in .tar.gz .tar.xz .tar.bz2 .tgz .zip .tar .gz .7z .rar; do
+          case "$(printf %s "$BASE" | tr '[:upper:]' '[:lower:]')" in
+            *$ext) STEM=$(printf %s "$BASE" | sed "s/\$ext\$//I"); break;;
+          esac
+        done
+        DEST="$PARENT/$STEM"
+        if [ ! -w "$PARENT" ]; then DEST="/home/hatch/workspace/decompress/$STEM"; fi
+        mkdir -p "$DEST" || exit 1
+        LOWER=$(printf %s "$BASE" | tr '[:upper:]' '[:lower:]')
+        case "$LOWER" in
+          *.zip)
+            command -v unzip >/dev/null || { echo "Tool unzip tidak ada di server" >&2; exit 1; }
+            unzip -oq "$SRC" -d "$DEST" ;;
+          *.tar.gz|*.tgz|*.tar.xz|*.tar.bz2|*.tar)
+            tar -xf "$SRC" -C "$DEST" ;;
+          *.gz)
+            command -v gzip >/dev/null || { echo "Tool gzip tidak ada di server" >&2; exit 1; }
+            gzip -dc "$SRC" > "$DEST/$STEM" ;;
+          *.7z)
+            if command -v 7z >/dev/null; then 7z x -y -o"$DEST" "$SRC" >/dev/null
+            elif command -v 7za >/dev/null; then 7za x -y -o"$DEST" "$SRC" >/dev/null
+            else echo "Tool 7z tidak ada di server" >&2; exit 1; fi ;;
+          *.rar)
+            if command -v unrar >/dev/null; then unrar x -o+ "$SRC" "$DEST/" >/dev/null
+            elif command -v 7z >/dev/null; then 7z x -y -o"$DEST" "$SRC" >/dev/null
+            else echo "Tool unrar/7z tidak ada di server" >&2; exit 1; fi ;;
+          *) echo "Format arsip tidak dikenal: $BASE" >&2; exit 1 ;;
+        esac || exit 1
+        echo "$DEST"
+        """
+        let out = try await run("echo \(Data(script.utf8).base64EncodedString()) | base64 -d | /bin/sh")
+        let lines = out.split(separator: "\n").map(String.init)
+        guard lines.last?.contains("[exit 0]") == true else {
+            throw RemoteError.message(
+                lines.dropLast().joined(separator: "\n")
+                    .trimmingCharacters(in: .whitespacesAndNewlines))
         }
-        _ = try await run(command)
+        return lines.dropLast().last?
+            .trimmingCharacters(in: .whitespaces) ?? path
+    }
+
+    // Lihat isi arsip TANPA decompress: daftar nama + ukuran bila ada.
+    func listArchive(_ path: String) async throws -> String {
+        if profile.isApi {
+            throw RemoteError.message(
+                "Lihat isi arsip lewat API belum didukung, pakai profil SFTP/SSH.")
+        }
+        let script = """
+        SRC=\(shellQuote(path))
+        LOWER=$(printf %s "$SRC" | tr '[:upper:]' '[:lower:]')
+        case "$LOWER" in
+          *.zip)
+            command -v unzip >/dev/null || { echo "Tool unzip tidak ada di server" >&2; exit 1; }
+            unzip -l "$SRC" ;;
+          *.tar.gz|*.tgz|*.tar.xz|*.tar.bz2|*.tar)
+            tar -tvf "$SRC" ;;
+          *.gz)
+            command -v gzip >/dev/null || { echo "Tool gzip tidak ada di server" >&2; exit 1; }
+            gzip -lv "$SRC" ;;
+          *.7z)
+            if command -v 7z >/dev/null; then 7z l "$SRC"
+            elif command -v 7za >/dev/null; then 7za l "$SRC"
+            else echo "Tool 7z tidak ada di server" >&2; exit 1; fi ;;
+          *.rar)
+            if command -v unrar >/dev/null; then unrar l "$SRC"
+            elif command -v 7z >/dev/null; then 7z l "$SRC"
+            else echo "Tool unrar/7z tidak ada di server" >&2; exit 1; fi ;;
+          *) echo "Format arsip tidak dikenal" >&2; exit 1 ;;
+        esac
+        """
+        let out = try await run(
+            "echo \(Data(script.utf8).base64EncodedString()) | base64 -d | /bin/sh")
+        let lines = out.split(separator: "\n").map(String.init)
+        guard lines.last?.contains("[exit 0]") == true else {
+            throw RemoteError.message(
+                lines.dropLast().joined(separator: "\n")
+                    .trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        return lines.dropLast().joined(separator: "\n")
     }
 
     func moveCopy(_ path: String, to dest: String, move: Bool) async throws {
