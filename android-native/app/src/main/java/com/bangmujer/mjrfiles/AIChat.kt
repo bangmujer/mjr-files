@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Stop
@@ -62,6 +63,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -701,10 +704,24 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         }
     }
 
-    Column(Modifier.fillMaxSize()) {
-        // Header gaya NeoServer
+    MaterialTheme(colorScheme = lightColorScheme(
+        primary = Color(0xFF2E7CD6),
+        surface = Color.White,
+        background = Color(0xFFF4F8FE),
+        surfaceVariant = Color(0xFFEDF2F8),
+        onSurface = Color(0xFF14181D),
+        onSurfaceVariant = Color(0xFF5B6672)
+    )) {
+    Column(Modifier.fillMaxSize().background(
+        Brush.verticalGradient(
+            listOf(Color.White, Color(0xFFEAF2FD))))) {
+        // Header kapsul kaca terang gaya Liquid Glass
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+            Modifier.fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+                .background(Color.White.copy(alpha = 0.78f),
+                    RoundedCornerShape(28.dp))
+                .padding(horizontal = 6.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBack) {
@@ -767,7 +784,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                 }
             }
         }
-        HorizontalDivider()
+        Spacer(Modifier.height(4.dp))
         LazyColumn(
             state = listState,
             modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -804,8 +821,9 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         }
         // Composer
         Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant,
+            shape = RoundedCornerShape(26.dp),
+            color = Color.White.copy(alpha = 0.9f),
+            shadowElevation = 8.dp,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
         ) {
             Column(Modifier.padding(12.dp)) {
@@ -964,14 +982,18 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                                 tint = Color(0xFF2E7CD6))
                         }
                     } else {
+                        val canSend = !uploading &&
+                            (input.isNotBlank() || attachments.isNotEmpty())
                         IconButton(
                             onClick = { val t = input; input = ""; send(t) },
-                            enabled = !uploading &&
-                                (input.isNotBlank() || attachments.isNotEmpty())
+                            enabled = canSend,
+                            modifier = Modifier.background(
+                                if (canSend) Color(0xFF2E7CD6)
+                                else Color(0xFFB9C4D0), CircleShape)
                         ) {
                             Icon(Icons.AutoMirrored.Filled.Send,
                                 contentDescription = "Kirim",
-                                tint = Color(0xFF2E7CD6))
+                                tint = Color.White)
                         }
                     }
                 }
@@ -1105,6 +1127,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
             }
         )
     }
+    }
 }
 
 @Composable
@@ -1138,7 +1161,7 @@ private fun AIChip(text: String, active: Boolean = false,
     Surface(
         shape = RoundedCornerShape(50),
         color = if (active) Color(0xFF2E7CD6)
-            else MaterialTheme.colorScheme.surface,
+            else Color(0xFFEDF2F8),
         modifier = Modifier.clickable(onClick = onClick)
     ) {
         Text(text,
@@ -1153,9 +1176,11 @@ private fun AIItemRow(item: AIItem) {
     when (item.kind) {
         "user" -> Row(Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.End) {
-            Surface(shape = RoundedCornerShape(16.dp),
-                color = Color(0xFF2E7CD6).copy(alpha = 0.22f)) {
-                Text(item.text, Modifier.padding(11.dp))
+            Surface(shape = RoundedCornerShape(20.dp),
+                color = Color(0xFFCFE4FD), shadowElevation = 3.dp) {
+                Text(item.text, color = Color(0xFF14181D),
+                    modifier = Modifier.padding(
+                        horizontal = 14.dp, vertical = 11.dp))
             }
         }
         "tool" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1175,6 +1200,7 @@ private fun AIItemRow(item: AIItem) {
 @Composable
 private fun AIToolCard(item: AIItem, liveState: String) {
     var expanded by remember(item.id) { mutableStateOf(false) }
+    var closed by remember(item.id) { mutableStateOf(false) }
     val context = LocalContext.current
     val status = when {
         liveState == "waiting" -> "waiting"
@@ -1190,14 +1216,14 @@ private fun AIToolCard(item: AIItem, liveState: String) {
         else -> Color(0xFFD64545)
     }
     Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(Modifier.padding(12.dp)) {
+        Column(Modifier.padding(14.dp)) {
             Row(
-                Modifier.fillMaxWidth().clickable { expanded = !expanded },
+                Modifier.fillMaxWidth().clickable { closed = !closed },
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Surface(shape = RoundedCornerShape(8.dp),
@@ -1211,10 +1237,12 @@ private fun AIToolCard(item: AIItem, liveState: String) {
                 Text(status,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.weight(1f))
-                Icon(if (expanded) Icons.Filled.KeyboardArrowUp
+                Icon(if (closed) Icons.Filled.KeyboardArrowRight
+                    else if (expanded) Icons.Filled.KeyboardArrowUp
                     else Icons.Filled.KeyboardArrowDown,
                     contentDescription = null)
             }
+            if (!closed) {
             Spacer(Modifier.height(8.dp))
             if (expanded) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1234,9 +1262,10 @@ private fun AIToolCard(item: AIItem, liveState: String) {
                         Text("Copy")
                     }
                 }
-                Surface(shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    modifier = Modifier.fillMaxWidth()) {
+                Surface(shape = RoundedCornerShape(12.dp),
+                    color = Color(0xFFF1F5FA),
+                    modifier = Modifier.fillMaxWidth()
+                        .clickable { expanded = false }) {
                     Text(item.script, fontFamily = FontFamily.Monospace,
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(10.dp))
@@ -1245,7 +1274,10 @@ private fun AIToolCard(item: AIItem, liveState: String) {
                 Text(item.script, fontFamily = FontFamily.Monospace,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth()
+                        .clickable { expanded = true })
+            }
             }
         }
     }
@@ -1254,17 +1286,18 @@ private fun AIToolCard(item: AIItem, liveState: String) {
 @Composable
 private fun AIToolOutputCard(output: String) {
     var expanded by remember(output) { mutableStateOf(false) }
+    var closed by remember(output) { mutableStateOf(false) }
     val lines = if (output.isEmpty()) 0 else output.count { it == '\n' } + 1
     Card(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant
-                .copy(alpha = 0.6f)),
+            containerColor = Color.White.copy(alpha = 0.94f)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(Modifier.padding(12.dp)) {
+        Column(Modifier.padding(14.dp)) {
             Row(
-                Modifier.fillMaxWidth().clickable { expanded = !expanded },
+                Modifier.fillMaxWidth().clickable { closed = !closed },
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(Icons.AutoMirrored.Filled.List,
@@ -1274,17 +1307,22 @@ private fun AIToolOutputCard(output: String) {
                 Text("Tool output · $lines",
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.weight(1f))
-                Icon(if (expanded) Icons.Filled.KeyboardArrowUp
+                Icon(if (closed) Icons.Filled.KeyboardArrowRight
+                    else if (expanded) Icons.Filled.KeyboardArrowUp
                     else Icons.Filled.KeyboardArrowDown,
                     contentDescription = null)
             }
-            Spacer(Modifier.height(8.dp))
-            Text(if (expanded) output else output.take(400),
-                fontFamily = FontFamily.Monospace,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = if (expanded) Int.MAX_VALUE else 4,
-                overflow = TextOverflow.Ellipsis)
+            if (!closed) {
+                Spacer(Modifier.height(8.dp))
+                Text(if (expanded) output else output.take(400),
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFF3D4652),
+                    maxLines = if (expanded) Int.MAX_VALUE else 4,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth()
+                        .clickable { expanded = !expanded })
+            }
         }
     }
 }

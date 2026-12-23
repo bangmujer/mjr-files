@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.3.39
+
+- AI Chat redesign Opsi B Terang Liquid Glass (pilihan user dari mockup): layar AI Chat saja jadi tema terang putih bersih gaya Apple — latar gradasi putih ke biru pucat, header kapsul kaca, bubble user biru muda di kanan, kartu Run script/Tool output putih bayangan lembut radius besar, jawaban AI teks gelap tanpa bubble, composer kapsul kaca terang dengan tombol +, chip Plan, chip server teal muda, chip token, tombol kirim biru lingkaran. Sheet lampiran + dan menu tetap berfungsi; semua fungsi AI Chat tidak berubah (Model Settings, persetujuan Selalu izinkan tool, lampiran File/Photo/Video/Camera, Plan, history, token usage). Kartu Tool output dan Run script sekarang bisa dilipat penuh: tap header menutup isinya (tinggal baris header + jumlah baris/durasi + chevron), tap lagi membuka; default setelah selesai tetap ringkas terpotong seperti sebelumnya, tap isi kartu untuk membuka penuh / meringkas lagi (iOS + Android).
+
 ## v0.3.38
 
 - AI Chat composer ada tombol **+** di kiri chip `/` membuka sheet persis NeoServer: **File** (Copy a file into the AI workdir), **Photo** (Choose an image from Photos), **Video** (Choose a video from Photos), **Camera** (Take a photo or record a video), **Sent Messages** (Reuse a message you sent before). Lampiran tampil sebagai chip di atas composer (ikon + nama + ukuran, bisa dihapus sebelum kirim). Saat kirim, file/foto/video diupload ke `~/workspace/ai-workdir/` di server target dan path-nya disisipkan ke pesan supaya AI bisa membacanya via run_script; foto (dikompres JPEG maks sisi 1568) juga dikirim sebagai `image_url` data URL ke model bila model mendukung vision. Upload gagal = pesan tidak dikirim dan lampiran tetap di composer. Sent Messages memilih pesan terkirim sebelumnya untuk dipakai ulang di composer. Maks 100 MB per lampiran. Android: picker file/foto/video, kamera foto + rekam video (MediaStore), sama persis (iOS + Android).

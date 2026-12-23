@@ -583,10 +583,16 @@ struct AIChatView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            Divider()
             messages
             composer
         }
+        .background(
+            LinearGradient(
+                colors: [Color.white,
+                         Color(red: 0.92, green: 0.95, blue: 1.0)],
+                startPoint: .top, endPoint: .bottom)
+            .ignoresSafeArea())
+        .preferredColorScheme(.light)
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $showModelPopup) { modelPopup }
@@ -673,13 +679,13 @@ struct AIChatView: View {
                 Image(systemName: "chevron.left")
                     .font(.headline)
                     .frame(width: 40, height: 40)
-                    .background(Circle().fill(Color.secondary.opacity(0.18)))
+                    .background(Circle().fill(Color.white.opacity(0.85)))
             }
             Button { showHistory = true } label: {
                 Image(systemName: "clock.arrow.circlepath")
                     .font(.title3)
                     .frame(width: 40, height: 40)
-                    .background(Circle().fill(Color.secondary.opacity(0.18)))
+                    .background(Circle().fill(Color.white.opacity(0.85)))
             }
             Button { showModelPopup = true } label: {
                 VStack(spacing: 1) {
@@ -701,6 +707,7 @@ struct AIChatView: View {
             Spacer()
             Button { newChat() } label: {
                 Image(systemName: "square.and.pencil").font(.title3)
+                    .foregroundStyle(Color.blue)
             }
             Menu {
                 Button { newChat() } label: {
@@ -732,10 +739,20 @@ struct AIChatView: View {
                 }
             } label: {
                 Image(systemName: "ellipsis.circle").font(.title3)
+                    .foregroundStyle(Color.blue)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(.ultraThinMaterial,
+                    in: RoundedRectangle(cornerRadius: 28))
+        .overlay(RoundedRectangle(cornerRadius: 28)
+            .stroke(Color.white.opacity(0.7), lineWidth: 1))
+        .shadow(color: Color.black.opacity(0.07),
+                radius: 14, x: 0, y: 5)
+        .padding(.horizontal, 10)
+        .padding(.top, 6)
+        .padding(.bottom, 4)
     }
 
     private func newChat() {
@@ -837,7 +854,7 @@ struct AIChatView: View {
                             .font(.subheadline.bold())
                             .frame(width: 34, height: 34)
                             .background(Circle().fill(
-                                Color.secondary.opacity(0.18)))
+                                Color.white.opacity(0.9)))
                     }
                     Menu {
                         Button("/new — chat baru") { newChat() }
@@ -883,7 +900,7 @@ struct AIChatView: View {
                                 .font(.caption2)
                         }
                         .font(.subheadline.bold())
-                        .foregroundStyle(Color.teal)
+                        .foregroundStyle(Color(red: 0, green: 0.5, blue: 0.52))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
                         .background(Capsule()
@@ -914,8 +931,12 @@ struct AIChatView: View {
             }
         }
         .padding(12)
-        .background(RoundedRectangle(cornerRadius: 22)
-            .fill(Color.secondary.opacity(0.12)))
+        .background(.ultraThinMaterial,
+                    in: RoundedRectangle(cornerRadius: 26))
+        .overlay(RoundedRectangle(cornerRadius: 26)
+            .stroke(Color.white.opacity(0.75), lineWidth: 1))
+        .shadow(color: Color.black.opacity(0.09),
+                radius: 16, x: 0, y: 6)
         .padding(.horizontal, 10)
         .padding(.bottom, 8)
     }
@@ -931,7 +952,7 @@ struct AIChatView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(Capsule().fill(
-            active ? Color.blue : Color.secondary.opacity(0.18)))
+            active ? Color.blue : Color(red: 0.93, green: 0.95, blue: 0.98)))
     }
 
     private var canSend: Bool {
@@ -1193,9 +1214,18 @@ struct AIItemView: View {
             HStack {
                 Spacer(minLength: 40)
                 Text(item.text)
-                    .padding(11)
-                    .background(RoundedRectangle(cornerRadius: 16)
-                        .fill(Color.blue.opacity(0.22)))
+                    .foregroundStyle(Color.black.opacity(0.88))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
+                    .background(
+                        LinearGradient(
+                            colors: [Color(red: 0.82, green: 0.90, blue: 1.0),
+                                     Color(red: 0.68, green: 0.83, blue: 1.0)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing),
+                        in: RoundedRectangle(cornerRadius: 20))
+                    .shadow(color: Color.blue.opacity(0.14),
+                            radius: 8, x: 0, y: 3)
             }
         case "tool":
             VStack(alignment: .leading, spacing: 8) {
@@ -1212,6 +1242,7 @@ struct AIItemView: View {
                     .fill(Color.red.opacity(0.12)))
         default:
             Text(item.text)
+                .foregroundStyle(Color.black.opacity(0.9))
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -1222,6 +1253,7 @@ struct AIToolCard: View {
     let item: AIItem
     let liveState: String   // "" selesai | waiting | running
     @State var expanded = false
+    @State var closed = false   // tap header: lipat penuh / buka lagi
 
     private var statusText: String {
         if liveState == "waiting" { return "waiting" }
@@ -1247,7 +1279,7 @@ struct AIToolCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Button { expanded.toggle() } label: {
+            Button { closed.toggle() } label: {
                 HStack(spacing: 9) {
                     ZStack(alignment: .bottomTrailing) {
                         Image(systemName: "terminal.fill")
@@ -1263,13 +1295,16 @@ struct AIToolCard: View {
                     Text("Run script").bold()
                     Text(statusText).foregroundStyle(.secondary)
                     Spacer()
-                    Image(systemName: expanded
-                          ? "chevron.up" : "chevron.down")
+                    Image(systemName: closed
+                          ? "chevron.right"
+                          : (expanded ? "chevron.up" : "chevron.down"))
                         .foregroundStyle(.secondary)
                 }
             }
             .buttonStyle(.plain)
-            if expanded {
+            if closed {
+                // Terlipat penuh: tinggal header + durasi + chevron.
+            } else if expanded {
                 HStack {
                     Text("Script").foregroundStyle(.secondary)
                     Spacer()
@@ -1281,56 +1316,75 @@ struct AIToolCard: View {
                 }
                 Text(item.script)
                     .font(.footnote.monospaced())
+                    .foregroundStyle(Color.black.opacity(0.8))
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(10)
-                    .background(RoundedRectangle(cornerRadius: 10)
-                        .fill(Color.secondary.opacity(0.14)))
+                    .background(RoundedRectangle(cornerRadius: 12)
+                        .fill(Color(red: 0.95, green: 0.97, blue: 1.0)))
+                    .onTapGesture { expanded = false }
             } else {
                 Text(item.script)
                     .font(.footnote.monospaced())
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onTapGesture { expanded = true }
             }
         }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 16)
-            .fill(Color.secondary.opacity(0.12)))
-        .overlay(RoundedRectangle(cornerRadius: 16)
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 20)
+            .fill(Color.white))
+        .overlay(RoundedRectangle(cornerRadius: 20)
             .stroke(liveState == "running"
-                    ? Color.blue.opacity(0.6) : Color.clear))
+                    ? Color.blue.opacity(0.6)
+                    : Color.black.opacity(0.04)))
+        .shadow(color: Color.black.opacity(0.07),
+                radius: 12, x: 0, y: 4)
     }
 }
 
 struct AIToolOutputCard: View {
     let output: String
     @State var expanded = false
+    @State var closed = false   // tap header: lipat penuh / buka lagi
     var lineCount: Int {
         output.isEmpty ? 0 : output.components(separatedBy: "\n").count
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Button { expanded.toggle() } label: {
+            Button { closed.toggle() } label: {
                 HStack {
                     Image(systemName: "list.bullet")
                     Text("Tool output · \(lineCount)")
+                        .foregroundStyle(Color.black.opacity(0.85))
                     Spacer()
-                    Image(systemName: expanded
-                          ? "chevron.up" : "chevron.down")
+                    Image(systemName: closed
+                          ? "chevron.right"
+                          : (expanded ? "chevron.up" : "chevron.down"))
                 }
                 .foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
-            Text(expanded ? output : String(output.prefix(400)))
-                .font(.footnote.monospaced())
-                .foregroundStyle(.secondary)
-                .lineLimit(expanded ? nil : 4)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            if !closed {
+                Text(expanded ? output : String(output.prefix(400)))
+                    .font(.footnote.monospaced())
+                    .foregroundStyle(Color.black.opacity(0.72))
+                    .lineLimit(expanded ? nil : 4)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onTapGesture { expanded.toggle() }
+            }
         }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 16)
-            .fill(Color.secondary.opacity(0.08)))
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 20)
+            .fill(Color.white.opacity(0.94)))
+        .overlay(RoundedRectangle(cornerRadius: 20)
+            .stroke(Color.black.opacity(0.04)))
+        .shadow(color: Color.black.opacity(0.06),
+                radius: 12, x: 0, y: 4)
     }
 }
 
