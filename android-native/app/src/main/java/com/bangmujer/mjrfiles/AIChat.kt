@@ -9,6 +9,10 @@ import android.net.Uri
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Base64
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
@@ -92,7 +96,13 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -110,7 +120,7 @@ import java.util.UUID
 data class AIItem(
     val id: String = UUID.randomUUID().toString(),
     val kind: String, // user | assistant | tool | error
-    val tool: String = "run_script", // run_script | web_search | web_fetch
+    val tool: String = "run_script", // run_script | web_search | web_fetch | browser_action
     val text: String = "",
     val script: String = "",
     val output: String = "",
@@ -416,7 +426,363 @@ private suspend fun aiWebSearch(query: String): String =
         out.toString().trim()
     }
 
-private suspend fun aiWebFetch(rawUrl: String): String =
+
+// MARK: sesi browser WebView ber-JavaScript (web_fetch/browser_action)
+//
+// Satu WebView persisten (di luar layar) menjalankan JavaScript
+// halaman/SPA sungguhan. Tanpa login otomatis dan tanpa menyuntikkan
+// API key/kredensial server. Captcha/OTP tidak diselesaikan alat ini;
+// type menolak field password/kartu/OTP.
+
+fun aiBrowserURL(rawUrl: String): String {
+    var text = rawUrl.trim()
+    if (!text.contains("://")) text = "https://$text"
+    val parsed = try { URL(text) } catch (e: Exception) { null }
+    if (parsed == null ||
+        (parsed.protocol != "http" && parsed.protocol != "https") ||
+        parsed.host.isNullOrEmpty()) {
+        throw RemoteException(
+            "URL tidak valid / hanya http(s) yang bisa dibuka: $rawUrl")
+    }
+    return text
+}
+
+fun aiBrowserActionDetail(args: JSONObject): String {
+    val parts = mutableListOf(args.optString("action", "extract"))
+    for (key in listOf("url", "text", "selector", "value", "direction")) {
+        val v = args.optString(key)
+        if (v.isNotEmpty()) parts.add("$key=$v")
+    }
+    if (args.has("amount")) parts.add("amount=${args.optInt("amount")}")
+    return parts.joinToString(" ")
+}
+
+class AIBrowserSession(private val context: Context) {
+    private var webView: WebView? = null
+    private var navCont: CancellableContinuation<Unit>? = null
+
+    private fun view(): WebView {
+        webView?.let { return it }
+        val created = WebView(context)
+        created.settings.javaScriptEnabled = true
+        created.settings.domStorageEnabled = true
+        created.settings.userAgentString =
+            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 " +
+            "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
+        created.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, url: String?) {
+                val cont = navCont
+                navCont = null
+                cont?.resume(Unit)
+            }
+            override fun onReceivedError(
+                view: WebView?, request: WebResourceRequest?,
+                error: WebResourceError?
+            ) {
+                if (request?.isForMainFrame == true) {
+                    val cont = navCont
+                    navCont = null
+                    cont?.resumeWithException(RemoteException(
+                        "Browser gagal memuat halaman: " +
+                        (error?.description?.toString() ?: "error jaringan")))
+                }
+            }
+        }
+        webView = created
+        return created
+    }
+
+    fun cancel() {
+        val view = webView ?: return
+        view.post {
+            view.stopLoading()
+            val cont = navCont
+            navCont = null
+            cont?.resumeWithException(
+                RemoteException("Browser dibatalkan user."))
+        }
+    }
+
+    private suspend fun waitNavigation(start: () -> Unit) {
+        val done = withTimeoutOrNull(25_000) {
+            suspendCancellableCoroutine<Unit> { cont ->
+                navCont = cont
+                cont.invokeOnCancellation {
+                    webView?.stopLoading()
+                    if (navCont === cont) navCont = null
+                }
+                start()
+            }
+        }
+        if (done == null) {
+            webView?.stopLoading()
+            navCont = null
+            throw RemoteException(
+                "Timeout 25 detik menunggu halaman browser.")
+        }
+    }
+
+    private suspend fun evaluate(js: String): String =
+        suspendCancellableCoroutine { cont ->
+            view().evaluateJavascript(js) { value ->
+                if (!cont.isActive) return@evaluateJavascript
+                val text = when {
+                    value == null || value == "null" -> ""
+                    value.startsWith("\"") -> try {
+                        JSONObject("{\"v\":$value}").optString("v")
+                    } catch (e: Exception) { value }
+                    else -> value
+                }
+                cont.resume(text)
+            }
+        }
+
+    private suspend fun settle() {
+        for (i in 0 until 8) {
+            delay(500)
+            val ready = try { evaluate("document.readyState") }
+                catch (e: Exception) { "" }
+            if (ready == "complete") break
+        }
+        delay(700)
+    }
+
+    suspend fun open(rawUrl: String): String = withContext(Dispatchers.Main) {
+        val url = aiBrowserURL(rawUrl)
+        waitNavigation { view().loadUrl(url) }
+        settle()
+        extract()
+    }
+
+    suspend fun extract(): String = withContext(Dispatchers.Main) {
+        if (view().url.isNullOrEmpty()) {
+            throw RemoteException(
+                "Browser belum membuka halaman. Pakai " +
+                "browser_action open dulu.")
+        }
+        val js = """
+            (function(){
+              const clean=s=>(s||'').replace(/[ \t]+/g,' ')
+                .replace(/\n{3,}/g,'\n\n').trim();
+              const text=clean(document.body?document.body.innerText:'');
+              const seen=new Set(),links=[];
+              document.querySelectorAll('a[href]').forEach(a=>{
+                const href=a.href;
+                const label=clean(a.innerText
+                  ||a.getAttribute('aria-label')||'');
+                if(!href||!/^https?:/.test(href)||seen.has(href))return;
+                seen.add(href);
+                if(links.length<40)
+                  links.push({text:label.slice(0,120),href:href});
+              });
+              const controls=[];
+              document.querySelectorAll(
+                'button,input,textarea,select,[role=button]')
+                .forEach(el=>{
+                  if(controls.length>=30)return;
+                  const label=clean(el.innerText||el.value
+                    ||el.placeholder||el.getAttribute('aria-label')
+                    ||el.name||el.type||el.tagName);
+                  if(label)controls.push(label.slice(0,100));
+                });
+              return JSON.stringify({title:document.title||'',
+                url:location.href,text:text.slice(0,30000),
+                total:text.length,links:links,controls:controls});
+            })()
+        """.trimIndent()
+        val raw = evaluate(js)
+        val obj = try { JSONObject(raw) } catch (e: Exception) {
+            throw RemoteException("Gagal membaca isi halaman dari WebView.")
+        }
+        val title = obj.optString("title")
+        val url = obj.optString("url")
+        var text = obj.optString("text")
+        val total = obj.optInt("total", text.length)
+        if (text.isEmpty()) {
+            text = "(halaman tidak menampilkan teks; mungkin " +
+                "butuh login/captcha yang diselesaikan user)"
+        }
+        val out = StringBuilder()
+        if (title.isNotEmpty()) out.append("Judul: $title\n")
+        out.append("URL: $url\n\n")
+        if (text.length > 10000) {
+            out.append(text.take(10000))
+                .append("\n\n[…dipotong, total $total karakter]")
+        } else {
+            out.append(text)
+        }
+        val links = obj.optJSONArray("links")
+        if (links != null && links.length() > 0) {
+            out.append("\n\nLink penting:")
+            for (i in 0 until links.length()) {
+                val link = links.getJSONObject(i)
+                val label = link.optString("text")
+                val href = link.optString("href")
+                out.append("\n- ${label.ifEmpty { href }} — $href")
+            }
+        }
+        val controls = obj.optJSONArray("controls")
+        if (controls != null && controls.length() > 0) {
+            val labels = (0 until controls.length())
+                .map { controls.optString(it) }
+            out.append("\n\nKontrol: " + labels.joinToString(" | "))
+        }
+        out.toString()
+    }
+
+    suspend fun perform(args: JSONObject): String =
+        withContext(Dispatchers.Main) {
+            when (val action = args.optString("action", "extract")
+                .lowercase()) {
+                "open" -> open(args.optString("url"))
+                "extract" -> extract()
+                "back" -> {
+                    if (!view().canGoBack()) {
+                        "Tidak ada halaman sebelumnya.\n\n" + extract()
+                    } else {
+                        waitNavigation { view().goBack() }
+                        settle()
+                        extract()
+                    }
+                }
+                "scroll" -> {
+                    val amount = args.optInt("amount", 800)
+                        .coerceIn(100, 5000)
+                    val delta = if (args.optString("direction", "down")
+                            .lowercase() == "up") -amount else amount
+                    evaluate("window.scrollBy(0,$delta); 'ok'")
+                    delay(600)
+                    extract()
+                }
+                "click" -> {
+                    val selector = args.optString("selector")
+                    val text = args.optString("text")
+                    if (selector.isEmpty() && text.isEmpty()) {
+                        throw RemoteException(
+                            "click butuh text (label tombol/link) " +
+                            "atau selector CSS.")
+                    }
+                    val js = """
+                        (function(){
+                          const sel=${JSONObject.quote(selector)};
+                          const wanted=${JSONObject.quote(text)}
+                            .toLowerCase();
+                          let el=null;
+                          if(sel){try{el=document.querySelector(sel);}
+                            catch(e){return JSON.stringify({ok:false,
+                              msg:'Selector tidak valid: '+sel});}}
+                          if(!el&&wanted){
+                            const all=[...document.querySelectorAll(
+                              'a,button,[role=button],'
+                              +'input[type=submit],input[type=button]')];
+                            const visible=all.filter(e=>{
+                              const r=e.getBoundingClientRect();
+                              return r.width>0&&r.height>0;});
+                            const label=e=>(e.innerText||e.value
+                              ||e.getAttribute('aria-label')||'')
+                              .trim().toLowerCase();
+                            el=visible.find(e=>label(e)===wanted)
+                              ||visible.find(e=>label(e).includes(wanted));
+                          }
+                          if(!el)return JSON.stringify({ok:false,
+                            msg:'Elemen klik tidak ditemukan.'});
+                          el.scrollIntoView({block:'center'});
+                          const desc=(el.innerText||el.value||el.href
+                            ||el.tagName||'').trim().slice(0,120);
+                          el.click();
+                          return JSON.stringify({ok:true,msg:desc});
+                        })()
+                    """.trimIndent()
+                    val obj = try { JSONObject(evaluate(js)) }
+                        catch (e: Exception) { JSONObject() }
+                    if (!obj.optBoolean("ok")) {
+                        throw RemoteException(obj.optString("msg")
+                            .ifEmpty { "Elemen klik tidak ditemukan." })
+                    }
+                    delay(1500)
+                    settle()
+                    "Klik: ${obj.optString("msg")}\n\n" + extract()
+                }
+                "type" -> {
+                    val selector = args.optString("selector")
+                    val value = args.optString("value")
+                        .ifEmpty { args.optString("text") }
+                    if (selector.isEmpty()) {
+                        throw RemoteException(
+                            "type butuh selector CSS field-nya.")
+                    }
+                    val js = """
+                        (function(){
+                          const sel=${JSONObject.quote(selector)};
+                          const value=${JSONObject.quote(value)};
+                          let el=null;
+                          try{el=document.querySelector(sel);}
+                          catch(e){return JSON.stringify({ok:false,
+                            msg:'Selector tidak valid: '+sel});}
+                          if(!el)return JSON.stringify({ok:false,
+                            msg:'Field tidak ditemukan: '+sel});
+                          const type=(el.type||'').toLowerCase();
+                          const auto=(el.autocomplete||'').toLowerCase();
+                          if(type==='password'
+                            ||auto.includes('password')
+                            ||auto.includes('cc-')
+                            ||auto.includes('one-time-code'))
+                            return JSON.stringify({ok:false,
+                              msg:'Field password/kartu/OTP ditolak: '
+                                +'kredensial tidak dimasukkan AI.'});
+                          el.focus();
+                          if(el.isContentEditable){
+                            el.innerText=value;
+                          }else{
+                            const proto=el.tagName==='TEXTAREA'
+                              ?HTMLTextAreaElement.prototype
+                              :HTMLInputElement.prototype;
+                            const setter=Object
+                              .getOwnPropertyDescriptor(proto,'value');
+                            if(setter&&setter.set)
+                              setter.set.call(el,value);
+                            else el.value=value;
+                          }
+                          el.dispatchEvent(
+                            new Event('input',{bubbles:true}));
+                          el.dispatchEvent(
+                            new Event('change',{bubbles:true}));
+                          return JSON.stringify({ok:true,
+                            msg:'Terisi: '
+                              +(el.name||el.placeholder||sel)});
+                        })()
+                    """.trimIndent()
+                    val obj = try { JSONObject(evaluate(js)) }
+                        catch (e: Exception) { JSONObject() }
+                    if (!obj.optBoolean("ok")) {
+                        throw RemoteException(obj.optString("msg")
+                            .ifEmpty { "Field tidak ditemukan." })
+                    }
+                    delay(800)
+                    "${obj.optString("msg", "Terisi")}\n\n" + extract()
+                }
+                else -> throw RemoteException(
+                    "action browser tidak dikenal: $action. Pakai " +
+                    "open/click/type/scroll/back/extract.")
+            }
+        }
+}
+
+// web_fetch: WebView ber-JS dulu; gagal/timeout jatuh ke fetch biasa.
+private suspend fun aiWebFetch(rawUrl: String,
+                               browser: AIBrowserSession): String {
+    return try {
+        browser.open(rawUrl)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        val plain = aiWebFetchPlain(rawUrl)
+        "(WebView gagal: ${e.message} — fallback fetch biasa " +
+            "tanpa JS)\n\n" + plain
+    }
+}
+
+private suspend fun aiWebFetchPlain(rawUrl: String): String =
     withContext(Dispatchers.IO) {
         var text = rawUrl.trim()
         if (!text.contains("://")) text = "https://$text"
@@ -510,6 +876,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
     var job by remember { mutableStateOf<Job?>(null) }
     val listState = rememberLazyListState()
     val context = LocalContext.current
+    val browser = remember { AIBrowserSession(context) }
     val attachments = remember { mutableStateListOf<AIAttachment>() }
     var attachError by remember { mutableStateOf("") }
     var uploading by remember { mutableStateOf(false) }
@@ -636,8 +1003,15 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         var text = "Kamu asisten server di aplikasi MJR Files. Target server: " +
             "${server?.name ?: "-"} (${server?.detail ?: "-"}). Kamu punya alat " +
             "run_script untuk menjalankan perintah shell di server itu, plus " +
-            "alat browser web_search (mencari web) dan web_fetch (membuka URL " +
-            "dan membaca teksnya) yang dijalankan dari HP untuk info terkini, " +
+            "alat browser web_search (mencari web), web_fetch (membuka URL " +
+            "di WebView ber-JavaScript dan membaca teks + linknya), dan " +
+            "browser_action (navigasi sesi browser yang sama: " +
+            "open/click/type/scroll/back/extract untuk halaman JS/SPA " +
+            "langkah demi langkah) yang dijalankan dari HP untuk info " +
+            "terkini, " +
+            "Batas browser: tidak ada login otomatis, captcha/OTP harus " +
+            "diselesaikan user sendiri, dan jangan pernah memasukkan " +
+            "kredensial, password, atau kode OTP ke halaman web. " +
             "dokumentasi, atau halaman web. Pakai alat-alat itu untuk " +
             "memeriksa dan mengerjakan permintaan user, jangan " +
             "mengarang isi file atau hasil perintah. Perintah harus " +
@@ -784,10 +1158,53 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                                 "hasil teratas.", "query",
                                 "Kata kunci pencarian"))
                             .put(toolDef("web_fetch",
-                                "Buka URL http(s) dari HP dan kembalikan " +
-                                "judul + teks bersih halamannya " +
-                                "(dipotong wajar).", "url",
-                                "URL halaman yang dibuka")))
+                                "Buka URL http(s) di WebView " +
+                                "ber-JavaScript dari HP dan kembalikan " +
+                                "judul + teks bersih + link penting " +
+                                "halamannya (dipotong wajar).", "url",
+                                "URL halaman yang dibuka"))
+                            .put(JSONObject().put("type", "function")
+                                .put("function", JSONObject()
+                                    .put("name", "browser_action")
+                                    .put("description",
+                                        "Navigasi sesi browser WebView " +
+                                        "ber-JavaScript yang sama langkah " +
+                                        "demi langkah. action: open (url), " +
+                                        "click (text tombol/link atau " +
+                                        "selector CSS), type (selector + " +
+                                        "value, bukan password), scroll " +
+                                        "(direction down/up + amount px), " +
+                                        "back, extract. Mengembalikan " +
+                                        "judul, URL, teks halaman, link, " +
+                                        "dan kontrol penting. Tanpa login " +
+                                        "otomatis; captcha/OTP urusan " +
+                                        "user; jangan masukkan kredensial.")
+                                    .put("parameters", JSONObject()
+                                        .put("type", "object")
+                                        .put("properties", JSONObject()
+                                            .put("action", JSONObject()
+                                                .put("type", "string")
+                                                .put("enum", JSONArray()
+                                                    .put("open").put("click")
+                                                    .put("type").put("scroll")
+                                                    .put("back")
+                                                    .put("extract")))
+                                            .put("url", JSONObject()
+                                                .put("type", "string"))
+                                            .put("text", JSONObject()
+                                                .put("type", "string"))
+                                            .put("selector", JSONObject()
+                                                .put("type", "string"))
+                                            .put("value", JSONObject()
+                                                .put("type", "string"))
+                                            .put("direction", JSONObject()
+                                                .put("type", "string")
+                                                .put("enum", JSONArray()
+                                                    .put("down").put("up")))
+                                            .put("amount", JSONObject()
+                                                .put("type", "integer")))
+                                        .put("required",
+                                            JSONArray().put("action"))))))
                         body.put("tool_choice", "auto")
                     }
                     val base = settings.baseUrl.trim().trimEnd('/')
@@ -844,6 +1261,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                         val script = when (toolName) {
                             "web_search" -> args.optString("query")
                             "web_fetch" -> args.optString("url")
+                            "browser_action" -> aiBrowserActionDetail(args)
                             else -> args.optString("script")
                         }
                         var item = AIItem(kind = "tool", tool = toolName,
@@ -871,7 +1289,8 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                             output = try {
                                 val out = when (toolName) {
                                     "web_search" -> aiWebSearch(script)
-                                    "web_fetch" -> aiWebFetch(script)
+                                    "web_fetch" -> aiWebFetch(script, browser)
+                                    "browser_action" -> browser.perform(args)
                                     else -> {
                                         val target = server
                                             ?: throw RemoteException(
@@ -1193,6 +1612,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                     if (running) {
                         IconButton(onClick = {
                             approval?.third?.complete(false)
+                            browser.cancel()
                             job?.cancel()
                         }) {
                             Icon(Icons.Filled.Stop, contentDescription = "Stop",
@@ -1224,6 +1644,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
             title = { Text(when (toolName) {
                 "web_search" -> "Search the web?"
                 "web_fetch" -> "Fetch this URL?"
+                "browser_action" -> "Browser action?"
                 else -> "Run this command?"
             }) },
             text = {
@@ -1237,7 +1658,11 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                     if (toolName != "run_script") {
                         Spacer(Modifier.height(8.dp))
                         Text("Dijalankan dari HP langsung, tanpa API " +
-                            "key dan tanpa kredensial server.",
+                            "key dan tanpa kredensial server." +
+                            if (toolName == "browser_action")
+                                " Tanpa login otomatis; captcha/OTP " +
+                                "diselesaikan user, jangan masukkan " +
+                                "kredensial." else "",
                             style = MaterialTheme.typography.bodySmall)
                     }
                 }
@@ -1461,6 +1886,7 @@ private fun AIToolCard(item: AIItem, liveState: String) {
                     Icon(when (item.tool) {
                         "web_search" -> Icons.Filled.Search
                         "web_fetch" -> Icons.Filled.Language
+                        "browser_action" -> Icons.Filled.Language
                         else -> Icons.Filled.Terminal
                     }, contentDescription = null,
                         tint = color, modifier = Modifier.padding(6.dp))
@@ -1469,6 +1895,7 @@ private fun AIToolCard(item: AIItem, liveState: String) {
                 Text(when (item.tool) {
                     "web_search" -> "Browser"
                     "web_fetch" -> "Fetch URL"
+                    "browser_action" -> "Browser"
                     else -> "Run script"
                 }, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.width(8.dp))
@@ -1487,6 +1914,7 @@ private fun AIToolCard(item: AIItem, liveState: String) {
                     Text(when (item.tool) {
                         "web_search" -> "Query"
                         "web_fetch" -> "URL"
+                        "browser_action" -> "Aksi"
                         else -> "Script"
                     },
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1863,9 +2291,10 @@ private fun AIChatSettingsDialog(settings: AISettings, onDismiss: () -> Unit) {
                 Text(
                     if (mode == "auto") "AI menjalankan perintah tanpa " +
                         "bertanya. Hati-hati: aksesnya root di server target."
-                    else "Setiap perintah muncul kartu Run this command? " +
-                        "Pilih Run (tanya setiap kali) atau Selalu " +
-                        "izinkan tool ini.",
+                    else "Setiap alat (run_script, web_search, " +
+                        "web_fetch, browser_action) muncul kartu " +
+                        "persetujuan. Pilih tanya setiap kali atau " +
+                        "Selalu izinkan tool ini — berlaku per tool.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("Tool selalu diizinkan", fontWeight = FontWeight.Bold)

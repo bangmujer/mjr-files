@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import PhotosUI
 import UniformTypeIdentifiers
+import WebKit
 
 // MARK: - AI Chat bawaan (gaya NeoServer)
 //
@@ -20,7 +21,7 @@ struct AISkill: Identifiable, Codable, Equatable {
 struct AIItem: Identifiable, Codable, Equatable {
     var id = UUID().uuidString
     var kind: String            // user | assistant | tool | error
-    var tool: String? = nil     // run_script | web_search | web_fetch
+    var tool: String? = nil     // run_script | web_search | web_fetch | browser_action
     var text: String = ""
     var script: String = ""
     var output: String = ""
@@ -221,6 +222,7 @@ final class AIChatEngine: ObservableObject {
 
     func stop() {
         task?.cancel()
+        AIBrowserSession.shared.cancel()
         resolveApproval(false)
     }
 
@@ -245,9 +247,15 @@ final class AIChatEngine: ObservableObject {
         Kamu asisten server di aplikasi MJR Files. Target server: \
         \(server?.name ?? "-") (\(server?.detail ?? "-")). Kamu punya \
         alat run_script untuk menjalankan perintah shell di server itu, \
-        plus alat browser web_search (mencari web) dan web_fetch \
-        (membuka URL dan membaca teksnya) yang dijalankan dari HP \
-        untuk info terkini, dokumentasi, atau halaman web. Pakai \
+        plus alat browser web_search (mencari web), web_fetch \
+        (membuka URL di WebView ber-JavaScript dan membaca teks + \
+        linknya), dan browser_action (navigasi sesi browser yang \
+        sama: open/click/type/scroll/back/extract untuk halaman \
+        JS/SPA langkah demi langkah) yang dijalankan dari HP untuk \
+        info terkini, dokumentasi, atau halaman web. Batas browser: \
+        tidak ada login otomatis, captcha/OTP harus diselesaikan \
+        user sendiri, dan jangan pernah memasukkan kredensial, \
+        password, atau kode OTP ke halaman web. Pakai \
         alat-alat itu untuk memeriksa dan mengerjakan permintaan user, \
         jangan mengarang isi file atau hasil perintah. Perintah harus \
         non-interaktif dan selesai sendiri. Lampiran user ada di \
@@ -383,11 +391,13 @@ final class AIChatEngine: ObservableObject {
                     detail = (args["query"] as? String) ?? ""
                 case "web_fetch":
                     detail = (args["url"] as? String) ?? ""
+                case "browser_action":
+                    detail = aiBrowserActionDetail(args)
                 default:
                     detail = (args["script"] as? String) ?? ""
                 }
                 let output = await execute(tool: toolName,
-                                           script: detail,
+                                           script: detail, args: args,
                                            server: server)
                 appendHistory([
                     "role": "tool",
@@ -404,6 +414,7 @@ final class AIChatEngine: ObservableObject {
     }
 
     private func execute(tool: String, script: String,
+                         args: [String: Any] = [:],
                          server: HostProfile?) async -> String {
         var item = AIItem(kind: "tool", tool: tool, script: script)
         liveTool = item
@@ -436,6 +447,8 @@ final class AIChatEngine: ObservableObject {
                 out = try await aiWebSearch(script)
             case "web_fetch":
                 out = try await aiWebFetch(script)
+            case "browser_action":
+                out = try await AIBrowserSession.shared.perform(args)
             default:
                 guard let server else {
                     throw RemoteError.message(
@@ -525,8 +538,9 @@ final class AIChatEngine: ObservableObject {
                     "type": "function",
                     "function": [
                         "name": "web_fetch",
-                        "description": "Buka URL http(s) dari HP dan "
-                            + "kembalikan judul + teks bersih halamannya "
+                        "description": "Buka URL http(s) di WebView "
+                            + "ber-JavaScript dari HP dan kembalikan judul + "
+                            + "teks bersih + link penting halamannya "
                             + "(dipotong wajar).",
                         "parameters": [
                             "type": "object",
@@ -537,6 +551,42 @@ final class AIChatEngine: ObservableObject {
                                 ],
                             ],
                             "required": ["url"],
+                        ],
+                    ],
+                ],
+                [
+                    "type": "function",
+                    "function": [
+                        "name": "browser_action",
+                        "description": "Navigasi sesi browser WebView "
+                            + "ber-JavaScript yang sama langkah demi "
+                            + "langkah. action: open (url), click "
+                            + "(text tombol/link atau selector CSS), "
+                            + "type (selector + text, bukan password), "
+                            + "scroll (direction down/up + amount px), "
+                            + "back, extract. Mengembalikan judul, URL, "
+                            + "teks halaman, link, dan kontrol penting. "
+                            + "Tanpa login otomatis; captcha/OTP urusan "
+                            + "user; jangan masukkan kredensial.",
+                        "parameters": [
+                            "type": "object",
+                            "properties": [
+                                "action": [
+                                    "type": "string",
+                                    "enum": ["open", "click", "type",
+                                             "scroll", "back", "extract"],
+                                ],
+                                "url": ["type": "string"],
+                                "text": ["type": "string"],
+                                "selector": ["type": "string"],
+                                "value": ["type": "string"],
+                                "direction": [
+                                    "type": "string",
+                                    "enum": ["down", "up"],
+                                ],
+                                "amount": ["type": "integer"],
+                            ],
+                            "required": ["action"],
                         ],
                     ],
                 ],
@@ -753,7 +803,379 @@ func aiWebSearch(_ query: String) async throws -> String {
     return out.trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
+
+// MARK: - Sesi browser WebView ber-JavaScript (web_fetch/browser_action)
+//
+// Satu WKWebView persisten (di luar layar) menjalankan JavaScript
+// halaman/SPA sungguhan. Tanpa login otomatis: cookie hanya yang
+// dibuat halaman itu sendiri selama sesi; tidak ada API key atau
+// kredensial server yang disuntikkan. Captcha/OTP tidak diselesaikan
+// alat ini — user yang menyelesaikan, dan type menolak field
+// password/kartu.
+
+func aiBrowserURL(_ rawURL: String) throws -> URL {
+    var text = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !text.contains("://") { text = "https://" + text }
+    guard let url = URL(string: text),
+          let scheme = url.scheme?.lowercased(),
+          scheme == "http" || scheme == "https",
+          url.host != nil else {
+        throw RemoteError.message(
+            "URL tidak valid / hanya http(s) yang bisa dibuka: \(rawURL)")
+    }
+    return url
+}
+
+func aiBrowserActionDetail(_ args: [String: Any]) -> String {
+    let action = (args["action"] as? String) ?? "extract"
+    var parts = [action]
+    for key in ["url", "text", "selector", "value", "direction"] {
+        if let v = args[key] as? String, !v.isEmpty {
+            parts.append("\(key)=\(v)")
+        }
+    }
+    if let amount = args["amount"] as? Int {
+        parts.append("amount=\(amount)")
+    }
+    return parts.joined(separator: " ")
+}
+
+private func aiJSString(_ value: String) -> String {
+    if let data = try? JSONSerialization.data(
+        withJSONObject: [value]),
+       let s = String(data: data, encoding: .utf8) {
+        return String(s.dropFirst().dropLast())
+    }
+    return "\"\""
+}
+
+@MainActor
+final class AIBrowserSession: NSObject, WKNavigationDelegate {
+    static let shared = AIBrowserSession()
+    private var webView: WKWebView?
+    private var navContinuation: CheckedContinuation<Void, Error>?
+    private var timeoutTask: Task<Void, Never>?
+
+    private func view() -> WKWebView {
+        if let webView { return webView }
+        let config = WKWebViewConfiguration()
+        config.defaultWebpagePreferences.allowsContentJavaScript = true
+        config.websiteDataStore = .nonPersistent()
+        let created = WKWebView(
+            frame: CGRect(x: 0, y: 0, width: 390, height: 844),
+            configuration: config)
+        created.customUserAgent =
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+            + "AppleWebKit/605.1.15 (KHTML, like Gecko) "
+            + "Version/17.0 Mobile/15E148 Safari/604.1"
+        created.navigationDelegate = self
+        webView = created
+        return created
+    }
+
+    func cancel() {
+        webView?.stopLoading()
+        finishNavigation(RemoteError.message("Browser dibatalkan user."))
+    }
+
+    private func finishNavigation(_ error: Error?) {
+        timeoutTask?.cancel()
+        timeoutTask = nil
+        let cont = navContinuation
+        navContinuation = nil
+        if let error {
+            cont?.resume(throwing: error)
+        } else {
+            cont?.resume()
+        }
+    }
+
+    func webView(_ webView: WKWebView,
+                 didFinish navigation: WKNavigation!) {
+        finishNavigation(nil)
+    }
+
+    func webView(_ webView: WKWebView,
+                 didFail navigation: WKNavigation!,
+                 withError error: Error) {
+        finishNavigation(error)
+    }
+
+    func webView(_ webView: WKWebView,
+                 didFailProvisionalNavigation navigation: WKNavigation!,
+                 withError error: Error) {
+        finishNavigation(error)
+    }
+
+    private func waitNavigation(_ start: () -> Void) async throws {
+        try await withCheckedThrowingContinuation { cont in
+            self.navContinuation = cont
+            self.timeoutTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 25_000_000_000)
+                if Task.isCancelled { return }
+                await MainActor.run {
+                    self?.webView?.stopLoading()
+                    self?.finishNavigation(RemoteError.message(
+                        "Timeout 25 detik menunggu halaman browser."))
+                }
+            }
+            start()
+        }
+    }
+
+    private func settle() async {
+        // Beri waktu SPA/JS render setelah load selesai.
+        for _ in 0..<8 {
+            if Task.isCancelled { return }
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            let ready = try? await evaluate("document.readyState")
+            if ready == "complete" { break }
+        }
+        try? await Task.sleep(nanoseconds: 700_000_000)
+    }
+
+    private func evaluate(_ js: String) async throws -> String {
+        let result = try await view().evaluateJavaScript(js)
+        return (result as? String) ?? ""
+    }
+
+    func open(_ rawURL: String) async throws -> String {
+        let url = try aiBrowserURL(rawURL)
+        try await waitNavigation { view().load(URLRequest(url: url)) }
+        await settle()
+        if Task.isCancelled {
+            throw RemoteError.message("Browser dibatalkan user.")
+        }
+        return try await extract()
+    }
+
+    func extract() async throws -> String {
+        guard webView?.url != nil else {
+            throw RemoteError.message(
+                "Browser belum membuka halaman. Pakai "
+                + "browser_action open dulu.")
+        }
+        let js = """
+        (function(){
+          const clean=s=>(s||'').replace(/[ \\t]+/g,' ')
+            .replace(/\\n{3,}/g,'\\n\\n').trim();
+          const text=clean(document.body?document.body.innerText:'');
+          const seen=new Set(),links=[];
+          document.querySelectorAll('a[href]').forEach(a=>{
+            const href=a.href;
+            const label=clean(a.innerText
+              ||a.getAttribute('aria-label')||'');
+            if(!href||!/^https?:/.test(href)||seen.has(href))return;
+            seen.add(href);
+            if(links.length<40)
+              links.push({text:label.slice(0,120),href:href});
+          });
+          const controls=[];
+          document.querySelectorAll(
+            'button,input,textarea,select,[role=button]')
+            .forEach(el=>{
+              if(controls.length>=30)return;
+              const label=clean(el.innerText||el.value
+                ||el.placeholder||el.getAttribute('aria-label')
+                ||el.name||el.type||el.tagName);
+              if(label)controls.push(label.slice(0,100));
+            });
+          return JSON.stringify({title:document.title||'',
+            url:location.href,text:text.slice(0,30000),
+            total:text.length,links:links,controls:controls});
+        })()
+        """
+        let raw = try await evaluate(js)
+        guard let data = raw.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data)
+                as? [String: Any] else {
+            throw RemoteError.message(
+                "Gagal membaca isi halaman dari WebView.")
+        }
+        let title = (obj["title"] as? String) ?? ""
+        let url = (obj["url"] as? String) ?? ""
+        var text = (obj["text"] as? String) ?? ""
+        let total = (obj["total"] as? Int) ?? text.count
+        if text.isEmpty {
+            text = "(halaman tidak menampilkan teks; mungkin "
+                + "butuh login/captcha yang diselesaikan user)"
+        }
+        var out = ""
+        if !title.isEmpty { out += "Judul: \(title)\n" }
+        out += "URL: \(url)\n\n"
+        if text.count > 10000 {
+            out += String(text.prefix(10000))
+                + "\n\n[…dipotong, total \(total) karakter]"
+        } else {
+            out += text
+        }
+        if let links = obj["links"] as? [[String: Any]],
+           !links.isEmpty {
+            out += "\n\nLink penting:"
+            for link in links {
+                let label = (link["text"] as? String) ?? ""
+                let href = (link["href"] as? String) ?? ""
+                out += "\n- \(label.isEmpty ? href : label) — \(href)"
+            }
+        }
+        if let controls = obj["controls"] as? [String],
+           !controls.isEmpty {
+            out += "\n\nKontrol: " + controls.joined(separator: " | ")
+        }
+        return out
+    }
+
+    func perform(_ args: [String: Any]) async throws -> String {
+        let action = ((args["action"] as? String) ?? "extract")
+            .lowercased()
+        switch action {
+        case "open":
+            return try await open((args["url"] as? String) ?? "")
+        case "extract":
+            return try await extract()
+        case "back":
+            guard view().canGoBack else {
+                return "Tidak ada halaman sebelumnya.\n\n"
+                    + (try await extract())
+            }
+            try await waitNavigation { view().goBack() }
+            await settle()
+            return try await extract()
+        case "scroll":
+            let direction = ((args["direction"] as? String) ?? "down")
+                .lowercased()
+            let amount = min(max((args["amount"] as? Int) ?? 800,
+                                 100), 5000)
+            let delta = direction == "up" ? -amount : amount
+            _ = try await evaluate(
+                "window.scrollBy(0,\(delta)); 'ok'")
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            return try await extract()
+        case "click":
+            let selector = (args["selector"] as? String) ?? ""
+            let text = (args["text"] as? String) ?? ""
+            guard !selector.isEmpty || !text.isEmpty else {
+                throw RemoteError.message(
+                    "click butuh text (label tombol/link) "
+                    + "atau selector CSS.")
+            }
+            let js = """
+            (function(){
+              const sel=\(aiJSString(selector));
+              const wanted=\(aiJSString(text)).toLowerCase();
+              let el=null;
+              if(sel){try{el=document.querySelector(sel);}catch(e){
+                return JSON.stringify({ok:false,
+                  msg:'Selector tidak valid: '+sel});}}
+              if(!el&&wanted){
+                const all=[...document.querySelectorAll(
+                  'a,button,[role=button],input[type=submit],'
+                  +'input[type=button]')];
+                const visible=all.filter(e=>{
+                  const r=e.getBoundingClientRect();
+                  return r.width>0&&r.height>0;});
+                const label=e=>(e.innerText||e.value
+                  ||e.getAttribute('aria-label')||'')
+                  .trim().toLowerCase();
+                el=visible.find(e=>label(e)===wanted)
+                  ||visible.find(e=>label(e).includes(wanted));
+              }
+              if(!el)return JSON.stringify({ok:false,
+                msg:'Elemen klik tidak ditemukan.'});
+              el.scrollIntoView({block:'center'});
+              const desc=(el.innerText||el.value||el.href
+                ||el.tagName||'').trim().slice(0,120);
+              el.click();
+              return JSON.stringify({ok:true,msg:desc});
+            })()
+            """
+            let raw = try await evaluate(js)
+            let obj = (try? JSONSerialization.jsonObject(
+                with: Data(raw.utf8))) as? [String: Any] ?? [:]
+            guard (obj["ok"] as? Bool) == true else {
+                throw RemoteError.message(
+                    (obj["msg"] as? String)
+                    ?? "Elemen klik tidak ditemukan.")
+            }
+            // Klik bisa memicu navigasi atau render SPA.
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            await settle()
+            return "Klik: \((obj["msg"] as? String) ?? "")\n\n"
+                + (try await extract())
+        case "type":
+            let selector = (args["selector"] as? String) ?? ""
+            let value = (args["value"] as? String)
+                ?? (args["text"] as? String) ?? ""
+            guard !selector.isEmpty else {
+                throw RemoteError.message(
+                    "type butuh selector CSS field-nya.")
+            }
+            let js = """
+            (function(){
+              const sel=\(aiJSString(selector));
+              const value=\(aiJSString(value));
+              let el=null;
+              try{el=document.querySelector(sel);}catch(e){
+                return JSON.stringify({ok:false,
+                  msg:'Selector tidak valid: '+sel});}
+              if(!el)return JSON.stringify({ok:false,
+                msg:'Field tidak ditemukan: '+sel});
+              const type=(el.type||'').toLowerCase();
+              const auto=(el.autocomplete||'').toLowerCase();
+              if(type==='password'||auto.includes('password')
+                ||auto.includes('cc-')||auto.includes('one-time-code'))
+                return JSON.stringify({ok:false,
+                  msg:'Field password/kartu/OTP ditolak: '
+                    +'kredensial tidak dimasukkan AI.'});
+              el.focus();
+              if(el.isContentEditable){
+                el.innerText=value;
+              }else{
+                const proto=el.tagName==='TEXTAREA'
+                  ?HTMLTextAreaElement.prototype
+                  :HTMLInputElement.prototype;
+                const setter=Object.getOwnPropertyDescriptor(
+                  proto,'value');
+                if(setter&&setter.set)setter.set.call(el,value);
+                else el.value=value;
+              }
+              el.dispatchEvent(new Event('input',{bubbles:true}));
+              el.dispatchEvent(new Event('change',{bubbles:true}));
+              return JSON.stringify({ok:true,
+                msg:'Terisi: '+(el.name||el.placeholder||sel)});
+            })()
+            """
+            let raw = try await evaluate(js)
+            let obj = (try? JSONSerialization.jsonObject(
+                with: Data(raw.utf8))) as? [String: Any] ?? [:]
+            guard (obj["ok"] as? Bool) == true else {
+                throw RemoteError.message(
+                    (obj["msg"] as? String) ?? "Field tidak ditemukan.")
+            }
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            return "\((obj["msg"] as? String) ?? "Terisi")\n\n"
+                + (try await extract())
+        default:
+            throw RemoteError.message(
+                "action browser tidak dikenal: \(action). Pakai "
+                + "open/click/type/scroll/back/extract.")
+        }
+    }
+}
+
+// web_fetch: WebView ber-JS dulu; gagal/timeout jatuh ke fetch biasa.
 func aiWebFetch(_ rawURL: String) async throws -> String {
+    do {
+        return try await AIBrowserSession.shared.open(rawURL)
+    } catch {
+        if Task.isCancelled { throw error }
+        let plain = try await aiWebFetchPlain(rawURL)
+        return "(WebView gagal: \(error.localizedDescription) — "
+            + "fallback fetch biasa tanpa JS)\n\n" + plain
+    }
+}
+
+func aiWebFetchPlain(_ rawURL: String) async throws -> String {
     var text = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
     if !text.contains("://") { text = "https://" + text }
     guard let url = URL(string: text),
@@ -915,7 +1337,9 @@ struct AIChatView: View {
             engine.pendingApproval?.tool == "web_search"
                 ? "Search the web?"
                 : engine.pendingApproval?.tool == "web_fetch"
-                    ? "Fetch this URL?" : "Run this command?",
+                    ? "Fetch this URL?"
+                    : engine.pendingApproval?.tool == "browser_action"
+                        ? "Browser action?" : "Run this command?",
             isPresented: Binding(
                 get: { engine.pendingApproval != nil },
                 set: { if !$0 { engine.resolveApproval(false) } }),
@@ -939,7 +1363,12 @@ struct AIChatView: View {
             Text(pending.tool == "run_script"
                  ? "\(pending.serverName)\n\n\(pending.script)"
                  : "\(pending.script)\n\nDijalankan dari HP langsung, "
-                   + "tanpa API key dan tanpa kredensial server.")
+                   + "tanpa API key dan tanpa kredensial server."
+                   + (pending.tool == "browser_action"
+                      ? " Tanpa login otomatis; captcha/OTP "
+                        + "diselesaikan user, jangan masukkan "
+                        + "kredensial."
+                      : ""))
         }
         .onAppear {
             modelName = AIStore.model
@@ -1549,6 +1978,7 @@ struct AIToolCard: View {
         switch toolName {
         case "web_search": return "Browser"
         case "web_fetch": return "Fetch URL"
+        case "browser_action": return "Browser"
         default: return "Run script"
         }
     }
@@ -1556,6 +1986,7 @@ struct AIToolCard: View {
         switch toolName {
         case "web_search": return "magnifyingglass"
         case "web_fetch": return "globe"
+        case "browser_action": return "safari"
         default: return "terminal.fill"
         }
     }
@@ -1563,6 +1994,7 @@ struct AIToolCard: View {
         switch toolName {
         case "web_search": return "Query"
         case "web_fetch": return "URL"
+        case "browser_action": return "Aksi"
         default: return "Script"
         }
     }
@@ -1915,7 +2347,8 @@ struct AIChatSettingsView: View {
                          ? "AI menjalankan perintah tanpa bertanya. "
                            + "Hati-hati: aksesnya root di server target."
                          : "Setiap alat (run_script, web_search, "
-                           + "web_fetch) muncul kartu persetujuan. "
+                           + "web_fetch, browser_action) muncul kartu "
+                           + "persetujuan. "
                            + "Pilih tanya setiap kali atau Selalu "
                            + "izinkan tool ini — berlaku per tool.")
                         .font(.footnote)
