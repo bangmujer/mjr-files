@@ -125,7 +125,9 @@ data class AIItem(
     val script: String = "",
     val output: String = "",
     val duration: Double = 0.0,
-    val state: String = "done"
+    val state: String = "done",
+    // Gambar lampiran foto (data URL) tampil di bubble user.
+    val images: List<String> = emptyList()
 )
 
 data class AISession(
@@ -135,7 +137,9 @@ data class AISession(
     var serverName: String = "",
     var model: String = "",
     val items: MutableList<AIItem> = mutableListOf(),
-    val history: MutableList<String> = mutableListOf()
+    val history: MutableList<String> = mutableListOf(),
+    // Skill aktif khusus chat ini; null = ikut enabled global.
+    var skillIds: MutableList<String>? = null
 )
 
 data class AISkill(
@@ -146,20 +150,31 @@ data class AISkill(
 )
 
 class AISettings(private val store: AppStore) {
+    // Provider preset (ArxPays default lama / ChatGPT OpenAI /
+    // Gemini / Claude / Custom). Base URL/model/key per provider
+    // terpisah; ArxPays memakai kunci legacy supaya data lama utuh.
+    var provider: String
+        get() = store.aiGet("provider") ?: "arxpays"
+        set(v) = store.aiPut("provider", v)
+    private fun scoped(field: String): String =
+        if (provider == "arxpays") field else "${field}_$provider"
+    private val preset: AIProviderPreset
+        get() = AI_PROVIDERS.firstOrNull { it.id == provider }
+            ?: AI_PROVIDERS[0]
     var baseUrl: String
-        get() = store.aiGet("base_url") ?: "https://arxpay.my.id/v1"
-        set(v) = store.aiPut("base_url", v)
+        get() = store.aiGet(scoped("base_url")) ?: preset.defaultBase
+        set(v) = store.aiPut(scoped("base_url"), v)
     var model: String
-        get() = store.aiGet("model") ?: "deepseek-v4.1-flash-1214-uncensored"
-        set(v) = store.aiPut("model", v)
+        get() = store.aiGet(scoped("model")) ?: preset.defaultModel
+        set(v) = store.aiPut(scoped("model"), v)
     var models: List<String>
-        get() = (store.aiGet("models")
-            ?: "deepseek-v4.1-flash-1214-uncensored\nqwen4-35b-abliterated")
+        get() = (store.aiGet(scoped("models"))
+            ?: preset.defaultModels.joinToString("\n"))
             .split("\n").filter { it.isNotBlank() }
-        set(v) = store.aiPut("models", v.joinToString("\n"))
+        set(v) = store.aiPut(scoped("models"), v.joinToString("\n"))
     var apiKey: String
-        get() = store.aiGet("api_key") ?: ""
-        set(v) = store.aiPut("api_key", v)
+        get() = store.aiGet(scoped("api_key")) ?: ""
+        set(v) = store.aiPut(scoped("api_key"), v)
     var approvalMode: String
         get() = store.aiGet("approval_mode") ?: "ask"
         set(v) = store.aiPut("approval_mode", v)
@@ -210,17 +225,32 @@ class AISettings(private val store: AppStore) {
                 val items = o.optJSONArray("items") ?: JSONArray()
                 for (j in 0 until items.length()) {
                     val it = items.getJSONObject(j)
+                    val imgs = mutableListOf<String>()
+                    val imgArr = it.optJSONArray("images")
+                    if (imgArr != null) {
+                        for (k in 0 until imgArr.length()) {
+                            imgs.add(imgArr.optString(k))
+                        }
+                    }
                     session.items.add(AIItem(
                         it.optString("id", UUID.randomUUID().toString()),
                         it.optString("kind"), it.optString("tool", "run_script"),
                         it.optString("text"),
                         it.optString("script"), it.optString("output"),
                         it.optDouble("duration", 0.0),
-                        it.optString("state", "done")))
+                        it.optString("state", "done"), imgs))
                 }
                 val history = o.optJSONArray("history") ?: JSONArray()
                 for (j in 0 until history.length()) {
                     session.history.add(history.optString(j))
+                }
+                val skillArr = o.optJSONArray("skillIds")
+                if (skillArr != null) {
+                    val ids = mutableListOf<String>()
+                    for (j in 0 until skillArr.length()) {
+                        ids.add(skillArr.optString(j))
+                    }
+                    session.skillIds = ids
                 }
                 out.add(session)
             }
@@ -232,17 +262,32 @@ class AISettings(private val store: AppStore) {
         val arr = JSONArray()
         for (s in sessions) {
             val items = JSONArray()
-            for (it in s.items) items.put(JSONObject().put("id", it.id)
-                .put("kind", it.kind).put("tool", it.tool)
-                .put("text", it.text)
-                .put("script", it.script).put("output", it.output)
-                .put("duration", it.duration).put("state", it.state))
+            for (it in s.items) {
+                val obj = JSONObject().put("id", it.id)
+                    .put("kind", it.kind).put("tool", it.tool)
+                    .put("text", it.text)
+                    .put("script", it.script).put("output", it.output)
+                    .put("duration", it.duration).put("state", it.state)
+                if (it.images.isNotEmpty()) {
+                    val imgs = JSONArray()
+                    for (img in it.images) imgs.put(img)
+                    obj.put("images", imgs)
+                }
+                items.put(obj)
+            }
             val history = JSONArray()
             for (h in s.history) history.put(h)
-            arr.put(JSONObject().put("id", s.id).put("title", s.title)
+            val sessionObj = JSONObject().put("id", s.id)
+                .put("title", s.title)
                 .put("serverId", s.serverId).put("serverName", s.serverName)
                 .put("model", s.model).put("items", items)
-                .put("history", history))
+                .put("history", history)
+            s.skillIds?.let { ids ->
+                val skillArr = JSONArray()
+                for (id in ids) skillArr.put(id)
+                sessionObj.put("skillIds", skillArr)
+            }
+            arr.put(sessionObj)
         }
         store.aiPut("sessions", arr.toString())
     }
@@ -862,6 +907,16 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
     var serverId by remember { mutableStateOf(session.serverId) }
     var input by remember { mutableStateOf("") }
     var thinking by remember { mutableStateOf(false) }
+    var streamingText by remember { mutableStateOf("") }
+    var skillsVersion by remember { mutableStateOf(0) }
+    val activeSkills: List<AISkill>
+        get() {
+            skillsVersion // baca supaya recompose sesudah dialog
+            val all = settings.skills()
+            val ids = session.skillIds
+            return if (ids != null) all.filter { it.id in ids }
+                else all.filter { it.enabled }
+        }
     var planMode by remember { mutableStateOf(false) }
     var liveTool by remember { mutableStateOf<AIItem?>(null) }
     var liveState by remember { mutableStateOf("") }
@@ -1026,7 +1081,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
             "/home/hatch/workspace/ai-workdir/ (AI workdir), baca lewat " +
             "run_script bila perlu. Jawab dalam bahasa yang dipakai user, " +
             "ringkas dan jelas."
-        val active = settings.skills().filter { it.enabled }
+        val active = activeSkills
         if (active.isNotEmpty()) {
             text += "\n\nSkills aktif:\n" + active.joinToString("\n") {
                 "- ${it.name}: ${it.instruction}"
@@ -1100,8 +1155,9 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                     display += "\n\nLampiran di AI workdir:" +
                         uploaded.joinToString("") { "\n- ${it.second}" }
                 }
-                items.add(AIItem(kind = "user", text = display))
                 val images = uploaded.map { it.third }.filter { it.isNotEmpty() }
+                items.add(AIItem(kind = "user", text = display,
+                    images = images))
                 if (images.isEmpty()) {
                     session.history.add(JSONObject().put("role", "user")
                         .put("content", display).toString())
@@ -1129,15 +1185,12 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                 while (steps < 25) {
                     steps++
                     thinking = true
-                    val messages = JSONArray()
-                    messages.put(JSONObject().put("role", "system")
-                        .put("content", systemPrompt()))
+                    val historyMsgs = mutableListOf<JSONObject>()
                     for (rawMsg in session.history) {
-                        try { messages.put(JSONObject(rawMsg)) }
+                        try { historyMsgs.add(JSONObject(rawMsg)) }
                         catch (e: Exception) { }
                     }
-                    val body = JSONObject().put("model", settings.model)
-                        .put("messages", messages)
+                    var toolsArray: JSONArray? = null
                     if (!planMode) {
                         fun toolDef(name: String, desc: String,
                                     arg: String, argDesc: String) =
@@ -1175,7 +1228,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                                         .put("properties", properties)
                                         .put("required", req)))
                         }
-                        body.put("tools", JSONArray()
+                        toolsArray = JSONArray()
                             .put(toolDef("run_script",
                                 "Jalankan perintah shell di server target " +
                                 "dan kembalikan outputnya.", "script",
@@ -1259,12 +1312,14 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                                 "dns_records, POST /zones/{zone_id}/" +
                                 "purge_cache.",
                                 listOf("method", "path", "body"),
-                                listOf("method", "path"))))
-                        body.put("tool_choice", "auto")
+                                listOf("method", "path")))
                     }
-                    val base = settings.baseUrl.trim().trimEnd('/')
-                    val reply = aiHttp("$base/chat/completions", "POST",
-                        key, body)
+                    streamingText = ""
+                    val reply = aiCallProvider(settings, systemPrompt(),
+                        historyMsgs, toolsArray, key) { text ->
+                        streamingText = text
+                    }
+                    streamingText = ""
                     thinking = false
                     val u = reply.optJSONObject("usage")
                     if (u != null) {
@@ -1289,7 +1344,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                         return@launch
                     }
                     session.history.add(message.toString())
-                    val content = message.optString("content")
+                    val content = aiMessageContentText(message)
                     val calls = message.optJSONArray("tool_calls")
                     if (calls == null || calls.length() == 0 || planMode) {
                         if (content.isNotBlank()) {
@@ -1393,6 +1448,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                     text = "Error API: ${e.message}"))
             } finally {
                 thinking = false
+                streamingText = ""
                 liveTool = null
                 liveState = ""
                 approval = null
@@ -1498,10 +1554,13 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                 }
             }
             items(items, key = { it.id }) { item -> AIItemRow(item) }
+            if (streamingText.isNotEmpty()) {
+                item(key = "streaming") { AIMarkdownView(streamingText) }
+            }
             liveTool?.let { live ->
                 item(key = "live") { AIToolCard(live, liveState) }
             }
-            if (thinking) {
+            if (thinking && streamingText.isEmpty()) {
                 item(key = "thinking") {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         repeat(3) {
@@ -1622,6 +1681,13 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                     }
                     AIChip("Plan", active = planMode) {
                         planMode = !planMode
+                    }
+                    AIChip(
+                        if (activeSkills.isEmpty()) "Skills"
+                        else "Skills ${activeSkills.size}: " +
+                            activeSkills.joinToString(", ") { it.name },
+                        active = activeSkills.isNotEmpty()) {
+                        dialog = "skills"
                     }
                     Box {
                         var serverOpen by remember { mutableStateOf(false) }
@@ -1835,7 +1901,15 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         "chatSettings" -> AIChatSettingsDialog(settings) {
             usage = settings.usage(); dialog = ""
         }
-        "skills" -> AISkillsDialog(settings) { dialog = "" }
+        "skills" -> AISkillsDialog(
+            settings,
+            session.skillIds ?: settings.skills()
+                .filter { it.enabled }.map { it.id },
+            { ids ->
+                session.skillIds = ids.toMutableList()
+                persist()
+                skillsVersion++
+            }) { dialog = ""; skillsVersion++ }
         "usage" -> AIUsageDialog(usage) { dialog = "" }
     }
 
@@ -1898,11 +1972,17 @@ private fun AIItemRow(item: AIItem) {
     when (item.kind) {
         "user" -> Row(Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.End) {
-            Surface(shape = RoundedCornerShape(20.dp),
-                color = Color(0xFFCFE4FD), shadowElevation = 3.dp) {
-                Text(item.text, color = Color(0xFF14181D),
-                    modifier = Modifier.padding(
-                        horizontal = 14.dp, vertical = 11.dp))
+            Column(horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (url in item.images) {
+                    AIChatImageView(url, "Lampiran")
+                }
+                Surface(shape = RoundedCornerShape(20.dp),
+                    color = Color(0xFFCFE4FD), shadowElevation = 3.dp) {
+                    Text(item.text, color = Color(0xFF14181D),
+                        modifier = Modifier.padding(
+                            horizontal = 14.dp, vertical = 11.dp))
+                }
             }
         }
         "tool" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1915,7 +1995,7 @@ private fun AIItemRow(item: AIItem) {
             Text(item.text, color = Color(0xFFD64545),
                 modifier = Modifier.padding(11.dp))
         }
-        else -> Text(item.text, Modifier.fillMaxWidth())
+        else -> AIMarkdownView(item.text)
     }
 }
 
@@ -2082,7 +2162,8 @@ private fun AIModelPopup(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(settings.providerHost) },
+        title = { Text("${aiPreset(settings).name} · " +
+            settings.providerHost) },
         text = {
             Column {
                 for (name in settings.models) {
@@ -2216,6 +2297,23 @@ private fun AIModelSettingsDialog(
     var newModel by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
+    var provider by remember { mutableStateOf(settings.provider) }
+
+    fun switchProvider(id: String) {
+        // Simpan isian provider lama, muat provider tujuan
+        // (base/model/key terpisah, tidak saling menimpa).
+        settings.baseUrl = baseUrl.trim()
+        if (apiKey.isNotBlank()) settings.apiKey = apiKey.trim()
+        settings.provider = id
+        provider = id
+        baseUrl = settings.baseUrl
+        apiKey = ""
+        hasKey = settings.apiKey.isNotBlank()
+        models = settings.models
+        current = settings.model
+        onModel(current)
+        status = aiPreset(settings).note
+    }
 
     fun saveBasics() {
         settings.baseUrl = baseUrl.trim()
@@ -2231,6 +2329,33 @@ private fun AIModelSettingsDialog(
         title = { Text("Model Settings") },
         text = {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                item { Text("Provider", fontWeight = FontWeight.Bold) }
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (preset in AI_PROVIDERS) {
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clickable { switchProvider(preset.id) }
+                                    .padding(vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (preset.id == provider) {
+                                    Icon(Icons.Filled.Check,
+                                        contentDescription = null,
+                                        tint = Color(0xFF2E7CD6))
+                                } else {
+                                    Spacer(Modifier.width(24.dp))
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Text(preset.name)
+                            }
+                        }
+                        Text(aiPreset(settings).note,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme
+                                .onSurfaceVariant)
+                    }
+                }
                 item {
                     OutlinedTextField(baseUrl, { baseUrl = it },
                         label = { Text("Base URL") }, singleLine = true,
@@ -2257,25 +2382,14 @@ private fun AIModelSettingsDialog(
                             loading = true
                             scope.launch {
                                 try {
-                                    val base = settings.baseUrl.trim()
-                                        .trimEnd('/')
-                                    val json = aiHttp("$base/models", "GET",
-                                        settings.apiKey.trim(), null)
-                                    val arr = json.optJSONArray("data")
-                                    val fetched = mutableListOf<String>()
-                                    if (arr != null) {
-                                        for (i in 0 until arr.length()) {
-                                            val id = arr.getJSONObject(i)
-                                                .optString("id")
-                                            if (id.isNotBlank()) fetched.add(id)
-                                        }
-                                    }
+                                    val fetched =
+                                        aiFetchProviderModels(settings)
                                     if (fetched.isEmpty()) {
                                         status = "Provider tidak " +
                                             "mengembalikan model. Tambah " +
                                             "manual di bawah."
                                     } else {
-                                        models = fetched.sorted()
+                                        models = fetched
                                         settings.models = models
                                         status = "${models.size} model dimuat."
                                     }
@@ -2409,10 +2523,20 @@ private fun AIChatSettingsDialog(settings: AISettings, onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun AISkillsDialog(settings: AISettings, onDismiss: () -> Unit) {
+private fun AISkillsDialog(
+    settings: AISettings, initialActiveIds: List<String>,
+    onActiveChange: (List<String>) -> Unit, onDismiss: () -> Unit
+) {
     val skills = remember { mutableStateListOf<AISkill>() }
+    val activeIds = remember {
+        mutableStateListOf<String>().apply { addAll(initialActiveIds) }
+    }
     var name by remember { mutableStateOf("") }
     var instruction by remember { mutableStateOf("") }
+    var editing by remember { mutableStateOf<AISkill?>(null) }
+    var editName by remember { mutableStateOf("") }
+    var editInstruction by remember { mutableStateOf("") }
+    var editEnabled by remember { mutableStateOf(true) }
     LaunchedEffect(Unit) { skills.addAll(settings.skills()) }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2420,7 +2544,10 @@ private fun AISkillsDialog(settings: AISettings, onDismiss: () -> Unit) {
         text = {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 item {
-                    Text("Skills aktif disisipkan ke system prompt.",
+                    Text("Toggle = skill aktif di chat ini saja, " +
+                        "kelihatan di chip Skills composer. Skill baru " +
+                        "otomatis aktif di chat ini; chat baru mengikuti " +
+                        "skill enabled global.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -2439,26 +2566,39 @@ private fun AISkillsDialog(settings: AISettings, onDismiss: () -> Unit) {
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme
                                     .onSurfaceVariant)
-                        }
-                        Switch(checked = skill.enabled, onCheckedChange = { v ->
-                            val idx = skills.indexOfFirst { it.id == skill.id }
-                            if (idx >= 0) {
-                                skills[idx] = skill.copy(enabled = v)
-                                settings.saveSkills(skills)
+                            Row {
+                                TextButton(onClick = {
+                                    editing = skill
+                                    editName = skill.name
+                                    editInstruction = skill.instruction
+                                    editEnabled = skill.enabled
+                                }) { Text("Edit") }
+                                TextButton(onClick = {
+                                    skills.removeAll { it.id == skill.id }
+                                    activeIds.remove(skill.id)
+                                    settings.saveSkills(skills)
+                                    onActiveChange(activeIds.toList())
+                                }) { Text("Hapus") }
                             }
-                        })
-                        IconButton(onClick = {
-                            skills.removeAll { it.id == skill.id }
-                            settings.saveSkills(skills)
-                        }) {
-                            Icon(Icons.Filled.Delete,
-                                contentDescription = "Hapus skill")
                         }
+                        Switch(
+                            checked = skill.id in activeIds,
+                            onCheckedChange = { v ->
+                                if (v) {
+                                    if (skill.id !in activeIds) {
+                                        activeIds.add(skill.id)
+                                    }
+                                } else {
+                                    activeIds.remove(skill.id)
+                                }
+                                onActiveChange(activeIds.toList())
+                            })
                     }
                 }
                 item {
                     OutlinedTextField(name, { name = it },
-                        label = { Text("Nama") }, singleLine = true,
+                        label = { Text("Nama skill custom") },
+                        singleLine = true,
                         modifier = Modifier.fillMaxWidth())
                 }
                 item {
@@ -2468,10 +2608,14 @@ private fun AISkillsDialog(settings: AISettings, onDismiss: () -> Unit) {
                 }
                 item {
                     Button(onClick = {
-                        if (name.isNotBlank() && instruction.isNotBlank()) {
-                            skills.add(AISkill(name = name.trim(),
-                                instruction = instruction.trim()))
+                        if (name.isNotBlank() &&
+                            instruction.isNotBlank()) {
+                            val skill = AISkill(name = name.trim(),
+                                instruction = instruction.trim())
+                            skills.add(skill)
+                            activeIds.add(skill.id)
                             settings.saveSkills(skills)
+                            onActiveChange(activeIds.toList())
                             name = ""; instruction = ""
                         }
                     }) { Text("Tambah") }
@@ -2482,6 +2626,50 @@ private fun AISkillsDialog(settings: AISettings, onDismiss: () -> Unit) {
             TextButton(onClick = onDismiss) { Text("Tutup") }
         }
     )
+    editing?.let { skill ->
+        AlertDialog(
+            onDismissRequest = { editing = null },
+            title = { Text("Edit Skill") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(editName, { editName = it },
+                        label = { Text("Nama") }, singleLine = true,
+                        modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(editInstruction,
+                        { editInstruction = it },
+                        label = { Text("Instruksi") },
+                        modifier = Modifier.fillMaxWidth())
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Enabled global (chat baru)",
+                            Modifier.weight(1f))
+                        Switch(checked = editEnabled,
+                            onCheckedChange = { editEnabled = it })
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    if (editName.isNotBlank() &&
+                        editInstruction.isNotBlank()) {
+                        val idx = skills.indexOfFirst { it.id == skill.id }
+                        if (idx >= 0) {
+                            skills[idx] = skill.copy(
+                                name = editName.trim(),
+                                instruction = editInstruction.trim(),
+                                enabled = editEnabled)
+                            settings.saveSkills(skills)
+                        }
+                    }
+                    editing = null
+                }) { Text("Simpan") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editing = null }) {
+                    Text("Batal")
+                }
+            }
+        )
+    }
 }
 
 @Composable

@@ -27,6 +27,8 @@ struct AIItem: Identifiable, Codable, Equatable {
     var output: String = ""
     var duration: Double = 0
     var state: String = "done"  // done | failed | cancelled
+    // Gambar lampiran foto (data URL) supaya tampil di bubble user.
+    var images: [String]? = nil
 }
 
 struct AISession: Identifiable, Codable, Equatable {
@@ -37,6 +39,8 @@ struct AISession: Identifiable, Codable, Equatable {
     var model: String = ""
     var created: Double = Date().timeIntervalSince1970
     var items: [AIItem] = []
+    // Skill aktif khusus chat ini; nil = ikut skill enabled global.
+    var skillIds: [String]? = nil
     // Riwayat pesan API mentah (JSON per pesan) supaya tool loop
     // bisa dilanjutkan setelah sesi dibuka lagi.
     var historyJSON: [String] = []
@@ -63,29 +67,95 @@ func aiShortNumber(_ n: Int) -> String {
     return "\(n)"
 }
 
+struct AIProviderPreset: Identifiable {
+    let id: String
+    let name: String
+    let defaultBase: String
+    let defaultModel: String
+    let defaultModels: [String]
+    let note: String
+}
+
 enum AIStore {
     private static let defaults = UserDefaults.standard
 
+    // Preset provider: ArxPays default tetap (data lama di kunci
+    // legacy), ChatGPT OpenAI, Gemini (endpoint OpenAI-compatible
+    // Google), Claude Anthropic (Messages API), Custom bebas.
+    // Base URL/model/daftar model/API key tersimpan PER provider,
+    // tidak saling menimpa.
+    static let providers: [AIProviderPreset] = [
+        AIProviderPreset(
+            id: "arxpays", name: "ArxPays",
+            defaultBase: "https://arxpay.my.id/v1",
+            defaultModel: "deepseek-v4.1-flash-1214-uncensored",
+            defaultModels: ["deepseek-v4.1-flash-1214-uncensored",
+                            "qwen4-35b-abliterated"],
+            note: "OpenAI-compatible, auth Bearer. Default lama, "
+                + "key/model tersimpanmu tetap di sini."),
+        AIProviderPreset(
+            id: "openai", name: "ChatGPT (OpenAI)",
+            defaultBase: "https://api.openai.com/v1",
+            defaultModel: "gpt-4o",
+            defaultModels: ["gpt-4o", "gpt-4o-mini", "o4-mini"],
+            note: "API OpenAI resmi, auth Bearer. Key dari "
+                + "platform.openai.com (bukan langganan ChatGPT)."),
+        AIProviderPreset(
+            id: "gemini", name: "Gemini (Google)",
+            defaultBase: "https://generativelanguage.googleapis.com"
+                + "/v1beta/openai",
+            defaultModel: "gemini-2.5-flash",
+            defaultModels: ["gemini-2.5-flash", "gemini-2.5-pro",
+                            "gemini-2.0-flash"],
+            note: "Endpoint OpenAI-compatible Google, auth Bearer "
+                + "dengan API key AI Studio."),
+        AIProviderPreset(
+            id: "claude", name: "Claude (Anthropic)",
+            defaultBase: "https://api.anthropic.com",
+            defaultModel: "claude-sonnet-4-5",
+            defaultModels: ["claude-sonnet-4-5", "claude-opus-4-5",
+                            "claude-haiku-4-5"],
+            note: "Messages API Anthropic, auth x-api-key + "
+                + "anthropic-version. Tool use diterjemahkan "
+                + "otomatis; gambar lampiran dikirim sebagai "
+                + "image block."),
+        AIProviderPreset(
+            id: "custom", name: "Custom (OpenAI-compatible)",
+            defaultBase: "https://api.example.com/v1",
+            defaultModel: "",
+            defaultModels: [],
+            note: "Provider OpenAI-compatible apa pun: isi Base URL "
+                + "sendiri, auth Bearer."),
+    ]
+    static var provider: String {
+        get { defaults.string(forKey: "ai_provider") ?? "arxpays" }
+        set { defaults.set(newValue, forKey: "ai_provider") }
+    }
+    static var preset: AIProviderPreset {
+        providers.first { $0.id == provider } ?? providers[0]
+    }
+    static var isClaude: Bool { provider == "claude" }
+    private static func scoped(_ field: String) -> String {
+        // ArxPays memakai kunci legacy supaya pengaturan lama utuh.
+        provider == "arxpays" ? "ai_\(field)" : "ai_\(field)_\(provider)"
+    }
     static var baseURL: String {
-        get { defaults.string(forKey: "ai_base_url") ?? "https://arxpay.my.id/v1" }
-        set { defaults.set(newValue, forKey: "ai_base_url") }
+        get { defaults.string(forKey: scoped("base_url"))
+            ?? preset.defaultBase }
+        set { defaults.set(newValue, forKey: scoped("base_url")) }
     }
     static var model: String {
-        get {
-            defaults.string(forKey: "ai_model")
-                ?? "deepseek-v4.1-flash-1214-uncensored"
-        }
-        set { defaults.set(newValue, forKey: "ai_model") }
+        get { defaults.string(forKey: scoped("model"))
+            ?? preset.defaultModel }
+        set { defaults.set(newValue, forKey: scoped("model")) }
     }
     static var models: [String] {
         get {
-            defaults.stringArray(forKey: "ai_models")
-                ?? ["deepseek-v4.1-flash-1214-uncensored",
-                    "qwen4-35b-abliterated"]
+            defaults.stringArray(forKey: scoped("models"))
+                ?? preset.defaultModels
         }
-        set { defaults.set(newValue, forKey: "ai_models") }
+        set { defaults.set(newValue, forKey: scoped("models")) }
     }
-    // "ask" = tanya dulu (default), "auto" = gas sendiri.
     static var approvalMode: String {
         get { defaults.string(forKey: "ai_approval_mode") ?? "ask" }
         set { defaults.set(newValue, forKey: "ai_approval_mode") }
@@ -99,10 +169,18 @@ enum AIStore {
     }
     static var apiKey: String {
         get {
-            guard let data = Keychain.read("ai_api_key") else { return "" }
+            // Key per provider di Keychain, tidak saling menimpa
+            // dan tidak pernah ditampilkan/log.
+            let key = provider == "arxpays"
+                ? "ai_api_key" : "ai_api_key_\(provider)"
+            guard let data = Keychain.read(key) else { return "" }
             return String(data: data, encoding: .utf8) ?? ""
         }
-        set { Keychain.write("ai_api_key", Data(newValue.utf8)) }
+        set {
+            let key = provider == "arxpays"
+                ? "ai_api_key" : "ai_api_key_\(provider)"
+            Keychain.write(key, Data(newValue.utf8))
+        }
     }
     static var skills: [AISkill] {
         get {
@@ -200,6 +278,40 @@ func aiWorkdirName(_ raw: String) -> String {
     return name.isEmpty ? "lampiran" : name
 }
 
+// Isi pesan asisten -> teks markdown. Selain content string,
+// tangani content array (part text/image_url) dan field images
+// (hasil generate gambar beberapa provider) jadi ![..](url).
+func aiMessageContentText(_ message: [String: Any]) -> String {
+    var text = ""
+    if let s = message["content"] as? String {
+        text = s
+    } else if let parts = message["content"] as? [[String: Any]] {
+        for part in parts {
+            if let t = part["text"] as? String {
+                text += t
+            } else if let img = part["image_url"] as? [String: Any],
+                      let url = img["url"] as? String {
+                text += "\n\n![gambar](\(url))"
+            } else if let src = part["source"] as? [String: Any],
+                      let data = src["data"] as? String {
+                let mime = (src["media_type"] as? String) ?? "image/png"
+                text += "\n\n![gambar](data:\(mime);base64,\(data))"
+            }
+        }
+    }
+    if let images = message["images"] as? [[String: Any]] {
+        for img in images {
+            if let inner = img["image_url"] as? [String: Any],
+               let url = inner["url"] as? String {
+                text += "\n\n![gambar hasil generate](\(url))"
+            } else if let url = img["url"] as? String {
+                text += "\n\n![gambar hasil generate](\(url))"
+            }
+        }
+    }
+    return text.trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
 @MainActor
 final class AIChatEngine: ObservableObject {
     @Published var session: AISession
@@ -210,6 +322,20 @@ final class AIChatEngine: ObservableObject {
     // Kartu alat yang sedang waiting/running (belum masuk session).
     @Published var liveTool: AIItem?
     @Published var liveToolState: String = ""   // waiting | running
+    // Teks jawaban yang sedang streaming (dirender markdown
+    // langsung; fence/tabel belum tertutup tetap rapi).
+    @Published var streamingText: String = ""
+
+    var activeSkills: [AISkill] {
+        if let ids = session.skillIds {
+            return AIStore.skills.filter { ids.contains($0.id) }
+        }
+        return AIStore.skills.filter { $0.enabled }
+    }
+    func setSkillIds(_ ids: [String]) {
+        session.skillIds = ids
+        persist()
+    }
 
     private var task: Task<Void, Never>?
     private var approvalContinuation: CheckedContinuation<Bool, Never>?
@@ -271,7 +397,7 @@ final class AIChatEngine: ObservableObject {
         run_script bila perlu. Jawab dalam bahasa yang dipakai user, \
         ringkas dan jelas.
         """
-        let active = AIStore.skills.filter { $0.enabled }
+        let active = activeSkills
         if !active.isEmpty {
             text += "\n\nSkills aktif:\n" + active
                 .map { "- \($0.name): \($0.instruction)" }
@@ -303,8 +429,10 @@ final class AIChatEngine: ObservableObject {
                 display += "\n- \(att.path)"
             }
         }
-        session.items.append(AIItem(kind: "user", text: display))
         let images = attachments.compactMap { $0.imageDataURL }
+        session.items.append(AIItem(kind: "user", text: display,
+                                    images: images.isEmpty
+                                        ? nil : images))
         if images.isEmpty {
             appendHistory(["role": "user", "content": display])
         } else {
@@ -332,6 +460,7 @@ final class AIChatEngine: ObservableObject {
     private func runLoop(server: HostProfile?) async {
         defer {
             thinking = false
+            streamingText = ""
             liveTool = nil
             liveToolState = ""
             persist()
@@ -368,8 +497,9 @@ final class AIChatEngine: ObservableObject {
                 return
             }
             appendHistory(message)
+            streamingText = ""
             let toolCalls = (message["tool_calls"] as? [[String: Any]]) ?? []
-            let content = (message["content"] as? String) ?? ""
+            let content = aiMessageContentText(message)
             if toolCalls.isEmpty || planMode {
                 if !content.isEmpty {
                     session.items.append(AIItem(kind: "assistant",
@@ -491,225 +621,21 @@ final class AIChatEngine: ObservableObject {
 
     private func callModel(server: HostProfile?,
                            key: String) async throws -> [String: Any] {
-        let base = AIStore.baseURL
-            .trimmingCharacters(in: .whitespaces)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard let url = URL(string: base + "/chat/completions") else {
-            throw RemoteError.message("Base URL tidak valid: \(AIStore.baseURL)")
-        }
-        var messages: [[String: Any]] = [[
-            "role": "system",
-            "content": systemPrompt(server: server),
-        ]]
+        var history: [[String: Any]] = []
         for raw in session.historyJSON {
             if let obj = try? JSONSerialization.jsonObject(
                 with: Data(raw.utf8)) as? [String: Any] {
-                messages.append(obj)
+                history.append(obj)
             }
         }
-        var body: [String: Any] = [
-            "model": AIStore.model,
-            "messages": messages,
-        ]
-        if !planMode {
-            body["tools"] = [
-                [
-                    "type": "function",
-                    "function": [
-                        "name": "run_script",
-                        "description": "Jalankan perintah shell di server "
-                            + "target dan kembalikan outputnya.",
-                        "parameters": [
-                            "type": "object",
-                            "properties": [
-                                "script": [
-                                    "type": "string",
-                                    "description": "Perintah shell "
-                                        + "non-interaktif",
-                                ],
-                            ],
-                            "required": ["script"],
-                        ],
-                    ],
-                ],
-                [
-                    "type": "function",
-                    "function": [
-                        "name": "web_search",
-                        "description": "Cari di web (DuckDuckGo, dari HP) "
-                            + "untuk info terkini atau dokumentasi. "
-                            + "Mengembalikan judul, URL, dan cuplikan "
-                            + "hasil teratas.",
-                        "parameters": [
-                            "type": "object",
-                            "properties": [
-                                "query": [
-                                    "type": "string",
-                                    "description": "Kata kunci pencarian",
-                                ],
-                            ],
-                            "required": ["query"],
-                        ],
-                    ],
-                ],
-                [
-                    "type": "function",
-                    "function": [
-                        "name": "web_fetch",
-                        "description": "Buka URL http(s) di WebView "
-                            + "ber-JavaScript dari HP dan kembalikan judul + "
-                            + "teks bersih + link penting halamannya "
-                            + "(dipotong wajar).",
-                        "parameters": [
-                            "type": "object",
-                            "properties": [
-                                "url": [
-                                    "type": "string",
-                                    "description": "URL halaman yang dibuka",
-                                ],
-                            ],
-                            "required": ["url"],
-                        ],
-                    ],
-                ],
-                [
-                    "type": "function",
-                    "function": [
-                        "name": "browser_action",
-                        "description": "Navigasi sesi browser WebView "
-                            + "ber-JavaScript yang sama langkah demi "
-                            + "langkah. action: open (url), click "
-                            + "(text tombol/link atau selector CSS), "
-                            + "type (selector + text, bukan password), "
-                            + "scroll (direction down/up + amount px), "
-                            + "back, extract. Mengembalikan judul, URL, "
-                            + "teks halaman, link, dan kontrol penting. "
-                            + "Tanpa login otomatis; captcha/OTP urusan "
-                            + "user; jangan masukkan kredensial.",
-                        "parameters": [
-                            "type": "object",
-                            "properties": [
-                                "action": [
-                                    "type": "string",
-                                    "enum": ["open", "click", "type",
-                                             "scroll", "back", "extract"],
-                                ],
-                                "url": ["type": "string"],
-                                "text": ["type": "string"],
-                                "selector": ["type": "string"],
-                                "value": ["type": "string"],
-                                "direction": [
-                                    "type": "string",
-                                    "enum": ["down", "up"],
-                                ],
-                                "amount": ["type": "integer"],
-                            ],
-                            "required": ["action"],
-                        ],
-                    ],
-                ],
-                [
-                    "type": "function",
-                    "function": [
-                        "name": "cpanel_action",
-                        "description": "Panggil cPanel UAPI di profil "
-                            + "cPanel target: module+function+params. "
-                            + "Contoh DomainInfo/list_domains, "
-                            + "Mysql/list_databases, "
-                            + "Fileman/list_files {dir: public_html}, "
-                            + "Email/add_pop, ZoneEdit/fetch_zone_records "
-                            + "{domain}. Untuk baca dan tulis hosting.",
-                        "parameters": [
-                            "type": "object",
-                            "properties": [
-                                "module": ["type": "string"],
-                                "function": ["type": "string"],
-                                "params": ["type": "object"],
-                            ],
-                            "required": ["module", "function"],
-                        ],
-                    ],
-                ],
-                [
-                    "type": "function",
-                    "function": [
-                        "name": "directadmin_action",
-                        "description": "Panggil DirectAdmin API di profil "
-                            + "DirectAdmin target: command CMD_API_* + "
-                            + "params. Contoh CMD_API_SHOW_DOMAINS, "
-                            + "CMD_API_DATABASES, CMD_API_EMAIL_POP "
-                            + "{domain, action: list}.",
-                        "parameters": [
-                            "type": "object",
-                            "properties": [
-                                "command": ["type": "string"],
-                                "params": ["type": "object"],
-                            ],
-                            "required": ["command"],
-                        ],
-                    ],
-                ],
-                [
-                    "type": "function",
-                    "function": [
-                        "name": "plesk_action",
-                        "description": "Panggil Plesk REST API di profil "
-                            + "Plesk target: method + path /api/v2/... "
-                            + "+ body JSON opsional. Contoh GET /domains, "
-                            + "GET /server.",
-                        "parameters": [
-                            "type": "object",
-                            "properties": [
-                                "method": ["type": "string"],
-                                "path": ["type": "string"],
-                                "body": ["type": "object"],
-                            ],
-                            "required": ["method", "path"],
-                        ],
-                    ],
-                ],
-                [
-                    "type": "function",
-                    "function": [
-                        "name": "cloudflare_action",
-                        "description": "Panggil Cloudflare API v4 di profil "
-                            + "Cloudflare target: method + path + body "
-                            + "JSON opsional. Contoh GET /zones, GET "
-                            + "/zones/{zone_id}/dns_records, POST "
-                            + "/zones/{zone_id}/purge_cache.",
-                        "parameters": [
-                            "type": "object",
-                            "properties": [
-                                "method": ["type": "string"],
-                                "path": ["type": "string"],
-                                "body": ["type": "object"],
-                            ],
-                            "required": ["method", "path"],
-                        ],
-                    ],
-                ],
-            ]
-            body["tool_choice"] = "auto"
-        }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 180
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (data, response) = try await URLSession.shared.data(for: request)
-        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-        let json = (try? JSONSerialization.jsonObject(with: data))
-            as? [String: Any] ?? [:]
-        if code >= 400 {
-            let detail = ((json["error"] as? [String: Any])?["message"]
-                as? String)
-                ?? String(data: data, encoding: .utf8) ?? ""
-            throw RemoteError.message(
-                "HTTP \(code) dari \(AIStore.providerHost): "
-                + String(detail.prefix(400)))
-        }
-        if let u = json["usage"] as? [String: Any] {
+        streamingText = ""
+        let reply = try await aiCallProvider(
+            system: systemPrompt(server: server), history: history,
+            tools: planMode ? nil : aiToolDefinitions(), key: key,
+            onText: { [weak self] text in
+                Task { @MainActor in self?.streamingText = text }
+            })
+        if let u = reply.usage {
             let input = (u["prompt_tokens"] as? Int) ?? 0
             let output = (u["completion_tokens"] as? Int) ?? 0
             let cached = ((u["prompt_tokens_details"] as? [String: Any])?[
@@ -723,33 +649,11 @@ final class AIChatEngine: ObservableObject {
             usage.context = input
             AIStore.usage = usage
         }
-        return json
+        return ["choices": [["message": reply.message]]]
     }
 
     static func fetchModels() async throws -> [String] {
-        let base = AIStore.baseURL
-            .trimmingCharacters(in: .whitespaces)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard let url = URL(string: base + "/models") else {
-            throw RemoteError.message("Base URL tidak valid")
-        }
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 30
-        let key = AIStore.apiKey.trimmingCharacters(in: .whitespaces)
-        if !key.isEmpty {
-            request.setValue("Bearer \(key)",
-                             forHTTPHeaderField: "Authorization")
-        }
-        let (data, response) = try await URLSession.shared.data(for: request)
-        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard code < 400 else {
-            throw RemoteError.message(
-                "HTTP \(code) saat memuat model dari \(AIStore.providerHost)")
-        }
-        let json = (try? JSONSerialization.jsonObject(with: data))
-            as? [String: Any] ?? [:]
-        let list = (json["data"] as? [[String: Any]]) ?? []
-        return list.compactMap { $0["id"] as? String }.sorted()
+        try await aiFetchProviderModels()
     }
 }
 
@@ -1426,7 +1330,12 @@ struct AIChatView: View {
             AIModelSettingsView(modelName: $modelName)
         }
         .sheet(isPresented: $showChatSettings) { AIChatSettingsView() }
-        .sheet(isPresented: $showSkills) { AISkillsView() }
+        .sheet(isPresented: $showSkills) {
+            AISkillsView(
+                activeIds: engine.session.skillIds
+                    ?? AIStore.skills.filter { $0.enabled }.map { $0.id },
+                onActiveChange: { engine.setSkillIds($0) })
+        }
         .sheet(isPresented: $showUsage) {
             AIUsageView(usage: engine.usage)
                 .presentationDetents([.medium])
@@ -1593,7 +1502,11 @@ struct AIChatView: View {
                         AIToolCard(item: live,
                                    liveState: engine.liveToolState)
                     }
-                    if engine.thinking {
+                    if !engine.streamingText.isEmpty {
+                        AIMarkdownView(text: engine.streamingText)
+                    }
+                    if engine.thinking
+                        && engine.streamingText.isEmpty {
                         HStack(spacing: 6) {
                             ForEach(0..<3, id: \.self) { _ in
                                 Circle().fill(Color.blue)
@@ -1613,6 +1526,9 @@ struct AIChatView: View {
             }
             .onChange(of: engine.thinking) { _ in
                 withAnimation { proxy.scrollTo("ai-bottom", anchor: .bottom) }
+            }
+            .onChange(of: engine.streamingText) { _ in
+                proxy.scrollTo("ai-bottom", anchor: .bottom)
             }
         }
     }
@@ -1686,6 +1602,17 @@ struct AIChatView: View {
                     Button { engine.planMode.toggle() } label: {
                         chipLabel("Plan", icon: "list.bullet.indent",
                                   active: engine.planMode)
+                    }
+                    Button { showSkills = true } label: {
+                        chipLabel(
+                            engine.activeSkills.isEmpty
+                                ? "Skills"
+                                : "Skills \(engine.activeSkills.count): "
+                                    + engine.activeSkills
+                                        .map { $0.name }
+                                        .joined(separator: ", "),
+                            icon: "wand.and.stars",
+                            active: !engine.activeSkills.isEmpty)
                     }
                     Menu {
                         ForEach(store.profiles) { profile in
@@ -1969,7 +1896,7 @@ struct AIChatView: View {
     private var modelPopup: some View {
         NavigationStack {
             List {
-                Section(AIStore.providerHost) {
+                Section("\(AIStore.preset.name) · \(AIStore.providerHost)") {
                     ForEach(AIStore.models, id: \.self) { name in
                         Button {
                             AIStore.model = name
@@ -2025,7 +1952,11 @@ struct AIItemView: View {
         case "user":
             HStack {
                 Spacer(minLength: 40)
-                Text(item.text)
+                VStack(alignment: .trailing, spacing: 8) {
+                    ForEach(item.images ?? [], id: \.self) { url in
+                        AIChatImageView(urlString: url, alt: "Lampiran")
+                    }
+                    Text(item.text)
                     .foregroundStyle(Color.black.opacity(0.88))
                     .padding(.horizontal, 14)
                     .padding(.vertical, 11)
@@ -2038,6 +1969,7 @@ struct AIItemView: View {
                         in: RoundedRectangle(cornerRadius: 20))
                     .shadow(color: Color.blue.opacity(0.14),
                             radius: 8, x: 0, y: 3)
+                }
             }
         case "tool":
             VStack(alignment: .leading, spacing: 8) {
@@ -2053,10 +1985,8 @@ struct AIItemView: View {
                 .background(RoundedRectangle(cornerRadius: 14)
                     .fill(Color.red.opacity(0.12)))
         default:
-            Text(item.text)
+            AIMarkdownView(text: item.text)
                 .foregroundStyle(Color.black.opacity(0.9))
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }
@@ -2329,11 +2259,41 @@ struct AIModelSettingsView: View {
     @State var newModel: String = ""
     @State var status: String = ""
     @State var loading = false
+    @State var provider: String = AIStore.provider
+
+    private func switchProvider(_ id: String) {
+        // Simpan isian provider lama dulu supaya tidak hilang,
+        // lalu muat base/model/key provider tujuan (terpisah).
+        AIStore.baseURL = baseURL.trimmingCharacters(in: .whitespaces)
+        if !apiKey.isEmpty {
+            AIStore.apiKey = apiKey.trimmingCharacters(in: .whitespaces)
+        }
+        AIStore.provider = id
+        provider = id
+        baseURL = AIStore.baseURL
+        apiKey = ""
+        hasKey = !AIStore.apiKey.isEmpty
+        models = AIStore.models
+        modelName = AIStore.model
+        status = AIStore.preset.note
+    }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("Provider (OpenAI-compatible)") {
+                Section("Provider") {
+                    Picker("Provider", selection: Binding(
+                        get: { provider },
+                        set: { switchProvider($0) })) {
+                        ForEach(AIStore.providers) { preset in
+                            Text(preset.name).tag(preset.id)
+                        }
+                    }
+                    Text(AIStore.preset.note)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                Section("Koneksi \(AIStore.preset.name)") {
                     TextField("Base URL", text: $baseURL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -2363,7 +2323,7 @@ struct AIModelSettingsView: View {
                         if loading {
                             ProgressView()
                         } else {
-                            Label("Muat daftar model dari \(AIStore.providerHost)",
+                            Label("Muat daftar model \(AIStore.preset.name)",
                                   systemImage: "arrow.down.circle")
                         }
                     }
@@ -2521,13 +2481,22 @@ struct AIChatSettingsView: View {
 struct AISkillsView: View {
     @Environment(\.dismiss) var dismiss
     @State var skills: [AISkill] = AIStore.skills
+    @State var activeIds: [String]
+    let onActiveChange: ([String]) -> Void
     @State var name: String = ""
     @State var instruction: String = ""
+    @State var editing: AISkill?
+
+    init(activeIds: [String],
+         onActiveChange: @escaping ([String]) -> Void) {
+        _activeIds = State(initialValue: activeIds)
+        self.onActiveChange = onActiveChange
+    }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("Skills aktif disisipkan ke system prompt") {
+                Section("Skill aktif di chat ini") {
                     if skills.isEmpty {
                         Text("Belum ada skill. Tambah di bawah, mis. "
                              + "\"Jawab singkat\" atau \"Selalu cek "
@@ -2535,21 +2504,47 @@ struct AISkillsView: View {
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
-                    ForEach($skills) { $skill in
+                    ForEach(skills) { skill in
                         VStack(alignment: .leading, spacing: 4) {
-                            Toggle(skill.name, isOn: $skill.enabled)
-                                .onChange(of: skill.enabled) { _ in save() }
+                            Toggle(skill.name, isOn: Binding(
+                                get: { activeIds.contains(skill.id) },
+                                set: { on in
+                                    if on {
+                                        if !activeIds.contains(skill.id) {
+                                            activeIds.append(skill.id)
+                                        }
+                                    } else {
+                                        activeIds.removeAll {
+                                            $0 == skill.id
+                                        }
+                                    }
+                                    onActiveChange(activeIds)
+                                }))
                             Text(skill.instruction)
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
+                            HStack {
+                                Button("Edit") { editing = skill }
+                                    .font(.footnote)
+                                Spacer()
+                                Button("Hapus", role: .destructive) {
+                                    skills.removeAll { $0.id == skill.id }
+                                    activeIds.removeAll { $0 == skill.id }
+                                    save()
+                                    onActiveChange(activeIds)
+                                }
+                                .font(.footnote)
+                            }
                         }
                     }
-                    .onDelete { offsets in
-                        skills.remove(atOffsets: offsets)
-                        save()
-                    }
+                    Text("Toggle berlaku untuk chat ini saja dan "
+                         + "kelihatan di chip Skills composer. Skill "
+                         + "baru otomatis aktif di chat ini; chat baru "
+                         + "mengikuti skill yang enabled global.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
-                Section("Tambah skill") {
+                Section("Tambah skill custom") {
                     TextField("Nama", text: $name)
                     TextField("Instruksi", text: $instruction,
                               axis: .vertical)
@@ -2559,10 +2554,13 @@ struct AISkillsView: View {
                         let i = instruction
                             .trimmingCharacters(in: .whitespaces)
                         guard !n.isEmpty, !i.isEmpty else { return }
-                        skills.append(AISkill(name: n, instruction: i))
+                        let skill = AISkill(name: n, instruction: i)
+                        skills.append(skill)
+                        activeIds.append(skill.id)
                         name = ""
                         instruction = ""
                         save()
+                        onActiveChange(activeIds)
                     }
                 }
             }
@@ -2573,10 +2571,63 @@ struct AISkillsView: View {
                     Button("Tutup") { dismiss() }
                 }
             }
+            .sheet(item: $editing) { skill in
+                AISkillEditorView(skill: skill) { updated in
+                    if let idx = skills.firstIndex(
+                        where: { $0.id == updated.id }) {
+                        skills[idx] = updated
+                    }
+                    save()
+                }
+            }
         }
     }
 
     private func save() { AIStore.skills = skills }
+}
+
+struct AISkillEditorView: View {
+    @Environment(\.dismiss) var dismiss
+    @State var skill: AISkill
+    let onSave: (AISkill) -> Void
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Nama") {
+                    TextField("Nama skill", text: $skill.name)
+                }
+                Section("Instruksi") {
+                    TextField("Instruksi", text: $skill.instruction,
+                              axis: .vertical)
+                        .lineLimit(3...10)
+                }
+                Section {
+                    Toggle("Enabled global (chat baru)", isOn: $skill.enabled)
+                }
+            }
+            .navigationTitle("Edit Skill")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Batal") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Simpan") {
+                        skill.name = skill.name
+                            .trimmingCharacters(in: .whitespaces)
+                        skill.instruction = skill.instruction
+                            .trimmingCharacters(in: .whitespaces)
+                        if !skill.name.isEmpty,
+                           !skill.instruction.isEmpty {
+                            onSave(skill)
+                        }
+                        dismiss()
+                    }
+                }
+            }
+        }
+    }
 }
 
 struct AIUsageView: View {

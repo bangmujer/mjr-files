@@ -1,0 +1,679 @@
+import Foundation
+
+// MARK: - Provider AI (ArxPays / ChatGPT OpenAI / Gemini / Claude / Custom)
+//
+// Semua provider dinormalisasi ke bentuk pesan OpenAI
+// (choices/message/tool_calls + usage) supaya loop alat,
+// persetujuan per tool, dan riwayat sesi tidak berubah.
+// - OpenAI-compatible (ArxPays, OpenAI, Gemini endpoint Google,
+//   Custom): POST {base}/chat/completions, auth Bearer, streaming
+//   SSE; server yang mengabaikan stream dan membalas JSON utuh
+//   tetap diterima (fallback parse JSON).
+// - Claude Anthropic: POST {base}/v1/messages, auth x-api-key +
+//   anthropic-version, Messages API; riwayat/tool diterjemahkan
+//   ke tool_use/tool_result dan sebaliknya, streaming SSE.
+// API key per provider hanya di Keychain (AIStore), tidak dilog.
+
+struct AIReply {
+    var message: [String: Any]
+    var usage: [String: Any]?
+}
+
+func aiToolDefinitions() -> [[String: Any]] {
+    return [
+        [
+            "type": "function",
+            "function": [
+                "name": "run_script",
+                "description": "Jalankan perintah shell di server "
+                    + "target dan kembalikan outputnya.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "script": [
+                            "type": "string",
+                            "description": "Perintah shell "
+                                + "non-interaktif",
+                        ],
+                    ],
+                    "required": ["script"],
+                ],
+            ],
+        ],
+        [
+            "type": "function",
+            "function": [
+                "name": "web_search",
+                "description": "Cari di web (DuckDuckGo, dari HP) "
+                    + "untuk info terkini atau dokumentasi. "
+                    + "Mengembalikan judul, URL, dan cuplikan "
+                    + "hasil teratas.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "query": [
+                            "type": "string",
+                            "description": "Kata kunci pencarian",
+                        ],
+                    ],
+                    "required": ["query"],
+                ],
+            ],
+        ],
+        [
+            "type": "function",
+            "function": [
+                "name": "web_fetch",
+                "description": "Buka URL http(s) di WebView "
+                    + "ber-JavaScript dari HP dan kembalikan judul + "
+                    + "teks bersih + link penting halamannya "
+                    + "(dipotong wajar).",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "url": [
+                            "type": "string",
+                            "description": "URL halaman yang dibuka",
+                        ],
+                    ],
+                    "required": ["url"],
+                ],
+            ],
+        ],
+        [
+            "type": "function",
+            "function": [
+                "name": "browser_action",
+                "description": "Navigasi sesi browser WebView "
+                    + "ber-JavaScript yang sama langkah demi "
+                    + "langkah. action: open (url), click "
+                    + "(text tombol/link atau selector CSS), "
+                    + "type (selector + text, bukan password), "
+                    + "scroll (direction down/up + amount px), "
+                    + "back, extract. Mengembalikan judul, URL, "
+                    + "teks halaman, link, dan kontrol penting. "
+                    + "Tanpa login otomatis; captcha/OTP urusan "
+                    + "user; jangan masukkan kredensial.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "action": [
+                            "type": "string",
+                            "enum": ["open", "click", "type",
+                                     "scroll", "back", "extract"],
+                        ],
+                        "url": ["type": "string"],
+                        "text": ["type": "string"],
+                        "selector": ["type": "string"],
+                        "value": ["type": "string"],
+                        "direction": [
+                            "type": "string",
+                            "enum": ["down", "up"],
+                        ],
+                        "amount": ["type": "integer"],
+                    ],
+                    "required": ["action"],
+                ],
+            ],
+        ],
+        [
+            "type": "function",
+            "function": [
+                "name": "cpanel_action",
+                "description": "Panggil cPanel UAPI di profil "
+                    + "cPanel target: module+function+params. "
+                    + "Contoh DomainInfo/list_domains, "
+                    + "Mysql/list_databases, "
+                    + "Fileman/list_files {dir: public_html}, "
+                    + "Email/add_pop, ZoneEdit/fetch_zone_records "
+                    + "{domain}. Untuk baca dan tulis hosting.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "module": ["type": "string"],
+                        "function": ["type": "string"],
+                        "params": ["type": "object"],
+                    ],
+                    "required": ["module", "function"],
+                ],
+            ],
+        ],
+        [
+            "type": "function",
+            "function": [
+                "name": "directadmin_action",
+                "description": "Panggil DirectAdmin API di profil "
+                    + "DirectAdmin target: command CMD_API_* + "
+                    + "params. Contoh CMD_API_SHOW_DOMAINS, "
+                    + "CMD_API_DATABASES, CMD_API_EMAIL_POP "
+                    + "{domain, action: list}.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "command": ["type": "string"],
+                        "params": ["type": "object"],
+                    ],
+                    "required": ["command"],
+                ],
+            ],
+        ],
+        [
+            "type": "function",
+            "function": [
+                "name": "plesk_action",
+                "description": "Panggil Plesk REST API di profil "
+                    + "Plesk target: method + path /api/v2/... "
+                    + "+ body JSON opsional. Contoh GET /domains, "
+                    + "GET /server.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "method": ["type": "string"],
+                        "path": ["type": "string"],
+                        "body": ["type": "object"],
+                    ],
+                    "required": ["method", "path"],
+                ],
+            ],
+        ],
+        [
+            "type": "function",
+            "function": [
+                "name": "cloudflare_action",
+                "description": "Panggil Cloudflare API v4 di profil "
+                    + "Cloudflare target: method + path + body "
+                    + "JSON opsional. Contoh GET /zones, GET "
+                    + "/zones/{zone_id}/dns_records, POST "
+                    + "/zones/{zone_id}/purge_cache.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "method": ["type": "string"],
+                        "path": ["type": "string"],
+                        "body": ["type": "object"],
+                    ],
+                    "required": ["method", "path"],
+                ],
+            ],
+        ],
+    ]}
+
+private func aiBaseTrimmed() -> String {
+    AIStore.baseURL
+        .trimmingCharacters(in: .whitespaces)
+        .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+}
+
+private func aiHTTPError(_ code: Int, _ raw: String) -> RemoteError {
+    var detail = raw
+    if let obj = try? JSONSerialization.jsonObject(
+        with: Data(raw.utf8)) as? [String: Any],
+       let err = obj["error"] as? [String: Any],
+       let msg = err["message"] as? String {
+        detail = msg
+    }
+    return RemoteError.message(
+        "HTTP \(code) dari \(AIStore.preset.name) "
+        + "(\(AIStore.providerHost)): " + String(detail.prefix(400)))
+}
+
+// Baca respons streaming baris demi baris. Mengembalikan baris
+// mentah bila ternyata bukan SSE (fallback JSON utuh).
+private func aiStreamLines(_ request: URLRequest,
+                           onLine: (String) throws -> Void)
+    async throws -> String {
+    let (bytes, response) = try await URLSession.shared.bytes(for: request)
+    let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+    var raw = ""
+    var sawSSE = false
+    for try await line in bytes.lines {
+        if Task.isCancelled { throw CancellationError() }
+        if code >= 400 {
+            raw += line + "\n"
+            continue
+        }
+        if line.hasPrefix("data:") || line.hasPrefix("event:") {
+            sawSSE = true
+            try onLine(line)
+        } else if !sawSSE {
+            raw += line + "\n"
+        }
+    }
+    if code >= 400 { throw aiHTTPError(code, raw) }
+    return sawSSE ? "" : raw
+}
+
+func aiCallProvider(system: String, history: [[String: Any]],
+                    tools: [[String: Any]]?, key: String,
+                    onText: @escaping (String) -> Void)
+    async throws -> AIReply {
+    if AIStore.isClaude {
+        return try await aiCallClaude(system: system, history: history,
+                                      tools: tools, key: key,
+                                      onText: onText)
+    }
+    return try await aiCallOpenAICompatible(
+        system: system, history: history, tools: tools, key: key,
+        onText: onText)
+}
+
+// MARK: OpenAI-compatible (ArxPays/OpenAI/Gemini/Custom)
+
+private func aiCallOpenAICompatible(
+    system: String, history: [[String: Any]],
+    tools: [[String: Any]]?, key: String,
+    onText: @escaping (String) -> Void) async throws -> AIReply {
+    let base = aiBaseTrimmed()
+    guard let url = URL(string: base + "/chat/completions") else {
+        throw RemoteError.message("Base URL tidak valid: \(AIStore.baseURL)")
+    }
+    var messages: [[String: Any]] = [["role": "system",
+                                      "content": system]]
+    messages += history
+    var body: [String: Any] = ["model": AIStore.model,
+                               "messages": messages,
+                               "stream": true]
+    // include_usage hanya untuk preset resmi; provider custom/
+    // ArxPays belum tentu menerima field ini.
+    if AIStore.provider == "openai" || AIStore.provider == "gemini" {
+        body["stream_options"] = ["include_usage": true]
+    }
+    if let tools {
+        body["tools"] = tools
+        body["tool_choice"] = "auto"
+    }
+    var request = URLRequest(url: url)
+    request.httpMethod = "POST"
+    request.timeoutInterval = 300
+    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+    request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+    var content = ""
+    var toolCalls: [Int: [String: Any]] = [:]
+    var usage: [String: Any]?
+    var images: [[String: Any]] = []
+    let raw = try await aiStreamLines(request) { line in
+        guard line.hasPrefix("data:") else { return }
+        let payload = String(line.dropFirst(5))
+            .trimmingCharacters(in: .whitespaces)
+        if payload == "[DONE]" || payload.isEmpty { return }
+        guard let chunk = try? JSONSerialization.jsonObject(
+            with: Data(payload.utf8)) as? [String: Any] else { return }
+        if let u = chunk["usage"] as? [String: Any] { usage = u }
+        guard let choice = (chunk["choices"] as? [[String: Any]])?.first
+        else { return }
+        let delta = (choice["delta"] as? [String: Any])
+            ?? (choice["message"] as? [String: Any]) ?? [:]
+        if let piece = delta["content"] as? String, !piece.isEmpty {
+            content += piece
+            onText(content)
+        }
+        if let parts = delta["content"] as? [[String: Any]] {
+            for part in parts {
+                if let t = part["text"] as? String, !t.isEmpty {
+                    content += t
+                    onText(content)
+                }
+                if let img = part["image_url"] as? [String: Any] {
+                    images.append(["image_url": img])
+                }
+            }
+        }
+        if let imgs = delta["images"] as? [[String: Any]] {
+            images += imgs
+        }
+        for call in (delta["tool_calls"] as? [[String: Any]]) ?? [] {
+            let idx = (call["index"] as? Int) ?? toolCalls.count
+            var entry = toolCalls[idx] ?? [
+                "id": "", "type": "function",
+                "function": ["name": "", "arguments": ""] as [String: Any],
+            ]
+            if let id = call["id"] as? String, !id.isEmpty {
+                entry["id"] = id
+            }
+            var fn = (entry["function"] as? [String: Any]) ?? [:]
+            let deltaFn = (call["function"] as? [String: Any]) ?? [:]
+            if let name = deltaFn["name"] as? String, !name.isEmpty {
+                fn["name"] = ((fn["name"] as? String) ?? "") + name
+            }
+            if let args = deltaFn["arguments"] as? String {
+                fn["arguments"] = ((fn["arguments"] as? String) ?? "") + args
+            }
+            entry["function"] = fn
+            toolCalls[idx] = entry
+        }
+    }
+    if !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        // Server mengabaikan stream: JSON utuh seperti sebelumnya.
+        guard let json = try? JSONSerialization.jsonObject(
+            with: Data(raw.utf8)) as? [String: Any],
+              let message = (json["choices"] as? [[String: Any]])?
+                  .first?["message"] as? [String: Any] else {
+            throw RemoteError.message(
+                "Respons \(AIStore.preset.name) tidak bisa dibaca. "
+                + "Cek Base URL dan nama model di Model Settings.")
+        }
+        return AIReply(message: message,
+                       usage: json["usage"] as? [String: Any])
+    }
+    var message: [String: Any] = ["role": "assistant",
+                                  "content": content]
+    if !images.isEmpty { message["images"] = images }
+    let calls = toolCalls.keys.sorted().map { idx -> [String: Any] in
+        var call = toolCalls[idx] ?? [:]
+        if ((call["id"] as? String) ?? "").isEmpty {
+            call["id"] = "call_\(idx)"
+        }
+        return call
+    }
+    if !calls.isEmpty { message["tool_calls"] = calls }
+    return AIReply(message: message, usage: usage)
+}
+
+// MARK: Claude Anthropic Messages API
+
+private func aiClaudeEndpoint(_ path: String) -> URL? {
+    let base = aiBaseTrimmed()
+    if base.hasSuffix("/v1") { return URL(string: base + path) }
+    return URL(string: base + "/v1" + path)
+}
+
+private func aiClaudeHeaders(_ request: inout URLRequest, key: String) {
+    request.setValue(key, forHTTPHeaderField: "x-api-key")
+    request.setValue("2023-06-01",
+                     forHTTPHeaderField: "anthropic-version")
+    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+}
+
+// JSON schema Anthropic lebih ketat: type object wajib properties.
+private func aiClaudeSchema(_ value: Any) -> Any {
+    if var dict = value as? [String: Any] {
+        for (k, v) in dict { dict[k] = aiClaudeSchema(v) }
+        if (dict["type"] as? String) == "object",
+           dict["properties"] == nil {
+            dict["properties"] = [String: Any]()
+        }
+        return dict
+    }
+    if let arr = value as? [Any] { return arr.map(aiClaudeSchema) }
+    return value
+}
+
+// Riwayat format OpenAI -> pesan Anthropic (alternating role,
+// tool_result digabung dalam satu pesan user).
+private func aiClaudeMessages(
+    _ history: [[String: Any]]) -> [[String: Any]] {
+    var out: [[String: Any]] = []
+    func append(role: String, blocks: [[String: Any]]) {
+        guard !blocks.isEmpty else { return }
+        if var last = out.last, (last["role"] as? String) == role {
+            var content = (last["content"] as? [[String: Any]]) ?? []
+            content += blocks
+            last["content"] = content
+            out[out.count - 1] = last
+        } else {
+            out.append(["role": role, "content": blocks])
+        }
+    }
+    for message in history {
+        let role = (message["role"] as? String) ?? "user"
+        switch role {
+        case "tool":
+            append(role: "user", blocks: [[
+                "type": "tool_result",
+                "tool_use_id": (message["tool_call_id"] as? String) ?? "",
+                "content": (message["content"] as? String) ?? "",
+            ]])
+        case "assistant":
+            var blocks: [[String: Any]] = []
+            let text = aiMessageContentText(message)
+            // Gambar hasil generate tidak dikirim balik ke Claude
+            // sebagai teks markdown raksasa; cukup teksnya.
+            let plain = text.components(separatedBy: "\n\n![")
+                .first ?? text
+            if !plain.isEmpty {
+                blocks.append(["type": "text", "text": plain])
+            }
+            for call in (message["tool_calls"] as? [[String: Any]]) ?? [] {
+                let fn = (call["function"] as? [String: Any]) ?? [:]
+                let argsText = (fn["arguments"] as? String) ?? "{}"
+                let input = (try? JSONSerialization.jsonObject(
+                    with: Data(argsText.utf8))) as? [String: Any] ?? [:]
+                blocks.append([
+                    "type": "tool_use",
+                    "id": (call["id"] as? String) ?? "toolu_0",
+                    "name": (fn["name"] as? String) ?? "run_script",
+                    "input": input,
+                ])
+            }
+            append(role: "assistant", blocks: blocks)
+        default:  // user
+            var blocks: [[String: Any]] = []
+            if let text = message["content"] as? String {
+                if !text.isEmpty {
+                    blocks.append(["type": "text", "text": text])
+                }
+            } else if let parts = message["content"] as? [[String: Any]] {
+                for part in parts {
+                    if let t = part["text"] as? String, !t.isEmpty {
+                        blocks.append(["type": "text", "text": t])
+                    } else if let img = part["image_url"] as? [String: Any],
+                              let url = img["url"] as? String {
+                        if url.hasPrefix("data:"),
+                           let comma = url.firstIndex(of: ",") {
+                            let header = String(
+                                url[url.index(url.startIndex, offsetBy: 5)
+                                    ..<comma])
+                            let mime = header
+                                .components(separatedBy: ";").first
+                                ?? "image/jpeg"
+                            blocks.append([
+                                "type": "image",
+                                "source": [
+                                    "type": "base64",
+                                    "media_type": mime,
+                                    "data": String(
+                                        url[url.index(after: comma)...]),
+                                ],
+                            ])
+                        } else {
+                            blocks.append([
+                                "type": "image",
+                                "source": ["type": "url", "url": url],
+                            ])
+                        }
+                    }
+                }
+            }
+            append(role: "user", blocks: blocks)
+        }
+    }
+    // Anthropic wajib pesan pertama user.
+    while let first = out.first,
+          (first["role"] as? String) != "user" {
+        out.removeFirst()
+    }
+    return out
+}
+
+private func aiCallClaude(
+    system: String, history: [[String: Any]],
+    tools: [[String: Any]]?, key: String,
+    onText: @escaping (String) -> Void) async throws -> AIReply {
+    guard let url = aiClaudeEndpoint("/messages") else {
+        throw RemoteError.message("Base URL tidak valid: \(AIStore.baseURL)")
+    }
+    var body: [String: Any] = [
+        "model": AIStore.model,
+        "max_tokens": 8192,
+        "system": system,
+        "messages": aiClaudeMessages(history),
+        "stream": true,
+    ]
+    if let tools {
+        body["tools"] = tools.map { tool -> [String: Any] in
+            let fn = (tool["function"] as? [String: Any]) ?? [:]
+            return [
+                "name": (fn["name"] as? String) ?? "",
+                "description": (fn["description"] as? String) ?? "",
+                "input_schema": aiClaudeSchema(
+                    fn["parameters"] ?? ["type": "object"]),
+            ]
+        }
+        body["tool_choice"] = ["type": "auto"]
+    }
+    var request = URLRequest(url: url)
+    request.httpMethod = "POST"
+    request.timeoutInterval = 300
+    aiClaudeHeaders(&request, key: key)
+    request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+    var content = ""
+    var blocks: [Int: [String: Any]] = [:]  // tool_use per index
+    var inputTokens = 0
+    var outputTokens = 0
+    var cachedTokens = 0
+    let raw = try await aiStreamLines(request) { line in
+        guard line.hasPrefix("data:") else { return }
+        let payload = String(line.dropFirst(5))
+            .trimmingCharacters(in: .whitespaces)
+        guard let event = try? JSONSerialization.jsonObject(
+            with: Data(payload.utf8)) as? [String: Any] else { return }
+        switch (event["type"] as? String) ?? "" {
+        case "message_start":
+            let u = ((event["message"] as? [String: Any])?["usage"]
+                as? [String: Any]) ?? [:]
+            inputTokens = (u["input_tokens"] as? Int) ?? 0
+            cachedTokens = (u["cache_read_input_tokens"] as? Int) ?? 0
+            inputTokens += cachedTokens
+                + ((u["cache_creation_input_tokens"] as? Int) ?? 0)
+        case "content_block_start":
+            let idx = (event["index"] as? Int) ?? blocks.count
+            let block = (event["content_block"] as? [String: Any]) ?? [:]
+            if (block["type"] as? String) == "tool_use" {
+                blocks[idx] = [
+                    "id": (block["id"] as? String) ?? "toolu_\(idx)",
+                    "name": (block["name"] as? String) ?? "",
+                    "json": "",
+                ]
+            }
+        case "content_block_delta":
+            let idx = (event["index"] as? Int) ?? -1
+            let delta = (event["delta"] as? [String: Any]) ?? [:]
+            if (delta["type"] as? String) == "text_delta",
+               let piece = delta["text"] as? String, !piece.isEmpty {
+                content += piece
+                onText(content)
+            } else if (delta["type"] as? String) == "input_json_delta",
+                      let piece = delta["partial_json"] as? String,
+                      var block = blocks[idx] {
+                block["json"] = ((block["json"] as? String) ?? "") + piece
+                blocks[idx] = block
+            }
+        case "message_delta":
+            let u = (event["usage"] as? [String: Any]) ?? [:]
+            outputTokens = (u["output_tokens"] as? Int) ?? outputTokens
+        case "error":
+            let msg = ((event["error"] as? [String: Any])?["message"]
+                as? String) ?? "error streaming Claude"
+            throw RemoteError.message("Claude: \(msg)")
+        default:
+            break
+        }
+    }
+    var message: [String: Any] = ["role": "assistant",
+                                  "content": content]
+    if !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        // Fallback JSON utuh Messages API.
+        guard let json = try? JSONSerialization.jsonObject(
+            with: Data(raw.utf8)) as? [String: Any] else {
+            throw RemoteError.message(
+                "Respons Claude tidak bisa dibaca. Cek Base URL "
+                + "dan nama model di Model Settings.")
+        }
+        var text = ""
+        var calls: [[String: Any]] = []
+        for block in (json["content"] as? [[String: Any]]) ?? [] {
+            if (block["type"] as? String) == "text" {
+                text += (block["text"] as? String) ?? ""
+            } else if (block["type"] as? String) == "tool_use" {
+                let input = (block["input"] as? [String: Any]) ?? [:]
+                let args = (try? JSONSerialization.data(
+                    withJSONObject: input))
+                    .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+                calls.append([
+                    "id": (block["id"] as? String) ?? "toolu_0",
+                    "type": "function",
+                    "function": [
+                        "name": (block["name"] as? String) ?? "",
+                        "arguments": args,
+                    ],
+                ])
+            }
+        }
+        message["content"] = text
+        if !calls.isEmpty { message["tool_calls"] = calls }
+        let u = (json["usage"] as? [String: Any]) ?? [:]
+        let inp = ((u["input_tokens"] as? Int) ?? 0)
+            + ((u["cache_read_input_tokens"] as? Int) ?? 0)
+            + ((u["cache_creation_input_tokens"] as? Int) ?? 0)
+        let out = (u["output_tokens"] as? Int) ?? 0
+        return AIReply(message: message, usage: [
+            "prompt_tokens": inp, "completion_tokens": out,
+            "cached_tokens": (u["cache_read_input_tokens"] as? Int) ?? 0,
+            "total_tokens": inp + out,
+        ])
+    }
+    let calls = blocks.keys.sorted().map { idx -> [String: Any] in
+        let block = blocks[idx] ?? [:]
+        let json = (block["json"] as? String) ?? ""
+        return [
+            "id": (block["id"] as? String) ?? "toolu_\(idx)",
+            "type": "function",
+            "function": [
+                "name": (block["name"] as? String) ?? "",
+                "arguments": json.isEmpty ? "{}" : json,
+            ],
+        ]
+    }
+    if !calls.isEmpty { message["tool_calls"] = calls }
+    return AIReply(message: message, usage: [
+        "prompt_tokens": inputTokens,
+        "completion_tokens": outputTokens,
+        "cached_tokens": cachedTokens,
+        "total_tokens": inputTokens + outputTokens,
+    ])
+}
+
+// Daftar model dari API provider bila mendukung; gagal/kosong =
+// user tambah manual (fallback di Model Settings).
+func aiFetchProviderModels() async throws -> [String] {
+    let key = AIStore.apiKey.trimmingCharacters(in: .whitespaces)
+    let url: URL?
+    if AIStore.isClaude {
+        url = aiClaudeEndpoint("/models")
+    } else {
+        url = URL(string: aiBaseTrimmed() + "/models")
+    }
+    guard let url else {
+        throw RemoteError.message("Base URL tidak valid")
+    }
+    var request = URLRequest(url: url)
+    request.timeoutInterval = 30
+    if AIStore.isClaude {
+        aiClaudeHeaders(&request, key: key)
+    } else if !key.isEmpty {
+        request.setValue("Bearer \(key)",
+                         forHTTPHeaderField: "Authorization")
+    }
+    let (data, response) = try await URLSession.shared.data(for: request)
+    let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+    guard code < 400 else {
+        throw aiHTTPError(code, String(data: data, encoding: .utf8) ?? "")
+    }
+    let json = (try? JSONSerialization.jsonObject(with: data))
+        as? [String: Any] ?? [:]
+    let list = (json["data"] as? [[String: Any]]) ?? []
+    return list.compactMap { $0["id"] as? String }.sorted()
+}
