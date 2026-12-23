@@ -870,22 +870,22 @@ struct OSLogoView: View {
                 // Circle of Friends sederhana: ring + tiga titik.
                 ZStack {
                     Circle().stroke(Color.orange, lineWidth: 3)
-                        .frame(width: 22, height: 22)
+                        .frame(width: 19, height: 19)
                     ForEach(0..<3, id: \.self) { i in
                         Circle().fill(Color.orange)
                             .frame(width: 6, height: 6)
-                            .offset(y: -13)
+                            .offset(y: -11)
                             .rotationEffect(.degrees(Double(i) * 120))
                     }
                     Circle().fill(Color.orange).frame(width: 5, height: 5)
                 }
             } else {
                 Image(systemName: logoSymbol)
-                    .font(.system(size: 20, weight: .semibold))
+                    .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(logoColor)
             }
         }
-        .frame(width: 46, height: 46)
+        .frame(width: 40, height: 40)
     }
 
     var logoColor: Color {
@@ -917,24 +917,27 @@ struct RingView: View {
     let value: Double?
     let sub: String
     var body: some View {
-        VStack(spacing: 6) {
-            Text(label).font(.caption).foregroundStyle(.secondary)
+        VStack(spacing: 4) {
+            Text(label).font(.caption2).foregroundStyle(.secondary)
+                .lineLimit(1).minimumScaleFactor(0.8)
             ZStack {
-                Circle().stroke(Color.gray.opacity(0.25), lineWidth: 7)
+                Circle().stroke(Color.gray.opacity(0.25), lineWidth: 6)
                 Circle()
                     .trim(from: 0, to: min(max((value ?? 0) / 100, 0), 1))
                     .stroke(ringColor(value),
-                            style: StrokeStyle(lineWidth: 7, lineCap: .round))
+                            style: StrokeStyle(lineWidth: 6, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                 Text(value.map { "\(Int($0))%" } ?? "—")
-                    .font(.callout.bold())
+                    .font(.subheadline.bold())
                     .foregroundStyle(ringColor(value))
+                    .lineLimit(1).minimumScaleFactor(0.8)
             }
-            .frame(width: 62, height: 62)
+            .frame(width: 48, height: 48)
             Text(sub).font(.caption2).foregroundStyle(.secondary)
+                .lineLimit(1).minimumScaleFactor(0.8)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 10)
+        .frame(width: 68)
+        .padding(.vertical, 8)
         .background(Color.primary.opacity(0.05),
                     in: RoundedRectangle(cornerRadius: 14))
     }
@@ -947,18 +950,22 @@ struct RateBox: View {
     let history: [Double]
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
-            HStack(alignment: .bottom) {
+            Text(title).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            HStack(alignment: .bottom, spacing: 4) {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.down")
                             .font(.caption2.bold()).foregroundStyle(.green)
-                        Text(rateText(down)).font(.caption.monospaced())
+                        Text(rateText(down)).font(.caption2.monospaced())
+                            .lineLimit(1).minimumScaleFactor(0.7)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.up")
                             .font(.caption2.bold()).foregroundStyle(.blue)
-                        Text(rateText(up)).font(.caption.monospaced())
+                        Text(rateText(up)).font(.caption2.monospaced())
+                            .lineLimit(1).minimumScaleFactor(0.7)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                 }
                 Spacer()
@@ -970,11 +977,11 @@ struct RateBox: View {
                             .frame(width: 3, height: barHeight(v))
                     }
                 }
-                .frame(height: 22, alignment: .bottom)
+                .frame(height: 18, alignment: .bottom)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.primary.opacity(0.05),
                     in: RoundedRectangle(cornerRadius: 14))
@@ -982,7 +989,7 @@ struct RateBox: View {
 
     func barHeight(_ v: Double) -> CGFloat {
         let maxV = max(history.max() ?? 1, 1)
-        return max(3, CGFloat(v / maxV) * 22)
+        return max(3, CGFloat(v / maxV) * 18)
     }
 }
 
@@ -998,6 +1005,8 @@ struct MetricsView: View {
                         MetricCard(profile: profile)
                             .listRowSeparator(.hidden)
                             .listRowBackground(Color.clear)
+                            .listRowInsets(EdgeInsets(top: 5, leading: 12,
+                                                      bottom: 5, trailing: 12))
                     }
                     .listStyle(.plain)
                 }
@@ -1016,8 +1025,8 @@ struct MetricCard: View {
     @State var ioHistory: [Double] = []
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
                 OSLogoView(osId: stats?.osId ?? "")
                 VStack(alignment: .leading, spacing: 2) {
                     Text(profile.name).font(.headline)
@@ -1032,7 +1041,8 @@ struct MetricCard: View {
                 }
                 Spacer()
                 Text(stats?.uptimeText ?? "Uptime —")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption2).foregroundStyle(.secondary)
+                    .lineLimit(1).minimumScaleFactor(0.8)
             }
             .renameAccount(profile)
 
@@ -1049,7 +1059,7 @@ struct MetricCard: View {
                     RateBox(title: "I/O", down: stats?.ioRead,
                             up: stats?.ioWrite, history: ioHistory)
                 }
-                .frame(maxWidth: .infinity)
+                .frame(minWidth: 108, maxWidth: .infinity)
             }
 
             if let error {
@@ -1063,7 +1073,7 @@ struct MetricCard: View {
                 }
             }
         }
-        .padding(14)
+        .padding(12)
         .background(
             LinearGradient(colors: [Color.primary.opacity(0.07),
                                     Color.primary.opacity(0.03)],
@@ -1228,7 +1238,7 @@ struct ContainerCard: View {
                 Text(error).font(.caption).foregroundStyle(.red).lineLimit(2)
             }
         }
-        .padding(14)
+        .padding(12)
         .background(
             LinearGradient(colors: [Color.primary.opacity(0.07),
                                     Color.primary.opacity(0.03)],

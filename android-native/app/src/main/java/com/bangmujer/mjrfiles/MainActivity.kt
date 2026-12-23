@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -86,11 +87,11 @@ private fun displayName(context: android.content.Context, uri: Uri): String {
 // ---------------------------------------------------------------------------
 
 private enum class MainTab(val label: String, val icon: ImageVector) {
-    Metrics("Metrics", Icons.Default.Speed),
-    Terminal("Terminal", Icons.Default.Terminal),
-    Sftp("SFTP", Icons.Default.Folder),
-    Container("Container", Icons.Default.Widgets),
-    More("More", Icons.Default.MoreHoriz)
+    Metrics("Metrics", Icons.Outlined.Memory),
+    Terminal("Terminal", Icons.Outlined.Terminal),
+    Sftp("SFTP", Icons.Outlined.Folder),
+    Container("Container", Icons.Outlined.Inventory2),
+    More("More", Icons.Outlined.MoreHoriz)
 }
 
 private sealed interface RootScreen {
@@ -152,7 +153,7 @@ private fun AppRoot(store: AppStore) {
                         NavigationBarItem(
                             selected = tab == item,
                             onClick = { tab = item },
-                            icon = { Icon(item.icon, contentDescription = item.label) },
+                            icon = { Icon(item.icon, contentDescription = item.label, modifier = Modifier.size(24.dp)) },
                             label = { Text(item.label) }
                         )
                     }

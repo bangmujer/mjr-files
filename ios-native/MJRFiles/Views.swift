@@ -6,15 +6,30 @@ struct RootView: View {
     var body: some View {
         TabView {
             MetricsView()
-                .tabItem { Label("Metrics", systemImage: "cpu") }
+                .tabItem {
+                    Image(systemName: "cpu").symbolVariant(.none)
+                    Text("Metrics")
+                }
             TerminalListView()
-                .tabItem { Label("Terminal", systemImage: "terminal") }
+                .tabItem {
+                    Image(systemName: "terminal").symbolVariant(.none)
+                    Text("Terminal")
+                }
             HostsView()
-                .tabItem { Label("SFTP", systemImage: "folder") }
+                .tabItem {
+                    Image(systemName: "folder").symbolVariant(.none)
+                    Text("SFTP")
+                }
             ContainerView()
-                .tabItem { Label("Container", systemImage: "shippingbox") }
+                .tabItem {
+                    Image(systemName: "cube").symbolVariant(.none)
+                    Text("Container")
+                }
             SettingsView()
-                .tabItem { Label("More", systemImage: "ellipsis") }
+                .tabItem {
+                    Image(systemName: "ellipsis").symbolVariant(.none)
+                    Text("More")
+                }
         }
     }
 }

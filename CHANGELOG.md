@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.3.22
+
+- Tampilan Metrics menyamai NeoServer: kartu ringkas, ring
+  CPU/Memory/Disk 48pt dalam kotak sempit 68pt, kolom
+  Network/I-O lebih lebar (min 108pt) dengan teks rate satu
+  baris (tidak membungkus vertikal) + grafik batang mini,
+  logo OS 40pt, padding kartu 12.
+- Ikon tab bar outline tipis (cpu, terminal, folder, cube,
+  ellipsis) di iOS dan Android.
+
 ## v0.3.21
 
 - Android: perbaiki 11 error compile port v0.3.20 (escape $ script Backup Folder EROFS, key bookmark tanpa scope, readText FileEntry).

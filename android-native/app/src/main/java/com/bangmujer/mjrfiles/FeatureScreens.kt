@@ -180,7 +180,7 @@ private fun osLogoLetter(osId: String): String = when (osId.lowercase()) {
 // Logo distro terdeteksi otomatis dari /etc/os-release (ID):
 // lingkaran berwarna distro + huruf awal, padanan OSLogoView iOS.
 @Composable
-private fun OsLogo(osId: String, size: Int = 46) {
+private fun OsLogo(osId: String, size: Int = 40) {
     val color = osLogoColor(osId)
     val letter = osLogoLetter(osId)
     Box(
@@ -432,18 +432,18 @@ private fun RingGauge(label: String, value: Double?, sub: String, modifier: Modi
         modifier = modifier
             .clip(RoundedCornerShape(14.dp))
             .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f))
-            .padding(vertical = 10.dp),
+            .padding(vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Text(
             label,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        Box(Modifier.size(62.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
             Canvas(Modifier.fillMaxSize()) {
-                val stroke = 7.dp.toPx()
+                val stroke = 6.dp.toPx()
                 val inset = stroke / 2
                 val arcSize = Size(size.width - stroke, size.height - stroke)
                 drawArc(
@@ -472,7 +472,9 @@ private fun RingGauge(label: String, value: Double?, sub: String, modifier: Modi
                 value?.let { "${it.toInt()}%" } ?: "—",
                 fontWeight = FontWeight.Bold,
                 color = color,
-                style = MaterialTheme.typography.bodyMedium
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                softWrap = false
             )
         }
         Text(
@@ -496,7 +498,7 @@ private fun RateBox(
         modifier = modifier
             .clip(RoundedCornerShape(14.dp))
             .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f))
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         Text(
@@ -519,7 +521,9 @@ private fun RateBox(
                     Text(
                         rateText(down),
                         fontFamily = FontFamily.Monospace,
-                        style = MaterialTheme.typography.labelMedium
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
                 Row(
@@ -535,7 +539,9 @@ private fun RateBox(
                     Text(
                         rateText(up),
                         fontFamily = FontFamily.Monospace,
-                        style = MaterialTheme.typography.labelMedium
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -545,10 +551,10 @@ private fun RateBox(
             Row(
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.Bottom,
-                modifier = Modifier.height(22.dp)
+                modifier = Modifier.height(18.dp)
             ) {
                 for (v in history) {
-                    val h = maxOf(3.0, v / maxV * 22).dp
+                    val h = maxOf(3.0, v / maxV * 18).dp
                     Box(
                         Modifier
                             .width(3.dp)
@@ -573,8 +579,8 @@ fun MetricsScreen(store: AppStore) {
     } else {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(14.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            contentPadding = PaddingValues(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             items(servers, key = { it.id }) { profile ->
                 MetricCard(store, profile)
@@ -622,11 +628,11 @@ private fun MetricCard(store: AppStore, profile: HostProfile) {
         )
     ) {
         Column(
-            Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 OsLogo(stats?.osId?.ifEmpty { store.osId(profile.id) } ?: store.osId(profile.id))
@@ -672,28 +678,31 @@ private fun MetricCard(store: AppStore, profile: HostProfile) {
                 RingGauge(
                     "CPU", stats?.cpu,
                     "${stats?.cores ?: "-"} Cores",
-                    Modifier.weight(1f)
+                    Modifier.width(68.dp)
                 )
                 RingGauge(
                     "Memory", stats?.mem,
                     stats?.memTotal ?: "-",
-                    Modifier.weight(1f)
+                    Modifier.width(68.dp)
                 )
                 RingGauge(
                     "Disk", stats?.disk,
                     stats?.diskTotal ?: "-",
-                    Modifier.weight(1f)
+                    Modifier.width(68.dp)
                 )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                RateBox(
-                    "Network", stats?.netDown, stats?.netUp,
-                    netHistory.toList(), Modifier.weight(1f)
-                )
-                RateBox(
-                    "I/O", stats?.ioRead, stats?.ioWrite,
-                    ioHistory.toList(), Modifier.weight(1f)
-                )
+                Column(
+                    modifier = Modifier.weight(1f).widthIn(min = 108.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    RateBox(
+                        "Network", stats?.netDown, stats?.netUp,
+                        netHistory.toList(), Modifier.fillMaxWidth()
+                    )
+                    RateBox(
+                        "I/O", stats?.ioRead, stats?.ioWrite,
+                        ioHistory.toList(), Modifier.fillMaxWidth()
+                    )
+                }
             }
 
             if (error != null) {
