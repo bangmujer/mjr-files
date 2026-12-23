@@ -16,6 +16,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -2068,7 +2070,7 @@ private fun ThemeScreen(store: AppStore, onBack: () -> Unit) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 private fun BookmarksScreen(store: AppStore, onBack: () -> Unit) {
     var confirmDelete by remember { mutableStateOf<Bookmark?>(null) }
@@ -2088,7 +2090,54 @@ private fun BookmarksScreen(store: AppStore, onBack: () -> Unit) {
                 }
             }
             items(store.bookmarks.toList(), key = { "${it.path}|${it.isDir}" }) { bookmark ->
-                Card(shape = RoundedCornerShape(12.dp)) {
+                var menu by remember { mutableStateOf(false) }
+                // Geser kiri: Hapus merah; geser jauh langsung hapus
+                // bookmark (file/folder di VM tidak disentuh).
+                val dismissState = rememberSwipeToDismissBoxState(
+                    confirmValueChange = { value ->
+                        if (value == SwipeToDismissBoxValue.EndToStart) {
+                            store.bookmarks.remove(bookmark)
+                            store.saveSettings()
+                            true
+                        } else false
+                    },
+                    positionalThreshold = { it * 0.45f }
+                )
+                SwipeToDismissBox(
+                    state = dismissState,
+                    enableDismissFromStartToEnd = false,
+                    backgroundContent = {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xFFE53935))
+                                .padding(horizontal = 20.dp),
+                            contentAlignment = Alignment.CenterEnd
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(
+                                    Icons.Filled.Delete,
+                                    contentDescription = "Hapus",
+                                    tint = Color.White
+                                )
+                                Text(
+                                    "Hapus",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
+                        }
+                    }
+                ) {
+                Box {
+                Card(
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.combinedClickable(
+                        onClick = {},
+                        onLongClick = { menu = true }
+                    )
+                ) {
                     Row(
                         Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -2124,6 +2173,22 @@ private fun BookmarksScreen(store: AppStore, onBack: () -> Unit) {
                             )
                         }
                     }
+                }
+                // Tekan lama: menu Hapus dari Bookmark. (Open File/Folder
+                // ada di dialog Bookmark browser yang punya profil aktif.)
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Hapus dari Bookmark") },
+                        leadingIcon = {
+                            Icon(Icons.Filled.Delete, contentDescription = null)
+                        },
+                        onClick = {
+                            menu = false
+                            confirmDelete = bookmark
+                        }
+                    )
+                }
+                }
                 }
             }
         }

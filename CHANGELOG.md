@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.3.33
+
+- Bookmark: tiap kartu bisa digeser ke kiri untuk Hapus (full swipe langsung hapus bookmark, file/folder di VM tidak disentuh), tekan lama kartu muncul menu Open File (kalau file) / Open Folder (kalau folder) dan Hapus dari Bookmark. Tap biasa tetap membuka seperti sekarang (iOS + Android; di Android menu Open ada di dialog Bookmark browser yang punya profil aktif, layar Bookmark di More swipe + tekan lama untuk hapus).
+
 ## v0.3.32
 
 - Script: path tidak perlu diketik manual di dalam kode. Klik baris script atau ▶ muncul pop-up "Mau timpa/backup folder apa? Path-nya apa?" — kolom path terisi nilai terakhir, pilih VM, klik Set & Run langsung script bekerja (cek path ada dulu, log keluar); Edit Script tetap ada lewat tombol pensil/long-press. Pop-up mendeteksi variabel path di script (`SRC=`, `ARCHIVE=`, `TARGET=`, `DEST=`, pola `VAR=/path` di awal baris/setelah `;`, termasuk script buatan user) dan menampilkan kolom per variabel terisi nilai sekarang, bisa diedit, plus tombol Browse membuka penjelajah direktori VM (ls) dari server terpilih pertama: navigasi folder, breadcrumb, naik folder, ketik path manual tetap bisa; SRC/TARGET memilih folder, ARCHIVE memilih file arsip/folder. Nilai pilihan menggantikan `VAR=...` saat Run per VM terpilih tanpa mengubah kode tersimpan, nilai terakhir diingat per script, dan cek path ada dulu tetap jalan sebelum gas (DEST dilewati karena dibuat script dengan `mkdir -p`). Script file/folder Timpa: Path target di Run juga bisa diedit + Browse yang sama (iOS + Android).

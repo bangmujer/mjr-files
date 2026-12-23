@@ -3310,6 +3310,7 @@ struct BrowserView: View {
 struct BookmarksSheet: View {
     @EnvironmentObject var store: Store
     let profile: HostProfile
+    @State var openBookmark: Bookmark?
     var body: some View {
         NavigationStack {
             List {
@@ -3335,14 +3336,49 @@ struct BookmarksSheet: View {
                             }
                         }
                     }
+                    // Geser kiri: Hapus; full swipe langsung hapus
+                    // bookmark (file/folder di VM tidak disentuh).
+                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                        Button(role: .destructive) {
+                            deleteBookmark(bookmark)
+                        } label: {
+                            Label("Hapus", systemImage: "trash")
+                        }
+                    }
+                    // Tekan lama: Open File/Folder + Hapus dari Bookmark.
+                    .contextMenu {
+                        Button {
+                            openBookmark = bookmark
+                        } label: {
+                            Label(bookmark.isDir ? "Open Folder" : "Open File",
+                                  systemImage: bookmark.isDir ? "folder" : "doc.text")
+                        }
+                        Button(role: .destructive) {
+                            deleteBookmark(bookmark)
+                        } label: {
+                            Label("Hapus dari Bookmark", systemImage: "bookmark.slash")
+                        }
+                    }
                 }
-                .onDelete { offsets in
-                    store.bookmarks.remove(atOffsets: offsets)
-                    store.saveBookmarks()
+            }
+            .navigationDestination(item: $openBookmark) { bookmark in
+                if bookmark.isDir {
+                    BrowserView(profile: profile, path: bookmark.path)
+                } else {
+                    EditorView(profile: profile, entry: FileEntry(
+                        name: bookmark.name, path: bookmark.path,
+                        isDir: false, size: 0))
                 }
             }
             .navigationTitle("Bookmark")
         }
+    }
+}
+
+extension BookmarksSheet {
+    func deleteBookmark(_ bookmark: Bookmark) {
+        store.bookmarks.removeAll { $0.id == bookmark.id }
+        store.saveBookmarks()
     }
 }
 

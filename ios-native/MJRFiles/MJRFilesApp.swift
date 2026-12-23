@@ -40,7 +40,7 @@ struct FileEntry: Identifiable, Equatable {
     let size: Int64
 }
 
-struct Bookmark: Identifiable, Codable {
+struct Bookmark: Identifiable, Codable, Hashable {
     var id: String { scope + path }
     let scope: String
     let name: String

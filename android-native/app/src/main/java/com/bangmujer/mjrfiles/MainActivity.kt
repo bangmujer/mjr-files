@@ -1831,7 +1831,46 @@ private fun BookmarksDialog(
                 Text("Belum ada bookmark. Bookmark berlaku global untuk semua akun.")
             } else {
                 LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
-                    items(store.bookmarks, key = { it.path }) { bookmark ->
+                    items(store.bookmarks.toList(), key = { it.path }) { bookmark ->
+                        var menu by remember { mutableStateOf(false) }
+                        // Geser kiri: Hapus; geser jauh langsung hapus
+                        // bookmark (file/folder di VM tidak disentuh).
+                        val dismissState = rememberSwipeToDismissBoxState(
+                            confirmValueChange = { value ->
+                                if (value == SwipeToDismissBoxValue.EndToStart) {
+                                    store.toggleBookmark(bookmark)
+                                    true
+                                } else false
+                            },
+                            positionalThreshold = { it * 0.45f }
+                        )
+                        SwipeToDismissBox(
+                            state = dismissState,
+                            enableDismissFromStartToEnd = false,
+                            backgroundContent = {
+                                Box(
+                                    Modifier
+                                        .fillMaxSize()
+                                        .background(Color(0xFFE53935))
+                                        .padding(horizontal = 20.dp),
+                                    contentAlignment = Alignment.CenterEnd
+                                ) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Icon(
+                                            Icons.Default.Delete,
+                                            contentDescription = "Hapus",
+                                            tint = Color.White
+                                        )
+                                        Text(
+                                            "Hapus",
+                                            color = Color.White,
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+                                }
+                            }
+                        ) {
+                        Box {
                         ListItem(
                             headlineContent = { Text(bookmark.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             supportingContent = {
@@ -1854,8 +1893,42 @@ private fun BookmarksDialog(
                                     Icon(Icons.Default.Delete, contentDescription = "Hapus bookmark")
                                 }
                             },
-                            modifier = Modifier.clickable { onOpen(bookmark) }
+                            modifier = Modifier.combinedClickable(
+                                onClick = { onOpen(bookmark) },
+                                onLongClick = { menu = true }
+                            )
                         )
+                        // Tekan lama: Open File/Folder + Hapus dari Bookmark.
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(if (bookmark.isDir) "Open Folder" else "Open File")
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        if (bookmark.isDir) Icons.Default.Folder
+                                        else Icons.Default.Description,
+                                        contentDescription = null
+                                    )
+                                },
+                                onClick = {
+                                    menu = false
+                                    onOpen(bookmark)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Hapus dari Bookmark") },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Delete, contentDescription = null)
+                                },
+                                onClick = {
+                                    menu = false
+                                    store.toggleBookmark(bookmark)
+                                }
+                            )
+                        }
+                        }
+                        }
                     }
                 }
             }
