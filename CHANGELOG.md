@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.3.34
+
+- Browser SFTP: nama folder diturunkan dari baris toolbar ke bawahnya, tepat di bawah tombol kembali, sebagai judul besar rata kiri — nama folder panjang tidak lagi ketimpa menu ikon (bookmark/terminal/shield/…) di atas, terpotong rapi. Judul tetap bisa diketuk membuka menu breadcrumb/Copy Path/Bookmarks & Recent; toolbar atas tinggal tombol kembali + ikon (iOS + Android).
+
 ## v0.3.33
 
 - Bookmark: tiap kartu bisa digeser ke kiri untuk Hapus (full swipe langsung hapus bookmark, file/folder di VM tidak disentuh), tekan lama kartu muncul menu Open File (kalau file) / Open Folder (kalau folder) dan Hapus dari Bookmark. Tap biasa tetap membuka seperti sekarang (iOS + Android; di Android menu Open ada di dialog Bookmark browser yang punya profil aktif, layar Bookmark di More swipe + tekan lama untuk hapus).

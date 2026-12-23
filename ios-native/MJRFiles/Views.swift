@@ -2367,7 +2367,50 @@ struct BrowserView: View {
     var body: some View { withChmodRenameAlerts }
 
     var browserList: some View {
-        List {
+        VStack(spacing: 0) {
+            // Nama folder diturunkan ke bawah baris toolbar, tepat
+            // di bawah tombol kembali, sebagai judul besar rata
+            // kiri — nama panjang tidak ketimpa menu ikon di atas.
+            // Ketuk untuk breadcrumb gaya NeoServer: folder
+            // induk, /, Copy Path, Bookmarks & Recent.
+            Menu {
+                ForEach(breadcrumbs, id: \.path) { crumb in
+                    Button {
+                        path = crumb.path
+                        load()
+                    } label: {
+                        Label(crumb.name,
+                              systemImage: crumb.path == "/"
+                                  ? "internaldrive" : "folder")
+                    }
+                }
+                Divider()
+                Button {
+                    UIPasteboard.general.string = path
+                } label: { Label("Copy Path", systemImage: "doc.on.doc") }
+                Button {
+                    showBookmarks = true
+                } label: {
+                    Label("Bookmarks & Recent", systemImage: "bookmark")
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Text(folderTitle)
+                        .font(.largeTitle.bold())
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Image(systemName: "chevron.down.circle.fill")
+                        .font(.title3).foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 20)
+                .padding(.top, 2)
+                .padding(.bottom, 6)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            List {
             if selecting {
                 Section {
                     HStack {
@@ -2426,47 +2469,15 @@ struct BrowserView: View {
                     .frame(maxWidth: .infinity, alignment: .center)
                     .listRowSeparator(.hidden)
             }
+            }
         }
         .scrollDismissesKeyboard(.interactively)
-        .navigationTitle(folderTitle)
+        .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $search, prompt: "Cari nama atau isi teks")
         .onSubmit(of: .search) { runSearch() }
         .onChange(of: search) { if search.isEmpty { searchResults = nil } }
         .toolbar {
-            ToolbarItem(placement: .principal) {
-                // Judul = nama folder saja; ketuk untuk breadcrumb
-                // gaya NeoServer: folder induk, /, Copy Path,
-                // Bookmarks & Recent.
-                Menu {
-                    ForEach(breadcrumbs, id: \.path) { crumb in
-                        Button {
-                            path = crumb.path
-                            load()
-                        } label: {
-                            Label(crumb.name,
-                                  systemImage: crumb.path == "/"
-                                      ? "internaldrive" : "folder")
-                        }
-                    }
-                    Divider()
-                    Button {
-                        UIPasteboard.general.string = path
-                    } label: { Label("Copy Path", systemImage: "doc.on.doc") }
-                    Button {
-                        showBookmarks = true
-                    } label: {
-                        Label("Bookmarks & Recent", systemImage: "bookmark")
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(folderTitle).font(.headline)
-                            .lineLimit(1)
-                        Image(systemName: "chevron.down.circle.fill")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-            }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button { showBookmarks = true } label: {
                     Image(systemName: "bookmark")

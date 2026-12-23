@@ -935,46 +935,7 @@ fun BrowserScreen(
                             if (path != "/" && path != profile.path) path = parentPath(path) else onBack()
                         }) { Icon(Icons.Default.ArrowBack, contentDescription = "Kembali") }
                     },
-                    title = {
-                        Box {
-                            Row(
-                                modifier = Modifier.clickable { titleMenu = true }.padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(folderTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Icon(Icons.Default.ArrowDropDown, contentDescription = "Breadcrumb")
-                            }
-                            DropdownMenu(expanded = titleMenu, onDismissRequest = { titleMenu = false }) {
-                                breadcrumbs.forEach { (name, crumbPath) ->
-                                    DropdownMenuItem(
-                                        text = { Text(name, fontFamily = FontFamily.Monospace) },
-                                        leadingIcon = {
-                                            Icon(
-                                                if (crumbPath == "/") Icons.Default.Storage else Icons.Default.Folder,
-                                                contentDescription = null
-                                            )
-                                        },
-                                        onClick = { titleMenu = false; searchResults = null; path = crumbPath }
-                                    )
-                                }
-                                HorizontalDivider()
-                                DropdownMenuItem(
-                                    text = { Text("Copy Path") },
-                                    leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
-                                    onClick = {
-                                        titleMenu = false
-                                        clipboard.setText(AnnotatedString(path))
-                                        snack("Path disalin: $path")
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Bookmarks & Recent") },
-                                    leadingIcon = { Icon(Icons.Default.Bookmark, contentDescription = null) },
-                                    onClick = { titleMenu = false; showBookmarks = true }
-                                )
-                            }
-                        }
-                    },
+                    title = {},
                     actions = {
                         IconButton(onClick = {
                             toggleBookmarkOf(FileEntry(name = folderTitle, path = path, isDir = true, size = 0L))
@@ -1117,6 +1078,57 @@ fun BrowserScreen(
         ) { padding ->
             Column(modifier = Modifier.fillMaxSize().padding(padding)) {
                 if (loading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                // Nama folder diturunkan ke bawah baris toolbar,
+                // tepat di bawah tombol kembali, sebagai judul
+                // besar rata kiri — nama panjang tidak ketimpa
+                // menu ikon di atas. Ketuk untuk breadcrumb.
+                Box {
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .clickable { titleMenu = true }
+                            .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            folderTitle,
+                            style = MaterialTheme.typography.headlineLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Icon(Icons.Default.ArrowDropDown, contentDescription = "Breadcrumb")
+                    }
+                    DropdownMenu(expanded = titleMenu, onDismissRequest = { titleMenu = false }) {
+                        breadcrumbs.forEach { (name, crumbPath) ->
+                            DropdownMenuItem(
+                                text = { Text(name, fontFamily = FontFamily.Monospace) },
+                                leadingIcon = {
+                                    Icon(
+                                        if (crumbPath == "/") Icons.Default.Storage else Icons.Default.Folder,
+                                        contentDescription = null
+                                    )
+                                },
+                                onClick = { titleMenu = false; searchResults = null; path = crumbPath }
+                            )
+                        }
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text("Copy Path") },
+                            leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
+                            onClick = {
+                                titleMenu = false
+                                clipboard.setText(AnnotatedString(path))
+                                snack("Path disalin: $path")
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Bookmarks & Recent") },
+                            leadingIcon = { Icon(Icons.Default.Bookmark, contentDescription = null) },
+                            onClick = { titleMenu = false; showBookmarks = true }
+                        )
+                    }
+                }
                 Text(
                     path,
                     style = MaterialTheme.typography.bodySmall,
