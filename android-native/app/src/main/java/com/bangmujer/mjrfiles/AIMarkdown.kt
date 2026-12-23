@@ -281,7 +281,7 @@ fun AIMarkdownView(text: String) {
 }
 
 @Composable
-fun AIMarkdownBlocksView(blocks: List<AIMDBlock>) {
+private fun AIMarkdownBlocksView(blocks: List<AIMDBlock>) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxWidth()) {
         for (block in blocks) {

@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.3.50
+
+- Fix compile Android run #291 (iOS sudah sukses di run itu), tanpa ubah fitur: `AIMarkdownBlocksView` di `AIMarkdown.kt` tadinya fungsi publik yang parameternya `List<AIMDBlock>`, padahal `AIMDBlock` adalah sealed class private-in-file, sehingga Kotlin menolaknya ("Function 'public' exposes its 'private-in-file' parameter type"). Fungsi itu hanya dipakai di dalam file yang sama (dari `AIMarkdownView` dan tampilan "Lihat selengkapnya"), jadi visibilitasnya diturunkan jadi `private fun` agar konsisten dengan tipe parameternya; `AIMDBlock` tetap private. Pola sama diaudit di file Android baru (AIChat/AIMarkdown/AIProviders/Panels): satu-satunya tipe private lain, `AIWebResult` di AIChat, hanya dipakai fungsi private `aiWebGet`, jadi bersih.
+
 ## v0.3.49
 
 - Chat panjang sekarang langsung terlipat **"Lihat selengkapnya"**: pesan user dan jawaban AI yang lebih dari 12 baris atau 900 karakter tampil terpotong rapi (blok markdown awal utuh sampai ±650 karakter, fade di bawah) dengan tombol Lihat selengkapnya untuk expand penuh dan Sembunyikan untuk melipat lagi. Pemotongan per blok markdown, jadi blok kode/tabel tidak dibelah di tengah sampai rusak — paragraf tunggal sangat panjang dipotong di batas kata, kode/tabel tunggal sangat panjang dibatasi tinggi tampilnya. Markdown/tabel/kode/gambar di dalam tetap render benar saat expand, lampiran path panjang di bubble user ikut aturan sama. Pesan yang sedang streaming tidak dilipat sampai selesai; pesan terakhir yang baru selesai tampil penuh sekali lalu bisa dilipat manual, pesan lama terlipat (iOS + Android).
