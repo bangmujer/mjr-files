@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.3.49
+
+- Chat panjang sekarang langsung terlipat **"Lihat selengkapnya"**: pesan user dan jawaban AI yang lebih dari 12 baris atau 900 karakter tampil terpotong rapi (blok markdown awal utuh sampai ±650 karakter, fade di bawah) dengan tombol Lihat selengkapnya untuk expand penuh dan Sembunyikan untuk melipat lagi. Pemotongan per blok markdown, jadi blok kode/tabel tidak dibelah di tengah sampai rusak — paragraf tunggal sangat panjang dipotong di batas kata, kode/tabel tunggal sangat panjang dibatasi tinggi tampilnya. Markdown/tabel/kode/gambar di dalam tetap render benar saat expand, lampiran path panjang di bubble user ikut aturan sama. Pesan yang sedang streaming tidak dilipat sampai selesai; pesan terakhir yang baru selesai tampil penuh sekali lalu bisa dilipat manual, pesan lama terlipat (iOS + Android).
+
 ## v0.3.48
 
 - Reasoning model AI Chat tidak lagi memenuhi layar sebagai paragraf jawaban: field reasoning terpisah dari provider (`reasoning_content`/`reasoning`/`thinking` OpenAI-compatible termasuk DeepSeek/Qwen, thinking block + `thinking_delta` Claude, part `thought` Gemini) dipisah dari content sejak streaming maupun respons JSON utuh, tampil sebagai pill ringkas abu terlipat default "Thinking n.n s · n baris" (live "Thinking… · n baris"), ketuk untuk expand isi reasoning, ketuk lagi melipat. Reasoning disimpan sebagai item sesi terpisah supaya tampil ulang, dan tidak dikirim balik ke provider sebagai assistant content (field reasoning dibuang dari message history). Provider/model yang mencampur reasoning ke content tanpa field terpisah tidak ditebak pemotongannya; system prompt sekarang meminta model tidak menulis reasoning/monolog internal ("The user says...", "Let me check...") di jawaban akhir. Jawaban akhir tetap markdown rapi seperti sebelumnya.

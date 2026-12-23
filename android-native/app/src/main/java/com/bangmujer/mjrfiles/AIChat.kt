@@ -1657,7 +1657,10 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                         modifier = Modifier.padding(top = 24.dp))
                 }
             }
-            items(items, key = { it.id }) { item -> AIItemRow(item) }
+            items(items.size, key = { items[it].id }) { idx ->
+                AIItemRow(items[idx],
+                    initiallyExpanded = idx == items.size - 1)
+            }
             if (streamingReasoning.isNotEmpty()) {
                 item(key = "streaming-reasoning") {
                     AIReasoningView(streamingReasoning, 0.0, live = true)
@@ -2102,7 +2105,8 @@ private fun AIChip(text: String, active: Boolean = false,
 }
 
 @Composable
-private fun AIItemRow(item: AIItem) {
+private fun AIItemRow(item: AIItem,
+                      initiallyExpanded: Boolean = false) {
     when (item.kind) {
         "user" -> Row(Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.End) {
@@ -2115,10 +2119,35 @@ private fun AIItemRow(item: AIItem) {
                     color = if (isSystemInDarkTheme())
                         Color(0xFF1D3A5F) else Color(0xFFCFE4FD),
                     shadowElevation = 3.dp) {
-                    Text(item.text,
-                        color = MaterialTheme.colorScheme.onSurface,
+                    val userLong = item.text.length > 900 ||
+                        item.text.count { it == '\n' } >= 12
+                    var userExpanded by remember(item.id) {
+                        mutableStateOf(initiallyExpanded)
+                    }
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.padding(
-                            horizontal = 14.dp, vertical = 11.dp))
+                            horizontal = 14.dp, vertical = 11.dp)) {
+                        Text(if (userLong && !userExpanded)
+                                aiTruncateWords(item.text, 700)
+                             else item.text,
+                            color = MaterialTheme.colorScheme.onSurface)
+                        if (userLong) {
+                            TextButton(
+                                onClick = {
+                                    userExpanded = !userExpanded
+                                },
+                                contentPadding =
+                                    androidx.compose.foundation.layout
+                                        .PaddingValues(0.dp)) {
+                                Text(if (userExpanded) "Sembunyikan"
+                                     else "Lihat selengkapnya",
+                                    fontWeight = FontWeight.SemiBold)
+                                Text(if (userExpanded) " ⌃" else " ⌄",
+                                    fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2131,7 +2160,8 @@ private fun AIItemRow(item: AIItem) {
             Text(item.text, color = Color(0xFFD64545),
                 modifier = Modifier.padding(11.dp))
         }
-        else -> AIMarkdownView(item.text)
+        else -> AICollapsibleMarkdownView(item.text,
+            initiallyExpanded = initiallyExpanded)
     }
 }
 

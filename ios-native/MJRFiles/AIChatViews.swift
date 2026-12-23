@@ -1642,8 +1642,13 @@ struct AIChatView: View {
                             .foregroundStyle(.secondary)
                             .padding(.top, 24)
                     }
-                    ForEach(engine.session.items) { item in
-                        AIItemView(item: item)
+                    ForEach(Array(engine.session.items.enumerated()),
+                            id: \.element.id) { pair in
+                        AIItemView(
+                            item: pair.element,
+                            initiallyExpanded:
+                                pair.offset
+                                == engine.session.items.count - 1)
                     }
                     if let live = engine.liveTool {
                         AIToolCard(item: live,
@@ -2120,6 +2125,17 @@ struct AIChatView: View {
 struct AIItemView: View {
     @Environment(\.colorScheme) var colorScheme
     let item: AIItem
+    var initiallyExpanded: Bool = false
+    @State var userExpanded: Bool
+    init(item: AIItem, initiallyExpanded: Bool = false) {
+        self.item = item
+        self.initiallyExpanded = initiallyExpanded
+        _userExpanded = State(initialValue: initiallyExpanded)
+    }
+    private var userLong: Bool {
+        item.text.count > 900
+            || item.text.components(separatedBy: "\n").count > 12
+    }
     var body: some View {
         switch item.kind {
         case "user":
@@ -2129,7 +2145,32 @@ struct AIItemView: View {
                     ForEach(item.images ?? [], id: \.self) { url in
                         AIChatImageView(urlString: url, alt: "Lampiran")
                     }
-                    Text(item.text)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(userLong && !userExpanded
+                             ? aiTruncateWords(item.text, 700)
+                             : item.text)
+                        if userLong {
+                            Button {
+                                withAnimation(
+                                    .easeInOut(duration: 0.2)) {
+                                    userExpanded.toggle()
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text(userExpanded
+                                         ? "Sembunyikan"
+                                         : "Lihat selengkapnya")
+                                    Image(systemName: userExpanded
+                                          ? "chevron.up"
+                                          : "chevron.down")
+                                        .font(.caption2.bold())
+                                }
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Color.blue)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
                     .foregroundStyle(Color.primary.opacity(0.92))
                     .padding(.horizontal, 14)
                     .padding(.vertical, 11)
@@ -2161,7 +2202,9 @@ struct AIItemView: View {
                 .background(RoundedRectangle(cornerRadius: 14)
                     .fill(Color.red.opacity(0.12)))
         default:
-            AIMarkdownView(text: item.text)
+            AICollapsibleMarkdownView(
+                text: item.text,
+                initiallyExpanded: initiallyExpanded)
                 .foregroundStyle(Color.primary.opacity(0.92))
         }
     }

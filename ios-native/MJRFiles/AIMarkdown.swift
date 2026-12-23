@@ -212,10 +212,12 @@ func aiMDInline(_ text: String) -> AttributedString {
 }
 
 struct AIMarkdownView: View {
-    let text: String
+    let blocks: [AIMDBlock]
+    init(text: String) { blocks = aiMDParse(text) }
+    init(blocks: [AIMDBlock]) { self.blocks = blocks }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(aiMDParse(text)) { block in
+            ForEach(blocks) { block in
                 blockView(block)
             }
         }
@@ -258,6 +260,121 @@ struct AIMarkdownView: View {
             AIChatImageView(urlString: url, alt: alt)
         }
     }
+}
+
+
+// Pesan panjang (>12 baris atau >900 karakter) tampil terpotong
+// per blok markdown utuh (kode/tabel tidak dibelah di tengah)
+// dengan fade bawah + "Lihat selengkapnya"; tap expand penuh,
+// "Sembunyikan" melipat lagi. Pesan yang baru selesai
+// (initiallyExpanded) tampil penuh sekali, tetap bisa dilipat.
+struct AICollapsibleMarkdownView: View {
+    @Environment(\.colorScheme) var colorScheme
+    let text: String
+    @State var expanded: Bool
+    init(text: String, initiallyExpanded: Bool = false) {
+        self.text = text
+        _expanded = State(initialValue: initiallyExpanded)
+    }
+    private var isLong: Bool {
+        text.count > 900
+            || text.components(separatedBy: "\n").count > 12
+    }
+    private func blockChars(_ b: AIMDBlock) -> Int {
+        switch b {
+        case .paragraph(let t), .quote(let t): return t.count
+        case .heading(_, let t): return t.count + 8
+        case .code(_, let t): return t.count + 40
+        case .table(let h, _, let r):
+            return h.joined().count
+                + r.flatMap { $0 }.joined().count + r.count * 24
+        case .listItem(let t, _, _): return t.count + 12
+        case .rule: return 8
+        case .image: return 240
+        }
+    }
+    // Blok awal utuh sampai anggaran ~650 karakter; paragraf/quote/
+    // list tunggal yang sangat panjang dipotong di batas kata,
+    // kode/tabel tunggal dibiarkan utuh tapi dibatasi tinggi tampil.
+    private var preview: (blocks: [AIMDBlock], clipTall: Bool) {
+        var out: [AIMDBlock] = []
+        var used = 0
+        for b in aiMDParse(text) {
+            let c = blockChars(b)
+            if !out.isEmpty && used + c > 650 { break }
+            out.append(b)
+            used += c
+            if used >= 650 { break }
+        }
+        if out.count == 1 {
+            switch out[0] {
+            case .paragraph(let t) where t.count > 700:
+                out[0] = .paragraph(aiTruncateWords(t, 700))
+            case .quote(let t) where t.count > 700:
+                out[0] = .quote(aiTruncateWords(t, 700))
+            case .listItem(let t, let o, let c) where t.count > 700:
+                out[0] = .listItem(aiTruncateWords(t, 700), o, c)
+            case .code, .table:
+                return (out, used > 900)
+            default:
+                break
+            }
+        }
+        return (out, false)
+    }
+    var body: some View {
+        if !isLong {
+            AIMarkdownView(text: text)
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                if expanded {
+                    AIMarkdownView(text: text)
+                } else {
+                    let pv = preview
+                    AIMarkdownView(blocks: pv.blocks)
+                        .frame(maxHeight: pv.clipTall ? 240 : nil,
+                               alignment: .top)
+                        .clipped()
+                        .overlay(alignment: .bottom) {
+                            LinearGradient(
+                                colors: [.clear,
+                                         colorScheme == .dark
+                                            ? Color.black.opacity(0.55)
+                                            : Color.white.opacity(0.85)],
+                                startPoint: .top, endPoint: .bottom)
+                            .frame(height: 44)
+                            .allowsHitTesting(false)
+                        }
+                }
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        expanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(expanded ? "Sembunyikan"
+                             : "Lihat selengkapnya")
+                        Image(systemName: expanded
+                              ? "chevron.up" : "chevron.down")
+                            .font(.caption2.bold())
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.blue)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+}
+
+func aiTruncateWords(_ t: String, _ limit: Int) -> String {
+    if t.count <= limit { return t }
+    let cut = String(t.prefix(limit))
+    if let sp = cut.lastIndex(of: " "),
+       cut.distance(from: cut.startIndex, to: sp) > limit / 2 {
+        return String(cut[..<sp]) + "…"
+    }
+    return cut + "…"
 }
 
 // Paragraf yang mungkin memuat gambar inline ![alt](url) di tengah

@@ -277,9 +277,14 @@ private fun AIMDText(text: String, italic: Boolean = false) {
 
 @Composable
 fun AIMarkdownView(text: String) {
+    AIMarkdownBlocksView(aiMDParse(text))
+}
+
+@Composable
+fun AIMarkdownBlocksView(blocks: List<AIMDBlock>) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxWidth()) {
-        for (block in aiMDParse(text)) {
+        for (block in blocks) {
             when (block) {
                 is AIMDBlock.Paragraph -> AIParagraphView(block.text)
                 is AIMDBlock.Heading -> Text(
@@ -312,6 +317,100 @@ fun AIMarkdownView(text: String) {
                     Modifier.padding(vertical = 2.dp))
                 is AIMDBlock.Img -> AIChatImageView(block.url, block.alt)
             }
+        }
+    }
+}
+
+
+// Pesan panjang (>12 baris atau >900 karakter) tampil terpotong
+// per blok markdown utuh (kode/tabel tidak dibelah di tengah)
+// dengan fade bawah + "Lihat selengkapnya"; tap expand penuh,
+// "Sembunyikan" melipat lagi. Pesan yang baru selesai
+// (initiallyExpanded) tampil penuh sekali, tetap bisa dilipat.
+fun aiTruncateWords(t: String, limit: Int): String {
+    if (t.length <= limit) return t
+    val cut = t.substring(0, limit)
+    val sp = cut.lastIndexOf(' ')
+    return if (sp > limit / 2) cut.substring(0, sp) + "…" else cut + "…"
+}
+
+private fun aiBlockChars(b: AIMDBlock): Int = when (b) {
+    is AIMDBlock.Paragraph -> b.text.length
+    is AIMDBlock.Quote -> b.text.length
+    is AIMDBlock.Heading -> b.text.length + 8
+    is AIMDBlock.Code -> b.body.length + 40
+    is AIMDBlock.Table -> b.header.joinToString("").length +
+        b.rows.flatten().joinToString("").length + b.rows.size * 24
+    is AIMDBlock.ListItem -> b.text.length + 12
+    is AIMDBlock.Rule -> 8
+    is AIMDBlock.Img -> 240
+}
+
+@Composable
+fun AICollapsibleMarkdownView(text: String,
+                              initiallyExpanded: Boolean = false) {
+    val isLong = text.length > 900 || text.count { it == '\n' } >= 12
+    if (!isLong) {
+        AIMarkdownView(text)
+        return
+    }
+    var expanded by remember(text) {
+        mutableStateOf(initiallyExpanded)
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (expanded) {
+            AIMarkdownView(text)
+        } else {
+            val out = mutableListOf<AIMDBlock>()
+            var used = 0
+            for (b in aiMDParse(text)) {
+                val c = aiBlockChars(b)
+                if (out.isNotEmpty() && used + c > 650) break
+                out.add(b); used += c
+                if (used >= 650) break
+            }
+            var clipTall = false
+            if (out.size == 1) {
+                when (val b = out[0]) {
+                    is AIMDBlock.Paragraph -> if (b.text.length > 700)
+                        out[0] = AIMDBlock.Paragraph(
+                            aiTruncateWords(b.text, 700))
+                    is AIMDBlock.Quote -> if (b.text.length > 700)
+                        out[0] = AIMDBlock.Quote(
+                            aiTruncateWords(b.text, 700))
+                    is AIMDBlock.ListItem -> if (b.text.length > 700)
+                        out[0] = AIMDBlock.ListItem(
+                            aiTruncateWords(b.text, 700), b.ordered)
+                    is AIMDBlock.Code, is AIMDBlock.Table ->
+                        clipTall = used > 900
+                    else -> {}
+                }
+            }
+            Box {
+                Box(if (clipTall) Modifier.heightIn(max = 240.dp)
+                    else Modifier) {
+                    AIMarkdownBlocksView(out)
+                }
+                Box(Modifier.matchParentSize()
+                    .background(
+                        androidx.compose.ui.graphics.Brush
+                            .verticalGradient(
+                                listOf(
+                                    androidx.compose.ui.graphics.Color
+                                        .Transparent,
+                                    MaterialTheme.colorScheme.background
+                                        .copy(alpha = 0.85f))),
+                        ))
+            }
+        }
+        TextButton(onClick = { expanded = !expanded },
+            contentPadding = androidx.compose.foundation.layout
+                .PaddingValues(0.dp)) {
+            Text(if (expanded) "Sembunyikan"
+                 else "Lihat selengkapnya",
+                fontWeight = FontWeight.SemiBold)
+            Text(if (expanded) " ⌃" else " ⌄",
+                fontWeight = FontWeight.Bold)
         }
     }
 }
