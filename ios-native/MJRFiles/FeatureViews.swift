@@ -1765,6 +1765,12 @@ struct SettingsView: View {
             List {
                 Section(header: Text("Features")) {
                     NavigationLink {
+                        AIChatView()
+                    } label: {
+                        settingRow("sparkles", .purple, "AI Chat",
+                                   "Asisten AI dengan akses SFTP/Backend")
+                    }
+                    NavigationLink {
                         ScriptLibraryView()
                     } label: {
                         settingRow("terminal.fill", .green, "Script",

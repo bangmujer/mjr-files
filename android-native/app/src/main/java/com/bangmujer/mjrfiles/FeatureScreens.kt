@@ -42,6 +42,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Bookmark
@@ -1652,7 +1653,7 @@ private fun TerminalServerRow(
 // MARK: - More / Settings
 
 private enum class MorePage {
-    MENU, SCRIPT, PRIVATE_KEY, TERMINAL_SETTINGS, KNOWN_HOSTS, THEME, BOOKMARKS, ABOUT
+    MENU, AI_CHAT, SCRIPT, PRIVATE_KEY, TERMINAL_SETTINGS, KNOWN_HOSTS, THEME, BOOKMARKS, ABOUT
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1673,6 +1674,12 @@ fun MoreScreen(store: AppStore) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(bottom = 2.dp)
                     )
+                }
+                item {
+                    SettingRow(
+                        Icons.Filled.AutoAwesome, Color(0xFF8E24AA), "AI Chat",
+                        "Asisten AI dengan akses SFTP/Backend"
+                    ) { page = MorePage.AI_CHAT }
                 }
                 item {
                     SettingRow(
@@ -1726,6 +1733,7 @@ fun MoreScreen(store: AppStore) {
                 }
             }
         }
+        MorePage.AI_CHAT -> AIChatScreen(store) { page = MorePage.MENU }
         MorePage.SCRIPT -> ScriptScreen(store) { page = MorePage.MENU }
         MorePage.PRIVATE_KEY -> PrivateKeysScreen(store) { page = MorePage.MENU }
         MorePage.TERMINAL_SETTINGS ->

@@ -753,4 +753,11 @@ class AppStore(context: Context) {
     fun setHostKeyPin(host: String, port: Int, fingerprint: String) {
         plain.edit().putString("hostkey_pin_${host}_$port", fingerprint).apply()
     }
+
+    // AI Chat: settings + API key di prefs terenkripsi yang sama.
+    fun aiGet(key: String): String? = prefs.getString("ai_$key", null)
+
+    fun aiPut(key: String, value: String) {
+        prefs.edit().putString("ai_$key", value).apply()
+    }
 }

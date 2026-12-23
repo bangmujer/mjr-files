@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.3.36
+
+- AI Chat bawaan gaya NeoServer (More → AI Chat paling atas): header nama model + titik hijau server target, menu New Chat/Open Chats/Chat History/Sent Messages/Model Settings/Chat Settings/Skills/Token Usage, klik nama model membuka pop-up provider + daftar model bercentang + Target Server. Model Settings: Base URL (default https://arxpay.my.id/v1), API Key tersimpan di Keychain (iOS) / EncryptedSharedPreferences (Android) dan tidak pernah ditampilkan/log, muat daftar model dari {base}/models, tambah model manual tanpa batas. Composer "Ask about <server>..." dengan chip / (slash commands), Plan (hanya menyusun rencana), chip server target teal untuk ganti profil SFTP/Backend, chip token usage, tombol kirim/stop. Agen OpenAI-compatible chat/completions dengan alat run_script yang dieksekusi lewat Remote profil target (SSH/API), loop alat maks 25 langkah, kartu "Run script" waiting/running/durasi + expand Script/Copy dan kartu "Tool output · n" collapsible, indikator Thinking.... Persetujuan perintah: kartu "Run this command?" Cancel/Run (default Tanya dulu; Chat Settings bisa Gas sendiri). Token usage dari usage respons API (total/input/cached/output/requests/context). Sesi chat + skills tersimpan lokal; error API/model/key tampil jelas di chat (iOS + Android).
+
 ## v0.3.35
 
 - Fix compile iOS run #275: `FeatureViews.swift:2523 cannot use mutating member on immutable value` — `Section(prompt)` di ScriptEditor memakai `prompt` yang hanya terdefinisi di ScriptRunView (pop-up Run). Judul section editor file Timpa sekarang literal "File Timpa"; binding lain diaudit, tidak ada pola serupa.

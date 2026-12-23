@@ -1,0 +1,1318 @@
+import SwiftUI
+import UIKit
+
+// MARK: - AI Chat bawaan (gaya NeoServer)
+//
+// Agen OpenAI-compatible dengan satu alat run_script yang dieksekusi
+// lewat Remote(profile target) yang sudah ada (SSH untuk SFTP/VPS,
+// /api/exec untuk Backend). API key hanya di Keychain, tidak pernah
+// ditampilkan ulang penuh atau di-log.
+
+struct AISkill: Identifiable, Codable, Equatable {
+    var id = UUID().uuidString
+    var name: String
+    var instruction: String
+    var enabled: Bool = true
+}
+
+struct AIItem: Identifiable, Codable, Equatable {
+    var id = UUID().uuidString
+    var kind: String            // user | assistant | tool | error
+    var text: String = ""
+    var script: String = ""
+    var output: String = ""
+    var duration: Double = 0
+    var state: String = "done"  // done | failed | cancelled
+}
+
+struct AISession: Identifiable, Codable, Equatable {
+    var id = UUID().uuidString
+    var title: String = "Chat baru"
+    var serverId: String = ""
+    var serverName: String = ""
+    var model: String = ""
+    var created: Double = Date().timeIntervalSince1970
+    var items: [AIItem] = []
+    // Riwayat pesan API mentah (JSON per pesan) supaya tool loop
+    // bisa dilanjutkan setelah sesi dibuka lagi.
+    var historyJSON: [String] = []
+}
+
+struct AITokenUsage: Codable, Equatable {
+    var total: Int = 0
+    var input: Int = 0
+    var cached: Int = 0
+    var output: Int = 0
+    var requests: Int = 0
+    var context: Int = 0
+
+    var totalShort: String { aiShortNumber(total) }
+}
+
+func aiShortNumber(_ n: Int) -> String {
+    if n >= 1_000_000 {
+        return String(format: "%.2fM", Double(n) / 1_000_000)
+    }
+    if n >= 1_000 {
+        return String(format: "%.1fK", Double(n) / 1_000)
+    }
+    return "\(n)"
+}
+
+enum AIStore {
+    private static let defaults = UserDefaults.standard
+
+    static var baseURL: String {
+        get { defaults.string(forKey: "ai_base_url") ?? "https://arxpay.my.id/v1" }
+        set { defaults.set(newValue, forKey: "ai_base_url") }
+    }
+    static var model: String {
+        get {
+            defaults.string(forKey: "ai_model")
+                ?? "deepseek-v4.1-flash-1214-uncensored"
+        }
+        set { defaults.set(newValue, forKey: "ai_model") }
+    }
+    static var models: [String] {
+        get {
+            defaults.stringArray(forKey: "ai_models")
+                ?? ["deepseek-v4.1-flash-1214-uncensored",
+                    "qwen4-35b-abliterated"]
+        }
+        set { defaults.set(newValue, forKey: "ai_models") }
+    }
+    // "ask" = tanya dulu (default), "auto" = gas sendiri.
+    static var approvalMode: String {
+        get { defaults.string(forKey: "ai_approval_mode") ?? "ask" }
+        set { defaults.set(newValue, forKey: "ai_approval_mode") }
+    }
+    static var apiKey: String {
+        get {
+            guard let data = Keychain.read("ai_api_key") else { return "" }
+            return String(data: data, encoding: .utf8) ?? ""
+        }
+        set { Keychain.write("ai_api_key", Data(newValue.utf8)) }
+    }
+    static var skills: [AISkill] {
+        get {
+            guard let data = defaults.data(forKey: "ai_skills_v1"),
+                  let decoded = try? JSONDecoder().decode(
+                    [AISkill].self, from: data) else { return [] }
+            return decoded
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue) {
+                defaults.set(data, forKey: "ai_skills_v1")
+            }
+        }
+    }
+    static var sessions: [AISession] {
+        get {
+            guard let data = defaults.data(forKey: "ai_sessions_v1"),
+                  let decoded = try? JSONDecoder().decode(
+                    [AISession].self, from: data) else { return [] }
+            return decoded
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue) {
+                defaults.set(data, forKey: "ai_sessions_v1")
+            }
+        }
+    }
+    static var usage: AITokenUsage {
+        get {
+            guard let data = defaults.data(forKey: "ai_usage_v1"),
+                  let decoded = try? JSONDecoder().decode(
+                    AITokenUsage.self, from: data) else {
+                return AITokenUsage()
+            }
+            return decoded
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue) {
+                defaults.set(data, forKey: "ai_usage_v1")
+            }
+        }
+    }
+    static var providerHost: String {
+        URL(string: baseURL)?.host ?? baseURL
+    }
+}
+
+struct AIPendingApproval: Identifiable {
+    let id = UUID()
+    let script: String
+    let serverName: String
+}
+
+@MainActor
+final class AIChatEngine: ObservableObject {
+    @Published var session: AISession
+    @Published var thinking = false
+    @Published var planMode = false
+    @Published var usage: AITokenUsage = AIStore.usage
+    @Published var pendingApproval: AIPendingApproval?
+    // Kartu alat yang sedang waiting/running (belum masuk session).
+    @Published var liveTool: AIItem?
+    @Published var liveToolState: String = ""   // waiting | running
+
+    private var task: Task<Void, Never>?
+    private var approvalContinuation: CheckedContinuation<Bool, Never>?
+
+    init(session: AISession) {
+        self.session = session
+    }
+
+    var isRunning: Bool { thinking || liveTool != nil }
+
+    func stop() {
+        task?.cancel()
+        resolveApproval(false)
+    }
+
+    func resolveApproval(_ ok: Bool) {
+        pendingApproval = nil
+        approvalContinuation?.resume(returning: ok)
+        approvalContinuation = nil
+    }
+
+    private func persist() {
+        var all = AIStore.sessions
+        if let i = all.firstIndex(where: { $0.id == session.id }) {
+            all[i] = session
+        } else {
+            all.insert(session, at: 0)
+        }
+        AIStore.sessions = all
+    }
+
+    private func systemPrompt(server: HostProfile?) -> String {
+        var text = """
+        Kamu asisten server di aplikasi MJR Files. Target server: \
+        \(server?.name ?? "-") (\(server?.detail ?? "-")). Kamu punya \
+        alat run_script untuk menjalankan perintah shell di server itu. \
+        Pakai alat itu untuk memeriksa dan mengerjakan permintaan user, \
+        jangan mengarang isi file atau hasil perintah. Perintah harus \
+        non-interaktif dan selesai sendiri. Jawab dalam bahasa yang \
+        dipakai user, ringkas dan jelas.
+        """
+        let active = AIStore.skills.filter { $0.enabled }
+        if !active.isEmpty {
+            text += "\n\nSkills aktif:\n" + active
+                .map { "- \($0.name): \($0.instruction)" }
+                .joined(separator: "\n")
+        }
+        if planMode {
+            text += "\n\nMode Plan: susun rencana langkah saja, "
+                + "jangan menjalankan alat apa pun."
+        }
+        return text
+    }
+
+    func send(_ rawText: String, server: HostProfile?) {
+        let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !isRunning else { return }
+        if session.items.isEmpty {
+            session.title = String(text.prefix(48))
+        }
+        session.serverId = server?.id ?? ""
+        session.serverName = server?.name ?? ""
+        session.model = AIStore.model
+        session.items.append(AIItem(kind: "user", text: text))
+        appendHistory(["role": "user", "content": text])
+        persist()
+        thinking = true
+        task = Task { await runLoop(server: server) }
+    }
+
+    private func appendHistory(_ message: [String: Any]) {
+        if let data = try? JSONSerialization.data(withJSONObject: message),
+           let s = String(data: data, encoding: .utf8) {
+            session.historyJSON.append(s)
+        }
+    }
+
+    private func runLoop(server: HostProfile?) async {
+        defer {
+            thinking = false
+            liveTool = nil
+            liveToolState = ""
+            persist()
+        }
+        let key = AIStore.apiKey.trimmingCharacters(in: .whitespaces)
+        guard !key.isEmpty else {
+            session.items.append(AIItem(
+                kind: "error",
+                text: "API Key belum diisi. Buka menu … → Model Settings, "
+                    + "isi Base URL + API Key, lalu muat daftar model."))
+            return
+        }
+        guard server != nil || planMode else {
+            session.items.append(AIItem(
+                kind: "error",
+                text: "Belum ada server target. Pilih server dari chip "
+                    + "di bawah composer (profil SFTP/Backend)."))
+            return
+        }
+        for _ in 0..<25 {
+            if Task.isCancelled { return }
+            thinking = true
+            let reply: [String: Any]
+            do {
+                reply = try await callModel(server: server, key: key)
+            } catch {
+                if Task.isCancelled { return }
+                session.items.append(AIItem(
+                    kind: "error",
+                    text: "Error API: \(error.localizedDescription)"))
+                return
+            }
+            thinking = false
+            guard let choices = reply["choices"] as? [[String: Any]],
+                  let message = choices.first?["message"] as? [String: Any]
+            else {
+                session.items.append(AIItem(
+                    kind: "error",
+                    text: "Respons API tidak berisi choices/message. "
+                        + "Cek Base URL dan nama model di Model Settings."))
+                return
+            }
+            appendHistory(message)
+            let toolCalls = (message["tool_calls"] as? [[String: Any]]) ?? []
+            let content = (message["content"] as? String) ?? ""
+            if toolCalls.isEmpty || planMode {
+                if !content.isEmpty {
+                    session.items.append(AIItem(kind: "assistant",
+                                                text: content))
+                } else if toolCalls.isEmpty {
+                    session.items.append(AIItem(
+                        kind: "error",
+                        text: "Model menjawab kosong. Coba lagi atau "
+                            + "ganti model."))
+                }
+                return
+            }
+            if !content.isEmpty {
+                session.items.append(AIItem(kind: "assistant", text: content))
+            }
+            for call in toolCalls {
+                if Task.isCancelled { return }
+                let callId = (call["id"] as? String) ?? UUID().uuidString
+                let fn = (call["function"] as? [String: Any]) ?? [:]
+                let argsText = (fn["arguments"] as? String) ?? "{}"
+                let args = (try? JSONSerialization.jsonObject(
+                    with: Data(argsText.utf8))) as? [String: Any] ?? [:]
+                let script = (args["script"] as? String) ?? ""
+                let output = await execute(script: script, server: server)
+                appendHistory([
+                    "role": "tool",
+                    "tool_call_id": callId,
+                    "content": String(output.prefix(12000)),
+                ])
+                persist()
+            }
+        }
+        session.items.append(AIItem(
+            kind: "error",
+            text: "Berhenti: batas 25 langkah alat tercapai. "
+                + "Kirim pesan lagi untuk melanjutkan."))
+    }
+
+    private func execute(script: String, server: HostProfile?) async -> String {
+        var item = AIItem(kind: "tool", script: script)
+        liveTool = item
+        if AIStore.approvalMode != "auto" {
+            liveToolState = "waiting"
+            pendingApproval = AIPendingApproval(
+                script: script, serverName: server?.name ?? "-")
+            let ok = await withCheckedContinuation { cont in
+                approvalContinuation = cont
+            }
+            if !ok {
+                item.state = "cancelled"
+                item.output = "Dibatalkan user."
+                session.items.append(item)
+                liveTool = nil
+                liveToolState = ""
+                return "User membatalkan perintah ini. Jangan ulangi "
+                    + "perintah yang sama; tanya atau usulkan cara lain."
+            }
+        }
+        liveToolState = "running"
+        let start = Date()
+        do {
+            guard let server else { throw RemoteError.message("Server target kosong") }
+            let out = try await Remote(profile: server).execRemote(script)
+            item.output = out
+            item.state = "done"
+        } catch {
+            item.output = "GAGAL: \(error.localizedDescription)"
+            item.state = "failed"
+        }
+        item.duration = Date().timeIntervalSince(start)
+        session.items.append(item)
+        liveTool = nil
+        liveToolState = ""
+        return item.output.isEmpty ? "(tidak ada output)" : item.output
+    }
+
+    private func callModel(server: HostProfile?,
+                           key: String) async throws -> [String: Any] {
+        let base = AIStore.baseURL
+            .trimmingCharacters(in: .whitespaces)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let url = URL(string: base + "/chat/completions") else {
+            throw RemoteError.message("Base URL tidak valid: \(AIStore.baseURL)")
+        }
+        var messages: [[String: Any]] = [[
+            "role": "system",
+            "content": systemPrompt(server: server),
+        ]]
+        for raw in session.historyJSON {
+            if let obj = try? JSONSerialization.jsonObject(
+                with: Data(raw.utf8)) as? [String: Any] {
+                messages.append(obj)
+            }
+        }
+        var body: [String: Any] = [
+            "model": AIStore.model,
+            "messages": messages,
+        ]
+        if !planMode {
+            body["tools"] = [[
+                "type": "function",
+                "function": [
+                    "name": "run_script",
+                    "description": "Jalankan perintah shell di server target "
+                        + "dan kembalikan outputnya.",
+                    "parameters": [
+                        "type": "object",
+                        "properties": [
+                            "script": [
+                                "type": "string",
+                                "description": "Perintah shell non-interaktif",
+                            ],
+                        ],
+                        "required": ["script"],
+                    ],
+                ],
+            ]]
+            body["tool_choice"] = "auto"
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 180
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let json = (try? JSONSerialization.jsonObject(with: data))
+            as? [String: Any] ?? [:]
+        if code >= 400 {
+            let detail = ((json["error"] as? [String: Any])?["message"]
+                as? String)
+                ?? String(data: data, encoding: .utf8) ?? ""
+            throw RemoteError.message(
+                "HTTP \(code) dari \(AIStore.providerHost): "
+                + String(detail.prefix(400)))
+        }
+        if let u = json["usage"] as? [String: Any] {
+            let input = (u["prompt_tokens"] as? Int) ?? 0
+            let output = (u["completion_tokens"] as? Int) ?? 0
+            let cached = ((u["prompt_tokens_details"] as? [String: Any])?[
+                "cached_tokens"] as? Int)
+                ?? (u["cached_tokens"] as? Int) ?? 0
+            usage.input += input
+            usage.output += output
+            usage.cached += cached
+            usage.total += (u["total_tokens"] as? Int) ?? (input + output)
+            usage.requests += 1
+            usage.context = input
+            AIStore.usage = usage
+        }
+        return json
+    }
+
+    static func fetchModels() async throws -> [String] {
+        let base = AIStore.baseURL
+            .trimmingCharacters(in: .whitespaces)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let url = URL(string: base + "/models") else {
+            throw RemoteError.message("Base URL tidak valid")
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 30
+        let key = AIStore.apiKey.trimmingCharacters(in: .whitespaces)
+        if !key.isEmpty {
+            request.setValue("Bearer \(key)",
+                             forHTTPHeaderField: "Authorization")
+        }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard code < 400 else {
+            throw RemoteError.message(
+                "HTTP \(code) saat memuat model dari \(AIStore.providerHost)")
+        }
+        let json = (try? JSONSerialization.jsonObject(with: data))
+            as? [String: Any] ?? [:]
+        let list = (json["data"] as? [[String: Any]]) ?? []
+        return list.compactMap { $0["id"] as? String }.sorted()
+    }
+}
+
+// MARK: - Layar AI Chat
+
+struct AIChatView: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) var dismiss
+    @StateObject var engine: AIChatEngine
+    @State var serverId: String = ""
+    @State var input: String = ""
+    @State var showModelPopup = false
+    @State var showHistory = false
+    @State var showSent = false
+    @State var showModelSettings = false
+    @State var showChatSettings = false
+    @State var showSkills = false
+    @State var showUsage = false
+    @State var modelName: String = AIStore.model
+
+    init() {
+        let last = AIStore.sessions.first
+        _engine = StateObject(wrappedValue: AIChatEngine(
+            session: last ?? AISession()))
+        _serverId = State(initialValue: last?.serverId ?? "")
+    }
+
+    var server: HostProfile? {
+        store.profiles.first { $0.id == serverId }
+            ?? store.profiles.first
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Divider()
+            messages
+            composer
+        }
+        .navigationBarBackButtonHidden(true)
+        .toolbar(.hidden, for: .navigationBar)
+        .sheet(isPresented: $showModelPopup) { modelPopup }
+        .sheet(isPresented: $showHistory) {
+            AIHistoryView { picked in
+                engine.session = picked
+                serverId = picked.serverId
+                showHistory = false
+            }
+        }
+        .sheet(isPresented: $showSent) { AISentView() }
+        .sheet(isPresented: $showModelSettings) {
+            AIModelSettingsView(modelName: $modelName)
+        }
+        .sheet(isPresented: $showChatSettings) { AIChatSettingsView() }
+        .sheet(isPresented: $showSkills) { AISkillsView() }
+        .sheet(isPresented: $showUsage) {
+            AIUsageView(usage: engine.usage)
+                .presentationDetents([.medium])
+        }
+        .alert(item: $engine.pendingApproval) { pending in
+            Alert(
+                title: Text("Run this command?"),
+                message: Text("\(pending.serverName)\n\n\(pending.script)"),
+                primaryButton: .default(Text("Run")) {
+                    engine.resolveApproval(true)
+                },
+                secondaryButton: .cancel(Text("Cancel")) {
+                    engine.resolveApproval(false)
+                })
+        }
+        .onAppear {
+            modelName = AIStore.model
+            if serverId.isEmpty { serverId = store.profiles.first?.id ?? "" }
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            Button { dismiss() } label: {
+                Image(systemName: "chevron.left")
+                    .font(.headline)
+                    .frame(width: 40, height: 40)
+                    .background(Circle().fill(Color.secondary.opacity(0.18)))
+            }
+            Button { showHistory = true } label: {
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.title3)
+                    .frame(width: 40, height: 40)
+                    .background(Circle().fill(Color.secondary.opacity(0.18)))
+            }
+            Button { showModelPopup = true } label: {
+                VStack(spacing: 1) {
+                    Text(modelName)
+                        .font(.subheadline.bold())
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    HStack(spacing: 4) {
+                        Circle().fill(Color.green)
+                            .frame(width: 7, height: 7)
+                        Text(server?.name ?? "Belum ada server")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            Spacer()
+            Button { newChat() } label: {
+                Image(systemName: "square.and.pencil").font(.title3)
+            }
+            Menu {
+                Button { newChat() } label: {
+                    Label("New Chat", systemImage: "plus.message")
+                }
+                Button { showHistory = true } label: {
+                    Label("Open Chats", systemImage: "tray.full")
+                }
+                Button { showHistory = true } label: {
+                    Label("Chat History", systemImage: "clock.arrow.circlepath")
+                }
+                Button { showSent = true } label: {
+                    Label("Sent Messages", systemImage: "text.bubble")
+                }
+                Divider()
+                Button { showModelSettings = true } label: {
+                    Label("Model Settings", systemImage: "m.square.fill")
+                }
+                Button { showChatSettings = true } label: {
+                    Label("Chat Settings", systemImage: "slider.horizontal.3")
+                }
+                Button { showSkills = true } label: {
+                    Label("Skills", systemImage: "wand.and.stars")
+                }
+                Divider()
+                Button { showUsage = true } label: {
+                    Label("Token Usage: \(engine.usage.totalShort)",
+                          systemImage: "gauge")
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle").font(.title3)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+    }
+
+    private func newChat() {
+        engine.stop()
+        engine.session = AISession(serverId: server?.id ?? "",
+                                   serverName: server?.name ?? "",
+                                   model: AIStore.model)
+    }
+
+    private var messages: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    if engine.session.items.isEmpty && !engine.isRunning {
+                        Text("Tanya apa saja tentang \(server?.name ?? "server")"
+                             + " — AI bisa menjalankan perintah lewat SFTP/Backend "
+                             + "dengan persetujuanmu.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .padding(.top, 24)
+                    }
+                    ForEach(engine.session.items) { item in
+                        AIItemView(item: item)
+                    }
+                    if let live = engine.liveTool {
+                        AIToolCard(item: live,
+                                   liveState: engine.liveToolState)
+                    }
+                    if engine.thinking {
+                        HStack(spacing: 6) {
+                            ForEach(0..<3, id: \.self) { _ in
+                                Circle().fill(Color.blue)
+                                    .frame(width: 7, height: 7)
+                            }
+                            Text("Thinking...")
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    Color.clear.frame(height: 1).id("ai-bottom")
+                }
+                .padding(14)
+            }
+            .onChange(of: engine.session.items.count) { _ in
+                withAnimation { proxy.scrollTo("ai-bottom", anchor: .bottom) }
+            }
+            .onChange(of: engine.thinking) { _ in
+                withAnimation { proxy.scrollTo("ai-bottom", anchor: .bottom) }
+            }
+        }
+    }
+
+    private var composer: some View {
+        VStack(spacing: 8) {
+            TextField("Ask about \(server?.name ?? "server")...",
+                      text: $input, axis: .vertical)
+                .lineLimit(1...5)
+                .textFieldStyle(.plain)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    Menu {
+                        Button("/new — chat baru") { newChat() }
+                        Button("/plan — mode rencana") {
+                            engine.planMode.toggle()
+                        }
+                        Button("/model — pilih model") {
+                            showModelPopup = true
+                        }
+                        Button("/skills — kelola skills") {
+                            showSkills = true
+                        }
+                        Button("/usage — token usage") { showUsage = true }
+                    } label: {
+                        chipLabel("/")
+                    }
+                    Button { engine.planMode.toggle() } label: {
+                        chipLabel("Plan", icon: "list.bullet.indent",
+                                  active: engine.planMode)
+                    }
+                    Menu {
+                        ForEach(store.profiles) { profile in
+                            Button {
+                                serverId = profile.id
+                            } label: {
+                                if profile.id == server?.id {
+                                    Label(profile.name,
+                                          systemImage: "checkmark")
+                                } else {
+                                    Text(profile.name)
+                                }
+                            }
+                        }
+                        if store.profiles.isEmpty {
+                            Text("Belum ada profil server")
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "server.rack")
+                            Text(server?.name ?? "Pilih server")
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.caption2)
+                        }
+                        .font(.subheadline.bold())
+                        .foregroundStyle(Color.teal)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Capsule()
+                            .fill(Color.teal.opacity(0.18)))
+                    }
+                    Button { showUsage = true } label: {
+                        chipLabel(engine.usage.totalShort, icon: "gauge")
+                    }
+                    if engine.isRunning {
+                        Button { engine.stop() } label: {
+                            Image(systemName: "stop.fill")
+                                .foregroundStyle(.white)
+                                .frame(width: 38, height: 38)
+                                .background(Circle().fill(Color.blue))
+                        }
+                    } else {
+                        Button { submit() } label: {
+                            Image(systemName: "arrow.up")
+                                .bold()
+                                .foregroundStyle(.white)
+                                .frame(width: 38, height: 38)
+                                .background(Circle().fill(
+                                    input.trimmingCharacters(
+                                        in: .whitespaces).isEmpty
+                                        ? Color.gray : Color.blue))
+                        }
+                        .disabled(input.trimmingCharacters(
+                            in: .whitespaces).isEmpty)
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 22)
+            .fill(Color.secondary.opacity(0.12)))
+        .padding(.horizontal, 10)
+        .padding(.bottom, 8)
+    }
+
+    private func chipLabel(_ text: String, icon: String? = nil,
+                           active: Bool = false) -> some View {
+        HStack(spacing: 5) {
+            if let icon { Image(systemName: icon) }
+            Text(text)
+        }
+        .font(.subheadline)
+        .foregroundStyle(active ? Color.white : Color.primary)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Capsule().fill(
+            active ? Color.blue : Color.secondary.opacity(0.18)))
+    }
+
+    private func submit() {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        input = ""
+        switch text.lowercased() {
+        case "/new": newChat(); return
+        case "/plan": engine.planMode.toggle(); return
+        case "/model": showModelPopup = true; return
+        case "/skills": showSkills = true; return
+        case "/usage": showUsage = true; return
+        default: break
+        }
+        engine.send(text, server: server)
+    }
+
+    private var modelPopup: some View {
+        NavigationStack {
+            List {
+                Section(AIStore.providerHost) {
+                    ForEach(AIStore.models, id: \.self) { name in
+                        Button {
+                            AIStore.model = name
+                            modelName = name
+                            showModelPopup = false
+                        } label: {
+                            HStack {
+                                if name == modelName {
+                                    Image(systemName: "checkmark")
+                                        .foregroundStyle(Color.blue)
+                                } else {
+                                    Color.clear.frame(width: 18)
+                                }
+                                Text(name).foregroundStyle(.primary)
+                            }
+                        }
+                    }
+                }
+                Section {
+                    Menu {
+                        ForEach(store.profiles) { profile in
+                            Button(profile.name) { serverId = profile.id }
+                        }
+                    } label: {
+                        Label("Target Server: \(server?.name ?? "-")",
+                              systemImage: "server.rack")
+                    }
+                    Button {
+                        showModelPopup = false
+                        showModelSettings = true
+                    } label: {
+                        Label("Model Settings",
+                              systemImage: "slider.horizontal.3")
+                    }
+                }
+            }
+            .navigationTitle("Model")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Tutup") { showModelPopup = false }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
+struct AIItemView: View {
+    let item: AIItem
+    var body: some View {
+        switch item.kind {
+        case "user":
+            HStack {
+                Spacer(minLength: 40)
+                Text(item.text)
+                    .padding(11)
+                    .background(RoundedRectangle(cornerRadius: 16)
+                        .fill(Color.blue.opacity(0.22)))
+            }
+        case "tool":
+            VStack(alignment: .leading, spacing: 8) {
+                AIToolCard(item: item, liveState: "")
+                AIToolOutputCard(output: item.output)
+            }
+        case "error":
+            Text(item.text)
+                .font(.subheadline)
+                .foregroundStyle(Color.red)
+                .padding(11)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 14)
+                    .fill(Color.red.opacity(0.12)))
+        default:
+            Text(item.text)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+struct AIToolCard: View {
+    let item: AIItem
+    let liveState: String   // "" selesai | waiting | running
+    @State var expanded = false
+
+    private var statusText: String {
+        if liveState == "waiting" { return "waiting" }
+        if liveState == "running" { return "running" }
+        if item.state == "cancelled" { return "cancelled" }
+        if item.state == "failed" {
+            return String(format: "gagal · %.1fs", item.duration)
+        }
+        return String(format: "%.1fs", item.duration)
+    }
+    private var iconColor: Color {
+        if liveState == "waiting" { return .orange }
+        if liveState == "running" { return .blue }
+        if item.state == "done" { return .green }
+        return .red
+    }
+    private var badgeIcon: String {
+        if liveState == "waiting" { return "clock.fill" }
+        if liveState == "running" { return "gearshape.fill" }
+        if item.state == "done" { return "checkmark.circle.fill" }
+        return "xmark.circle.fill"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button { expanded.toggle() } label: {
+                HStack(spacing: 9) {
+                    ZStack(alignment: .bottomTrailing) {
+                        Image(systemName: "terminal.fill")
+                            .foregroundStyle(iconColor)
+                            .frame(width: 32, height: 32)
+                            .background(RoundedRectangle(cornerRadius: 8)
+                                .fill(iconColor.opacity(0.18)))
+                        Image(systemName: badgeIcon)
+                            .font(.system(size: 13))
+                            .foregroundStyle(iconColor)
+                            .offset(x: 4, y: 4)
+                    }
+                    Text("Run script").bold()
+                    Text(statusText).foregroundStyle(.secondary)
+                    Spacer()
+                    Image(systemName: expanded
+                          ? "chevron.up" : "chevron.down")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .buttonStyle(.plain)
+            if expanded {
+                HStack {
+                    Text("Script").foregroundStyle(.secondary)
+                    Spacer()
+                    Button {
+                        UIPasteboard.general.string = item.script
+                    } label: {
+                        Label("Copy", systemImage: "doc.on.doc")
+                    }
+                }
+                Text(item.script)
+                    .font(.footnote.monospaced())
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+                    .background(RoundedRectangle(cornerRadius: 10)
+                        .fill(Color.secondary.opacity(0.14)))
+            } else {
+                Text(item.script)
+                    .font(.footnote.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 16)
+            .fill(Color.secondary.opacity(0.12)))
+        .overlay(RoundedRectangle(cornerRadius: 16)
+            .stroke(liveState == "running"
+                    ? Color.blue.opacity(0.6) : Color.clear))
+    }
+}
+
+struct AIToolOutputCard: View {
+    let output: String
+    @State var expanded = false
+    var lineCount: Int {
+        output.isEmpty ? 0 : output.components(separatedBy: "\n").count
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button { expanded.toggle() } label: {
+                HStack {
+                    Image(systemName: "list.bullet")
+                    Text("Tool output · \(lineCount)")
+                    Spacer()
+                    Image(systemName: expanded
+                          ? "chevron.up" : "chevron.down")
+                }
+                .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            Text(expanded ? output : String(output.prefix(400)))
+                .font(.footnote.monospaced())
+                .foregroundStyle(.secondary)
+                .lineLimit(expanded ? nil : 4)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 16)
+            .fill(Color.secondary.opacity(0.08)))
+    }
+}
+
+// MARK: - History / Sent / Settings / Skills / Usage
+
+struct AIHistoryView: View {
+    @Environment(\.dismiss) var dismiss
+    @State var sessions: [AISession] = AIStore.sessions
+    let onPick: (AISession) -> Void
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if sessions.isEmpty {
+                    Text("Belum ada chat tersimpan.")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(sessions) { session in
+                    Button { onPick(session) } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(session.title)
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Text("\(session.serverName) · \(session.model)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+                .onDelete { offsets in
+                    sessions.remove(atOffsets: offsets)
+                    AIStore.sessions = sessions
+                }
+            }
+            .navigationTitle("Chat History")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Tutup") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+struct AISentView: View {
+    @Environment(\.dismiss) var dismiss
+    var sent: [(String, String)] {
+        AIStore.sessions.flatMap { session in
+            session.items.filter { $0.kind == "user" }
+                .map { (session.title, $0.text) }
+        }
+    }
+    var body: some View {
+        NavigationStack {
+            List {
+                if sent.isEmpty {
+                    Text("Belum ada pesan terkirim.")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(Array(sent.enumerated()), id: \.offset) { pair in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(pair.element.1)
+                        Text(pair.element.0)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .navigationTitle("Sent Messages")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Tutup") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+struct AIModelSettingsView: View {
+    @Environment(\.dismiss) var dismiss
+    @Binding var modelName: String
+    @State var baseURL: String = AIStore.baseURL
+    @State var apiKey: String = ""
+    @State var hasKey: Bool = !AIStore.apiKey.isEmpty
+    @State var models: [String] = AIStore.models
+    @State var newModel: String = ""
+    @State var status: String = ""
+    @State var loading = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Provider (OpenAI-compatible)") {
+                    TextField("Base URL", text: $baseURL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .font(.footnote.monospaced())
+                    SecureField(hasKey
+                                ? "API Key (tersimpan, isi untuk ganti)"
+                                : "API Key",
+                                text: $apiKey)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Button {
+                        AIStore.baseURL = baseURL
+                            .trimmingCharacters(in: .whitespaces)
+                        if !apiKey.isEmpty {
+                            AIStore.apiKey = apiKey
+                                .trimmingCharacters(in: .whitespaces)
+                            apiKey = ""
+                            hasKey = true
+                        }
+                        status = "Tersimpan. Key hanya di Keychain."
+                    } label: {
+                        Label("Simpan", systemImage: "checkmark.circle")
+                    }
+                    Button {
+                        Task { await loadModels() }
+                    } label: {
+                        if loading {
+                            ProgressView()
+                        } else {
+                            Label("Muat daftar model dari \(AIStore.providerHost)",
+                                  systemImage: "arrow.down.circle")
+                        }
+                    }
+                    .disabled(loading)
+                    if !status.isEmpty {
+                        Text(status).font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Section("Model aktif") {
+                    ForEach(models, id: \.self) { name in
+                        Button {
+                            AIStore.model = name
+                            modelName = name
+                        } label: {
+                            HStack {
+                                Text(name).foregroundStyle(.primary)
+                                Spacer()
+                                if name == modelName {
+                                    Image(systemName: "checkmark")
+                                        .foregroundStyle(Color.blue)
+                                }
+                            }
+                        }
+                    }
+                    .onDelete { offsets in
+                        models.remove(atOffsets: offsets)
+                        AIStore.models = models
+                    }
+                    HStack {
+                        TextField("Tambah model manual", text: $newModel)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        Button("Tambah") {
+                            let name = newModel
+                                .trimmingCharacters(in: .whitespaces)
+                            guard !name.isEmpty,
+                                  !models.contains(name) else { return }
+                            models.append(name)
+                            AIStore.models = models
+                            newModel = ""
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Model Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Tutup") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func loadModels() async {
+        AIStore.baseURL = baseURL.trimmingCharacters(in: .whitespaces)
+        if !apiKey.isEmpty {
+            AIStore.apiKey = apiKey.trimmingCharacters(in: .whitespaces)
+            apiKey = ""
+            hasKey = true
+        }
+        loading = true
+        defer { loading = false }
+        do {
+            let fetched = try await AIChatEngine.fetchModels()
+            if fetched.isEmpty {
+                status = "Provider tidak mengembalikan model. "
+                    + "Tambah manual di bawah."
+            } else {
+                models = fetched
+                AIStore.models = fetched
+                status = "\(fetched.count) model dimuat."
+            }
+        } catch {
+            status = "Gagal memuat model: \(error.localizedDescription)"
+        }
+    }
+}
+
+struct AIChatSettingsView: View {
+    @Environment(\.dismiss) var dismiss
+    @State var approvalMode: String = AIStore.approvalMode
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Persetujuan perintah") {
+                    Picker("Mode", selection: $approvalMode) {
+                        Text("Tanya dulu").tag("ask")
+                        Text("Gas sendiri").tag("auto")
+                    }
+                    .pickerStyle(.segmented)
+                    .onChange(of: approvalMode) { value in
+                        AIStore.approvalMode = value
+                    }
+                    Text(approvalMode == "auto"
+                         ? "AI menjalankan perintah tanpa bertanya. "
+                           + "Hati-hati: aksesnya root di server target."
+                         : "Setiap perintah muncul kartu Run this "
+                           + "command? dengan tombol Cancel / Run.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                Section {
+                    Button(role: .destructive) {
+                        AIStore.usage = AITokenUsage()
+                    } label: {
+                        Label("Reset Token Usage", systemImage: "trash")
+                    }
+                }
+            }
+            .navigationTitle("Chat Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Tutup") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+struct AISkillsView: View {
+    @Environment(\.dismiss) var dismiss
+    @State var skills: [AISkill] = AIStore.skills
+    @State var name: String = ""
+    @State var instruction: String = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Skills aktif disisipkan ke system prompt") {
+                    if skills.isEmpty {
+                        Text("Belum ada skill. Tambah di bawah, mis. "
+                             + "\"Jawab singkat\" atau \"Selalu cek "
+                             + "findmnt sebelum timpa\".")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach($skills) { $skill in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Toggle(skill.name, isOn: $skill.enabled)
+                                .onChange(of: skill.enabled) { _ in save() }
+                            Text(skill.instruction)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .onDelete { offsets in
+                        skills.remove(atOffsets: offsets)
+                        save()
+                    }
+                }
+                Section("Tambah skill") {
+                    TextField("Nama", text: $name)
+                    TextField("Instruksi", text: $instruction,
+                              axis: .vertical)
+                        .lineLimit(2...5)
+                    Button("Tambah") {
+                        let n = name.trimmingCharacters(in: .whitespaces)
+                        let i = instruction
+                            .trimmingCharacters(in: .whitespaces)
+                        guard !n.isEmpty, !i.isEmpty else { return }
+                        skills.append(AISkill(name: n, instruction: i))
+                        name = ""
+                        instruction = ""
+                        save()
+                    }
+                }
+            }
+            .navigationTitle("Skills")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Tutup") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func save() { AIStore.skills = skills }
+}
+
+struct AIUsageView: View {
+    @Environment(\.dismiss) var dismiss
+    let usage: AITokenUsage
+
+    var body: some View {
+        NavigationStack {
+            List {
+                row("Total", aiShortNumber(usage.total))
+                row("Input", aiShortNumber(usage.input))
+                row("Cached Input", aiShortNumber(usage.cached))
+                row("Output", aiShortNumber(usage.output))
+                row("Requests", "\(usage.requests)")
+                row("Current Context", aiShortNumber(usage.context))
+            }
+            .navigationTitle("Token Usage")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Tutup") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func row(_ label: String, _ value: String) -> some View {
+        HStack {
+            Text(label)
+            Spacer()
+            Text(value).foregroundStyle(.secondary)
+        }
+    }
+}
