@@ -988,15 +988,18 @@ class SshShell(private val profile: HostProfile, private val store: AppStore? = 
                 override fun getHostKey(host: String?, type: String?): Array<HostKey> = emptyArray()
                 override fun getKnownHostsRepositoryID(): String = "mjr-tofu"
             }
-            val session = jsch.getSession(profile.user, profile.host, profile.port)
-            if (key.isEmpty()) session.setPassword(profile.password)
-            session.setConfig("StrictHostKeyChecking", "yes")
-            session.timeout = 30000
-            session.connect(30000)
-            this.session = session
+            // Nama lokal sess: this di dalam withContext adalah
+            // CoroutineScope, jadi this.session tidak ter-resolve dan
+            // properti session tidak pernah terisi untuk close().
+            val sess = jsch.getSession(profile.user, profile.host, profile.port)
+            if (key.isEmpty()) sess.setPassword(profile.password)
+            sess.setConfig("StrictHostKeyChecking", "yes")
+            sess.timeout = 30000
+            sess.connect(30000)
+            session = sess
             onStage(2, "Authenticated")
             onStage(2, "Opening shell channel")
-            val ch = session.openChannel("shell") as ChannelShell
+            val ch = sess.openChannel("shell") as ChannelShell
             ch.setPtyType("xterm-256color")
             ch.setPtySize(cols, rows, cols * 8, rows * 16)
             val input = ch.inputStream

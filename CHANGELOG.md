@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.3.31
+
+- Fix compile Android run #271: `Remote.kt:996 Unresolved reference 'session'` — variabel lokal `session` menaungi properti dan `this.session` di dalam `withContext` menunjuk CoroutineScope. Lokal diganti `sess`, properti `session` sekarang benar terisi sehingga Close sesi terminal Android benar-benar disconnect.
+
 ## v0.3.30
 
 - Daftar Terminal: kartu Active Session bisa digeser ke kiri memunculkan tombol Close merah besar gaya NeoServer; full swipe langsung menutup sesi (disconnect SSH nyata lewat handler per sesi di registry, kartu hilang). Bila sesi sudah tidak terjangkau, registry dibersihkan dan statusnya ditampilkan jujur (iOS + Android).
