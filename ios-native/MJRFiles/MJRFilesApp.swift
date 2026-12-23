@@ -7,6 +7,20 @@ import Crypto
 import _CryptoExtras
 import NIOCore
 
+// MARK: - Keyboard
+
+extension View {
+    /// Tap area kosong menurunkan keyboard. Gesture simultan: tap kartu/
+    /// link/tombol di dalamnya tetap jalan, scroll drag tidak memicu.
+    func dismissKeyboardOnEmptyTap() -> some View {
+        simultaneousGesture(TapGesture().onEnded {
+            UIApplication.shared.sendAction(
+                #selector(UIResponder.resignFirstResponder),
+                to: nil, from: nil, for: nil)
+        })
+    }
+}
+
 // MARK: - Model
 
 enum ProfileType: String, Codable {

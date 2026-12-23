@@ -31,6 +31,10 @@ struct RootView: View {
                     Text("More")
                 }
         }
+        // Scroll daftar/form/pesan menurunkan keyboard secara interaktif
+        // di semua tab (AI Chat, tambah profil/panel, editor script,
+        // pencarian); composer/kolom tetap bisa diketuk lagi buat naik.
+        .scrollDismissesKeyboard(.interactively)
     }
 }
 

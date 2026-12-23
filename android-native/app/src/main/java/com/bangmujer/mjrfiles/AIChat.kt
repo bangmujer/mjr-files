@@ -1612,7 +1612,8 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         Spacer(Modifier.height(4.dp))
         LazyColumn(
             state = listState,
-            modifier = Modifier.weight(1f).fillMaxWidth(),
+            modifier = Modifier.weight(1f).fillMaxWidth()
+                .dismissKeyboardOnTap(),
             contentPadding = PaddingValues(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {

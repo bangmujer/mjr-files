@@ -1605,6 +1605,8 @@ struct AIChatView: View {
                 }
                 .padding(14)
             }
+            .scrollDismissesKeyboard(.interactively)
+            .dismissKeyboardOnEmptyTap()
             .onChange(of: engine.session.items.count) { _ in
                 withAnimation { proxy.scrollTo("ai-bottom", anchor: .bottom) }
             }

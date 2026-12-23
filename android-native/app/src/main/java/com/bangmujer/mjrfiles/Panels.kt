@@ -1416,7 +1416,7 @@ fun cloudflareModules(): List<CPModule> {
 @Composable
 fun PanelBackground(content: @Composable () -> Unit) {
     Box(
-        modifier = Modifier.fillMaxSize().background(
+        modifier = Modifier.fillMaxSize().dismissKeyboardOnTap().background(
             Brush.linearGradient(
                 listOf(Color(0xFFD9EAFF), Color(0xFFEDE6FF),
                     Color(0xFFE0FAF2))))
@@ -1903,7 +1903,8 @@ fun PanelActionDialog(
         text = {
             Column(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.verticalScroll(rememberScrollState())
+                modifier = Modifier.dismissKeyboardOnTap()
+                    .verticalScroll(rememberScrollState())
             ) {
                 if (action.fields.isEmpty()) {
                     Text("Jalankan " + action.module + "::" +

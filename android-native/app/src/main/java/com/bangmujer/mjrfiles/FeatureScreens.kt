@@ -1434,7 +1434,7 @@ fun TerminalScreen(store: AppStore, openSession: (HostProfile) -> Unit) {
         EmptyServers("Belum ada server")
     } else {
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().dismissKeyboardOnTap(),
             contentPadding = PaddingValues(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -2865,7 +2865,8 @@ private fun ScriptEditorScreen(
         }
     ) { padding ->
         LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding),
+            modifier = Modifier.fillMaxSize().padding(padding)
+                .dismissKeyboardOnTap(),
             contentPadding = PaddingValues(14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {

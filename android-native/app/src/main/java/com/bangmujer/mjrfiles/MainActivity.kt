@@ -1,4 +1,5 @@
-@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class,
+    androidx.compose.ui.ExperimentalComposeUiApi::class)
 
 package com.bangmujer.mjrfiles
 
@@ -30,6 +31,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -55,6 +59,24 @@ import java.util.UUID
 // ---------------------------------------------------------------------------
 // Helpers lokal
 // ---------------------------------------------------------------------------
+
+/**
+ * Tap area kosong menurunkan keyboard (clear focus + hide IME).
+ * Clickable tanpa indikasi di kontainer: tap kolom teks/kartu/tombol
+ * dikonsumsi anaknya sendiri jadi tidak ikut menutup, scroll drag
+ * membatalkan klik. Composer/kolom tetap bisa diketuk lagi buat naik.
+ */
+@Composable
+fun Modifier.dismissKeyboardOnTap(): Modifier {
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val interaction = remember { MutableInteractionSource() }
+    return this.clickable(interactionSource = interaction,
+        indication = null) {
+        focusManager.clearFocus()
+        keyboard?.hide()
+    }
+}
 
 private fun parentPath(path: String): String {
     val clean = path.trimEnd('/').ifEmpty { "/" }
@@ -619,6 +641,7 @@ fun ProfileEditorScreen(store: AppStore, initial: HostProfile?, onDone: () -> Un
     ) { padding ->
         Column(
             modifier = Modifier.fillMaxSize().padding(padding)
+                .dismissKeyboardOnTap()
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
