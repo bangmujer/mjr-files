@@ -129,6 +129,12 @@ class AISettings(private val store: AppStore) {
     var approvalMode: String
         get() = store.aiGet("approval_mode") ?: "ask"
         set(v) = store.aiPut("approval_mode", v)
+    // Tool "Selalu izinkan tool ini": tool itu saja tidak ditanya
+    // lagi selamanya; tool lain tetap tanya setiap kali (default).
+    var alwaysAllowedTools: List<String>
+        get() = (store.aiGet("always_allowed_tools") ?: "")
+            .split("\n").filter { it.isNotBlank() }
+        set(v) = store.aiPut("always_allowed_tools", v.joinToString("\n"))
     val providerHost: String
         get() = try { URL(baseUrl).host } catch (e: Exception) { baseUrl }
 
@@ -437,7 +443,8 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                         liveTool = item
                         var output: String
                         var approved = true
-                        if (settings.approvalMode != "auto") {
+                        if (settings.approvalMode != "auto" &&
+                            "run_script" !in settings.alwaysAllowedTools) {
                             liveState = "waiting"
                             val deferred = CompletableDeferred<Boolean>()
                             approval = script to deferred
@@ -723,7 +730,18 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                 }
             },
             confirmButton = {
-                Button(onClick = { deferred.complete(true) }) { Text("Run") }
+                Column(horizontalAlignment = Alignment.End) {
+                    Button(onClick = { deferred.complete(true) }) {
+                        Text("Run (tanya setiap kali)")
+                    }
+                    TextButton(onClick = {
+                        if ("run_script" !in settings.alwaysAllowedTools) {
+                            settings.alwaysAllowedTools =
+                                settings.alwaysAllowedTools + "run_script"
+                        }
+                        deferred.complete(true)
+                    }) { Text("Selalu izinkan tool ini (run_script)") }
+                }
             },
             dismissButton = {
                 TextButton(onClick = { deferred.complete(false) }) {
@@ -1185,6 +1203,8 @@ private fun AIModelSettingsDialog(
 @Composable
 private fun AIChatSettingsDialog(settings: AISettings, onDismiss: () -> Unit) {
     var mode by remember { mutableStateOf(settings.approvalMode) }
+    var alwaysAllowed by remember {
+        mutableStateOf(settings.alwaysAllowedTools) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Chat Settings") },
@@ -1203,9 +1223,32 @@ private fun AIChatSettingsDialog(settings: AISettings, onDismiss: () -> Unit) {
                     if (mode == "auto") "AI menjalankan perintah tanpa " +
                         "bertanya. Hati-hati: aksesnya root di server target."
                     else "Setiap perintah muncul kartu Run this command? " +
-                        "dengan tombol Cancel / Run.",
+                        "Pilih Run (tanya setiap kali) atau Selalu " +
+                        "izinkan tool ini.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Tool selalu diizinkan", fontWeight = FontWeight.Bold)
+                if (alwaysAllowed.isEmpty()) {
+                    Text("Belum ada. Semua tool ditanya setiap kali.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    for (tool in alwaysAllowed) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(tool, Modifier.weight(1f),
+                                fontFamily = FontFamily.Monospace)
+                            TextButton(onClick = {
+                                alwaysAllowed =
+                                    alwaysAllowed.filter { it != tool }
+                                settings.alwaysAllowedTools = alwaysAllowed
+                            }) { Text("Cabut") }
+                        }
+                    }
+                    TextButton(onClick = {
+                        alwaysAllowed = emptyList()
+                        settings.alwaysAllowedTools = emptyList()
+                    }) { Text("Reset: tanya lagi semua tool") }
+                }
                 TextButton(onClick = {
                     settings.saveUsage(LongArray(6))
                 }) { Text("Reset Token Usage") }

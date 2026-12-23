@@ -86,6 +86,13 @@ enum AIStore {
         get { defaults.string(forKey: "ai_approval_mode") ?? "ask" }
         set { defaults.set(newValue, forKey: "ai_approval_mode") }
     }
+    // Tool yang dipilih "Selalu izinkan tool ini" di kartu Run:
+    // tool itu saja tidak ditanya lagi selamanya, tool lain tetap
+    // tanya setiap kali (default). Dicabut di Chat Settings.
+    static var alwaysAllowedTools: [String] {
+        get { defaults.stringArray(forKey: "ai_always_allowed_tools") ?? [] }
+        set { defaults.set(newValue, forKey: "ai_always_allowed_tools") }
+    }
     static var apiKey: String {
         get {
             guard let data = Keychain.read("ai_api_key") else { return "" }
@@ -141,6 +148,7 @@ enum AIStore {
 
 struct AIPendingApproval: Identifiable {
     let id = UUID()
+    let tool: String
     let script: String
     let serverName: String
 }
@@ -318,13 +326,16 @@ final class AIChatEngine: ObservableObject {
                 + "Kirim pesan lagi untuk melanjutkan."))
     }
 
-    private func execute(script: String, server: HostProfile?) async -> String {
+    private func execute(tool: String = "run_script", script: String,
+                         server: HostProfile?) async -> String {
         var item = AIItem(kind: "tool", script: script)
         liveTool = item
-        if AIStore.approvalMode != "auto" {
+        if AIStore.approvalMode != "auto"
+            && !AIStore.alwaysAllowedTools.contains(tool) {
             liveToolState = "waiting"
             pendingApproval = AIPendingApproval(
-                script: script, serverName: server?.name ?? "-")
+                tool: tool, script: script,
+                serverName: server?.name ?? "-")
             let ok = await withCheckedContinuation { cont in
                 approvalContinuation = cont
             }
@@ -517,16 +528,27 @@ struct AIChatView: View {
             AIUsageView(usage: engine.usage)
                 .presentationDetents([.medium])
         }
-        .alert(item: $engine.pendingApproval) { pending in
-            Alert(
-                title: Text("Run this command?"),
-                message: Text("\(pending.serverName)\n\n\(pending.script)"),
-                primaryButton: .default(Text("Run")) {
-                    engine.resolveApproval(true)
-                },
-                secondaryButton: .cancel(Text("Cancel")) {
-                    engine.resolveApproval(false)
-                })
+        .confirmationDialog(
+            "Run this command?",
+            isPresented: Binding(
+                get: { engine.pendingApproval != nil },
+                set: { if !$0 { engine.resolveApproval(false) } }),
+            titleVisibility: .visible,
+            presenting: engine.pendingApproval) { pending in
+            Button("Run (tanya setiap kali)") {
+                engine.resolveApproval(true)
+            }
+            Button("Selalu izinkan tool ini (\(pending.tool))") {
+                if !AIStore.alwaysAllowedTools.contains(pending.tool) {
+                    AIStore.alwaysAllowedTools += [pending.tool]
+                }
+                engine.resolveApproval(true)
+            }
+            Button("Cancel", role: .cancel) {
+                engine.resolveApproval(false)
+            }
+        } message: { pending in
+            Text("\(pending.serverName)\n\n\(pending.script)")
         }
         .onAppear {
             modelName = AIStore.model
@@ -1183,6 +1205,7 @@ struct AIModelSettingsView: View {
 struct AIChatSettingsView: View {
     @Environment(\.dismiss) var dismiss
     @State var approvalMode: String = AIStore.approvalMode
+    @State var alwaysAllowed: [String] = AIStore.alwaysAllowedTools
 
     var body: some View {
         NavigationStack {
@@ -1200,9 +1223,35 @@ struct AIChatSettingsView: View {
                          ? "AI menjalankan perintah tanpa bertanya. "
                            + "Hati-hati: aksesnya root di server target."
                          : "Setiap perintah muncul kartu Run this "
-                           + "command? dengan tombol Cancel / Run.")
+                           + "command? Pilih Run (tanya setiap kali) "
+                           + "atau Selalu izinkan tool ini.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+                }
+                Section("Tool selalu diizinkan") {
+                    if alwaysAllowed.isEmpty {
+                        Text("Belum ada. Semua tool ditanya setiap kali.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(alwaysAllowed, id: \.self) { tool in
+                            HStack {
+                                Label(tool, systemImage: "checkmark.shield")
+                                Spacer()
+                                Button(role: .destructive) {
+                                    alwaysAllowed.removeAll { $0 == tool }
+                                    AIStore.alwaysAllowedTools = alwaysAllowed
+                                } label: { Text("Cabut") }
+                            }
+                        }
+                        Button(role: .destructive) {
+                            alwaysAllowed = []
+                            AIStore.alwaysAllowedTools = []
+                        } label: {
+                            Label("Reset: tanya lagi semua tool",
+                                  systemImage: "arrow.uturn.backward")
+                        }
+                    }
                 }
                 Section {
                     Button(role: .destructive) {
