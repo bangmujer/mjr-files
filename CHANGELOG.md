@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.3.28
+
+- Fix compile Android: import `androidx.compose.foundation.layout.widthIn` yang hilang di FeatureScreens.kt (run #262 gagal Unresolved reference 'widthIn'); audit import layout semua file Kotlin, tidak ada yang hilang lain.
+
 ## v0.3.27
 
 - Safety Templates: Impor Folder dari HP (preset .md masuk cache preset, file teks lain jadi File Bebas, folder utuh tersimpan sebagai Folder Template dengan target prefill untuk folder prompts), status cek VM otomatis folder target ADA/TIDAK ADA + mounted, Apply Folder bindmount hanya bila target ada (iOS + Android).
