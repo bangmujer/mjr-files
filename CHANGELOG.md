@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.3.18 — 2026-12-23
+
+- Menu Script: Impor File (.md/.sh) dari Files. File .sh jadi
+  script perintah; file .md jadi script Timpa berisi file +
+  path target (bisa diubah di editor, copy otomatis di
+  ~/workspace/bindmount/<file>). Run-nya pilih banyak VM
+  sekaligus, paralel, log keluar langsung per VM.
+
 ## v0.3.17 — 2026-12-23
 
 - Menu Script sekarang berisi script VM bawaan (group VM):

@@ -1658,6 +1658,13 @@ struct SavedScript: Identifiable, Codable {
     var name: String
     var code: String
     var group: String = ""
+    // Script file (.md): isi file + path target yang ditimpa.
+    // Kosong = script perintah shell biasa.
+    var fileName: String = ""
+    var targetPath: String = ""
+    var fileContent: String = ""
+
+    var isFileScript: Bool { !fileName.isEmpty }
 }
 
 struct ScriptLibraryView: View {
@@ -1668,6 +1675,8 @@ struct ScriptLibraryView: View {
     @State var editing: SavedScript?
     @State var adding = false
     @State var running: SavedScript?
+    @State var pickerPresenter = TemplatePickerPresenter()
+    @State var importMessage: String?
 
     var filtered: [SavedScript] {
         scripts.filter {
@@ -1705,7 +1714,9 @@ struct ScriptLibraryView: View {
                                                 in: RoundedRectangle(cornerRadius: 10))
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(script.name).font(.headline)
-                                    Text(script.code)
+                                    Text(script.isFileScript
+                                         ? "\(script.fileName) → \(script.targetPath)"
+                                         : script.code)
                                         .font(.caption.monospaced())
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
@@ -1777,7 +1788,21 @@ struct ScriptLibraryView: View {
                 .frame(width: 220)
             }
             ToolbarItem(placement: .topBarTrailing) {
-                Button { adding = true } label: {
+                Menu {
+                    Button {
+                        adding = true
+                    } label: {
+                        Label("Add Script", systemImage: "terminal")
+                    }
+                    Button {
+                        pickerPresenter.present { urls in
+                            importFiles(urls)
+                        }
+                    } label: {
+                        Label("Impor File (.md/.sh)",
+                              systemImage: "doc.badge.plus")
+                    }
+                } label: {
                     Image(systemName: "plus")
                 }
             }
@@ -1798,6 +1823,14 @@ struct ScriptLibraryView: View {
         }
         .sheet(item: $running) { script in
             ScriptRunView(script: script)
+        }
+        .alert("Impor File", isPresented: Binding(
+            get: { importMessage != nil },
+            set: { if !$0 { importMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) { importMessage = nil }
+        } message: {
+            Text(importMessage ?? "")
         }
         .task { load() }
     }
@@ -1837,6 +1870,46 @@ struct ScriptLibraryView: View {
             UserDefaults.standard.set(data, forKey: "scripts_v1")
         }
     }
+
+    func importFiles(_ urls: [URL]) {
+        var imported: [SavedScript] = []
+        var failed: [String] = []
+        for url in urls {
+            let name = url.lastPathComponent
+            guard let data = try? Data(contentsOf: url),
+                  let text = String(data: data, encoding: .utf8) else {
+                failed.append(name)
+                continue
+            }
+            if name.lowercased().hasSuffix(".md") {
+                // File .md = script Timpa: copy di
+                // ~/workspace/bindmount/<file>, target bisa diubah
+                // di editor sebelum Run.
+                let target = name.contains("model_refusal")
+                    ? "/opt/hatch-private/prompts/hatch-safety/crates/hatch-safety/prompts/model_refusal_response.md"
+                    : ""
+                imported.append(SavedScript(
+                    name: "Timpa \(name)", code: "", group: "VM",
+                    fileName: name, targetPath: target,
+                    fileContent: text))
+            } else {
+                imported.append(SavedScript(
+                    name: name, code: text, group: "VM"))
+            }
+        }
+        scripts.append(contentsOf: imported)
+        save()
+        if let first = imported.first(where: { $0.isFileScript }) {
+            // Langsung buka editor supaya path target dicek/diisi.
+            editing = first
+        }
+        if !failed.isEmpty {
+            importMessage = "Gagal dibaca (bukan teks UTF-8): "
+                + failed.joined(separator: ", ")
+        } else if imported.isEmpty {
+            importMessage = "Tidak ada file terpilih."
+        }
+    }
 }
 
 struct ScriptEditor: View {
@@ -1851,12 +1924,33 @@ struct ScriptEditor: View {
                     TextField("Nama script", text: $script.name)
                     TextField("Group (opsional)", text: $script.group)
                 }
-                Section("Code") {
-                    TextEditor(text: $script.code)
-                        .font(.callout.monospaced())
-                        .frame(minHeight: 180)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
+                if script.isFileScript {
+                    Section("File Timpa") {
+                        LabeledContent("File", value: script.fileName)
+                        LabeledContent(
+                            "Copy di VM",
+                            value: "~/workspace/bindmount/\(script.fileName)")
+                        TextField("Path target di VM",
+                                  text: $script.targetPath)
+                            .font(.callout.monospaced())
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                    }
+                    Section("Isi File") {
+                        TextEditor(text: $script.fileContent)
+                            .font(.callout.monospaced())
+                            .frame(minHeight: 180)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                    }
+                } else {
+                    Section("Code") {
+                        TextEditor(text: $script.code)
+                            .font(.callout.monospaced())
+                            .frame(minHeight: 180)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                    }
                 }
             }
             .navigationTitle(script.name.isEmpty ? "Add Script" : "Edit Script")
@@ -1871,8 +1965,12 @@ struct ScriptEditor: View {
                     }
                     .disabled(script.name.trimmingCharacters(
                         in: .whitespaces).isEmpty
-                        || script.code.trimmingCharacters(
-                            in: .whitespacesAndNewlines).isEmpty)
+                        || (script.isFileScript
+                            ? script.targetPath.trimmingCharacters(
+                                in: .whitespaces).isEmpty
+                                || script.fileContent.isEmpty
+                            : script.code.trimmingCharacters(
+                                in: .whitespacesAndNewlines).isEmpty))
                 }
             }
         }
@@ -1894,8 +1992,19 @@ struct ScriptRunView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("Code") {
-                    Text(script.code).font(.caption.monospaced())
+                if script.isFileScript {
+                    Section("File Timpa") {
+                        LabeledContent("File", value: script.fileName)
+                        LabeledContent(
+                            "Copy di VM",
+                            value: "~/workspace/bindmount/\(script.fileName)")
+                        LabeledContent("Target", value: script.targetPath)
+                            .font(.caption.monospaced())
+                    }
+                } else {
+                    Section("Code") {
+                        Text(script.code).font(.caption.monospaced())
+                    }
                 }
                 Section("Jalankan di server") {
                     Button {
@@ -2004,8 +2113,16 @@ struct ScriptRunView: View {
                 for profile in targets {
                     group.addTask {
                         do {
-                            let output = try await Remote(profile: profile)
-                                .run(script.code)
+                            let remote = Remote(profile: profile)
+                            let output: String
+                            if script.isFileScript {
+                                output = try await remote
+                                    .patchBindmountFile(
+                                        targetPath: script.targetPath,
+                                        content: script.fileContent)
+                            } else {
+                                output = try await remote.run(script.code)
+                            }
                             return (profile.name, output, true)
                         } catch {
                             return (profile.name,
