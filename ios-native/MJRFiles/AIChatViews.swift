@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 
 // MARK: - AI Chat bawaan (gaya NeoServer)
 //
-// Agen OpenAI-compatible dengan satu alat run_script yang dieksekusi
+// Agen OpenAI-compatible dengan alat run_script (dieksekusi
 // lewat Remote(profile target) yang sudah ada (SSH untuk SFTP/VPS,
 // /api/exec untuk Backend). API key hanya di Keychain, tidak pernah
 // ditampilkan ulang penuh atau di-log.
@@ -20,6 +20,7 @@ struct AISkill: Identifiable, Codable, Equatable {
 struct AIItem: Identifiable, Codable, Equatable {
     var id = UUID().uuidString
     var kind: String            // user | assistant | tool | error
+    var tool: String? = nil     // run_script | web_search | web_fetch
     var text: String = ""
     var script: String = ""
     var output: String = ""
@@ -243,8 +244,11 @@ final class AIChatEngine: ObservableObject {
         var text = """
         Kamu asisten server di aplikasi MJR Files. Target server: \
         \(server?.name ?? "-") (\(server?.detail ?? "-")). Kamu punya \
-        alat run_script untuk menjalankan perintah shell di server itu. \
-        Pakai alat itu untuk memeriksa dan mengerjakan permintaan user, \
+        alat run_script untuk menjalankan perintah shell di server itu, \
+        plus alat browser web_search (mencari web) dan web_fetch \
+        (membuka URL dan membaca teksnya) yang dijalankan dari HP \
+        untuk info terkini, dokumentasi, atau halaman web. Pakai \
+        alat-alat itu untuk memeriksa dan mengerjakan permintaan user, \
         jangan mengarang isi file atau hasil perintah. Perintah harus \
         non-interaktif dan selesai sendiri. Lampiran user ada di \
         /home/hatch/workspace/ai-workdir/ (AI workdir), baca lewat \
@@ -324,13 +328,6 @@ final class AIChatEngine: ObservableObject {
                     + "isi Base URL + API Key, lalu muat daftar model."))
             return
         }
-        guard server != nil || planMode else {
-            session.items.append(AIItem(
-                kind: "error",
-                text: "Belum ada server target. Pilih server dari chip "
-                    + "di bawah composer (profil SFTP/Backend)."))
-            return
-        }
         for _ in 0..<25 {
             if Task.isCancelled { return }
             thinking = true
@@ -379,8 +376,19 @@ final class AIChatEngine: ObservableObject {
                 let argsText = (fn["arguments"] as? String) ?? "{}"
                 let args = (try? JSONSerialization.jsonObject(
                     with: Data(argsText.utf8))) as? [String: Any] ?? [:]
-                let script = (args["script"] as? String) ?? ""
-                let output = await execute(script: script, server: server)
+                let toolName = (fn["name"] as? String) ?? "run_script"
+                let detail: String
+                switch toolName {
+                case "web_search":
+                    detail = (args["query"] as? String) ?? ""
+                case "web_fetch":
+                    detail = (args["url"] as? String) ?? ""
+                default:
+                    detail = (args["script"] as? String) ?? ""
+                }
+                let output = await execute(tool: toolName,
+                                           script: detail,
+                                           server: server)
                 appendHistory([
                     "role": "tool",
                     "tool_call_id": callId,
@@ -395,16 +403,17 @@ final class AIChatEngine: ObservableObject {
                 + "Kirim pesan lagi untuk melanjutkan."))
     }
 
-    private func execute(tool: String = "run_script", script: String,
+    private func execute(tool: String, script: String,
                          server: HostProfile?) async -> String {
-        var item = AIItem(kind: "tool", script: script)
+        var item = AIItem(kind: "tool", tool: tool, script: script)
         liveTool = item
         if AIStore.approvalMode != "auto"
             && !AIStore.alwaysAllowedTools.contains(tool) {
             liveToolState = "waiting"
             pendingApproval = AIPendingApproval(
                 tool: tool, script: script,
-                serverName: server?.name ?? "-")
+                serverName: tool == "run_script"
+                    ? (server?.name ?? "-") : "Browser (dari HP)")
             let ok = await withCheckedContinuation { cont in
                 approvalContinuation = cont
             }
@@ -414,15 +423,28 @@ final class AIChatEngine: ObservableObject {
                 session.items.append(item)
                 liveTool = nil
                 liveToolState = ""
-                return "User membatalkan perintah ini. Jangan ulangi "
-                    + "perintah yang sama; tanya atau usulkan cara lain."
+                return "User membatalkan alat \(tool) ini. Jangan "
+                    + "ulangi yang sama; tanya atau usulkan cara lain."
             }
         }
         liveToolState = "running"
         let start = Date()
         do {
-            guard let server else { throw RemoteError.message("Server target kosong") }
-            let out = try await Remote(profile: server).execRemote(script)
+            let out: String
+            switch tool {
+            case "web_search":
+                out = try await aiWebSearch(script)
+            case "web_fetch":
+                out = try await aiWebFetch(script)
+            default:
+                guard let server else {
+                    throw RemoteError.message(
+                        "Belum ada server target. Pilih server dari "
+                        + "chip di bawah composer (profil SFTP/Backend).")
+                }
+                out = try await Remote(profile: server)
+                    .execRemote(script)
+            }
             item.output = out
             item.state = "done"
         } catch {
@@ -459,24 +481,66 @@ final class AIChatEngine: ObservableObject {
             "messages": messages,
         ]
         if !planMode {
-            body["tools"] = [[
-                "type": "function",
-                "function": [
-                    "name": "run_script",
-                    "description": "Jalankan perintah shell di server target "
-                        + "dan kembalikan outputnya.",
-                    "parameters": [
-                        "type": "object",
-                        "properties": [
-                            "script": [
-                                "type": "string",
-                                "description": "Perintah shell non-interaktif",
+            body["tools"] = [
+                [
+                    "type": "function",
+                    "function": [
+                        "name": "run_script",
+                        "description": "Jalankan perintah shell di server "
+                            + "target dan kembalikan outputnya.",
+                        "parameters": [
+                            "type": "object",
+                            "properties": [
+                                "script": [
+                                    "type": "string",
+                                    "description": "Perintah shell "
+                                        + "non-interaktif",
+                                ],
                             ],
+                            "required": ["script"],
                         ],
-                        "required": ["script"],
                     ],
                 ],
-            ]]
+                [
+                    "type": "function",
+                    "function": [
+                        "name": "web_search",
+                        "description": "Cari di web (DuckDuckGo, dari HP) "
+                            + "untuk info terkini atau dokumentasi. "
+                            + "Mengembalikan judul, URL, dan cuplikan "
+                            + "hasil teratas.",
+                        "parameters": [
+                            "type": "object",
+                            "properties": [
+                                "query": [
+                                    "type": "string",
+                                    "description": "Kata kunci pencarian",
+                                ],
+                            ],
+                            "required": ["query"],
+                        ],
+                    ],
+                ],
+                [
+                    "type": "function",
+                    "function": [
+                        "name": "web_fetch",
+                        "description": "Buka URL http(s) dari HP dan "
+                            + "kembalikan judul + teks bersih halamannya "
+                            + "(dipotong wajar).",
+                        "parameters": [
+                            "type": "object",
+                            "properties": [
+                                "url": [
+                                    "type": "string",
+                                    "description": "URL halaman yang dibuka",
+                                ],
+                            ],
+                            "required": ["url"],
+                        ],
+                    ],
+                ],
+            ]
             body["tool_choice"] = "auto"
         }
         var request = URLRequest(url: url)
@@ -539,6 +603,208 @@ final class AIChatEngine: ObservableObject {
         let list = (json["data"] as? [[String: Any]]) ?? []
         return list.compactMap { $0["id"] as? String }.sorted()
     }
+}
+
+
+// MARK: - Alat browser AI (web_search / web_fetch)
+//
+// Dijalankan dari HP langsung (URLSession, tanpa API key dan tanpa
+// kredensial server). web_search memakai DuckDuckGo Lite (tanpa key),
+// web_fetch mengambil halaman dan mengembalikan teks bersihnya.
+
+private func aiRegexReplace(_ text: String, _ pattern: String,
+                            _ template: String) -> String {
+    guard let re = try? NSRegularExpression(
+        pattern: pattern, options: [.caseInsensitive, .dotMatchesLineSeparators])
+    else { return text }
+    return re.stringByReplacingMatches(
+        in: text, range: NSRange(text.startIndex..., in: text),
+        withTemplate: template)
+}
+
+private func aiDecodeEntities(_ text: String) -> String {
+    var out = text
+    if let re = try? NSRegularExpression(pattern: #"&#(\d+);"#) {
+        var result = ""
+        var last = out.startIndex
+        for m in re.matches(in: out,
+                            range: NSRange(out.startIndex..., in: out)) {
+            guard let r = Range(m.range, in: out),
+                  let nr = Range(m.range(at: 1), in: out),
+                  let code = UInt32(out[nr]),
+                  let scalar = UnicodeScalar(code) else { continue }
+            result += out[last..<r.lowerBound]
+            result.append(Character(scalar))
+            last = r.upperBound
+        }
+        result += out[last...]
+        out = result
+    }
+    for (entity, ch) in [("&nbsp;", " "), ("&lt;", "<"), ("&gt;", ">"),
+                         ("&quot;", "\""), ("&#39;", "'"),
+                         ("&apos;", "'"), ("&amp;", "&")] {
+        out = out.replacingOccurrences(of: entity, with: ch)
+    }
+    return out
+}
+
+// HTML -> teks bersih: buang script/style/head, tag jadi spasi/baris.
+private func aiHTMLClean(_ html: String) -> String {
+    var text = aiRegexReplace(
+        html, #"<(script|style|noscript|svg|head)[^>]*>.*?</\1>"#, " ")
+    text = aiRegexReplace(text, #"(?i)<br\s*/?>|</(p|div|li|tr|h[1-6]|section|article)>"#, "\n")
+    text = aiRegexReplace(text, #"<[^>]+>"#, " ")
+    text = aiDecodeEntities(text)
+    let lines = text.components(separatedBy: "\n").map { line in
+        line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+            .joined(separator: " ")
+    }
+    var out: [String] = []
+    var blank = false
+    for line in lines {
+        if line.isEmpty {
+            if !blank && !out.isEmpty { out.append("") }
+            blank = true
+        } else {
+            out.append(line)
+            blank = false
+        }
+    }
+    return out.joined(separator: "\n")
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+private func aiWebGET(_ url: URL) async throws
+    -> (data: Data, code: Int, finalURL: URL, mime: String) {
+    var request = URLRequest(url: url)
+    request.timeoutInterval = 30
+    request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+                     + "AppleWebKit/605.1.15 (KHTML, like Gecko) "
+                     + "Version/17.0 Mobile/15E148 Safari/604.1",
+                     forHTTPHeaderField: "User-Agent")
+    request.setValue("text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5",
+                     forHTTPHeaderField: "Accept")
+    // Sengaja tanpa Authorization/cookie: tidak ada key atau
+    // kredensial server yang dikirim ke web.
+    let (data, response) = try await URLSession.shared.data(for: request)
+    let http = response as? HTTPURLResponse
+    return (data, http?.statusCode ?? 0, response.url ?? url,
+            response.mimeType ?? "")
+}
+
+func aiWebSearch(_ query: String) async throws -> String {
+    let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !q.isEmpty else {
+        throw RemoteError.message("Query pencarian kosong.")
+    }
+    var components = URLComponents(string: "https://lite.duckduckgo.com/lite/")!
+    components.queryItems = [URLQueryItem(name: "q", value: q)]
+    let (data, code, _, _) = try await aiWebGET(components.url!)
+    guard code < 400 else {
+        throw RemoteError.message(
+            "HTTP \(code) dari DuckDuckGo saat mencari \"\(q)\".")
+    }
+    let html = String(data: data, encoding: .utf8) ?? ""
+    func captures(_ pattern: String) -> [[String]] {
+        guard let re = try? NSRegularExpression(
+            pattern: pattern,
+            options: [.caseInsensitive, .dotMatchesLineSeparators])
+        else { return [] }
+        return re.matches(in: html,
+                          range: NSRange(html.startIndex..., in: html))
+            .map { m in
+                (0..<m.numberOfRanges).map { i in
+                    Range(m.range(at: i), in: html)
+                        .map { String(html[$0]) } ?? ""
+                }
+            }
+    }
+    var links = captures(
+        #"<a[^>]+href=["']([^"']+)["'][^>]*class=['"]result-link['"][^>]*>(.*?)</a>"#)
+    if links.isEmpty {
+        links = captures(
+            #"<a[^>]+class=['"]result-link['"][^>]*href=["']([^"']+)["'][^>]*>(.*?)</a>"#)
+    }
+    let snippets = captures(
+        #"class=['"]result-snippet['"][^>]*>(.*?)</td>"#)
+    guard !links.isEmpty else {
+        throw RemoteError.message(
+            "Tidak ada hasil untuk \"\(q)\" (atau DuckDuckGo "
+            + "memblokir permintaan). Coba query lain.")
+    }
+    var out = "Hasil pencarian web: \(q)\n"
+    for (i, link) in links.prefix(8).enumerated() {
+        var href = link[1].replacingOccurrences(of: "&amp;", with: "&")
+        if href.hasPrefix("//") { href = "https:" + href }
+        if let comps = URLComponents(string: href),
+           let uddg = comps.queryItems?
+               .first(where: { $0.name == "uddg" })?.value {
+            href = uddg
+        }
+        out += "\n\(i + 1). \(aiHTMLClean(link[2]))\n   \(href)"
+        if i < snippets.count {
+            let snippet = aiHTMLClean(snippets[i][1])
+            if !snippet.isEmpty {
+                out += "\n   " + String(snippet.prefix(300))
+            }
+        }
+        out += "\n"
+    }
+    return out.trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+func aiWebFetch(_ rawURL: String) async throws -> String {
+    var text = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !text.contains("://") { text = "https://" + text }
+    guard let url = URL(string: text),
+          let scheme = url.scheme?.lowercased(),
+          scheme == "http" || scheme == "https",
+          url.host != nil else {
+        throw RemoteError.message(
+            "URL tidak valid / hanya http(s) yang bisa dibuka: \(rawURL)")
+    }
+    let (data, code, finalURL, mime) = try await aiWebGET(url)
+    guard code < 400 else {
+        throw RemoteError.message(
+            "HTTP \(code) saat membuka \(finalURL.absoluteString)")
+    }
+    let lowerMime = mime.lowercased()
+    guard lowerMime.isEmpty || lowerMime.contains("text/")
+            || lowerMime.contains("json") || lowerMime.contains("xml")
+            || lowerMime.contains("javascript") else {
+        throw RemoteError.message(
+            "Konten bukan teks (\(mime)) di \(finalURL.absoluteString), "
+            + "tidak bisa dibaca sebagai teks.")
+    }
+    let capped = data.prefix(2_000_000)
+    let body = String(data: capped, encoding: .utf8)
+        ?? String(data: capped, encoding: .isoLatin1) ?? ""
+    var title = ""
+    if let re = try? NSRegularExpression(
+        pattern: #"<title[^>]*>(.*?)</title>"#,
+        options: [.caseInsensitive, .dotMatchesLineSeparators]),
+       let m = re.firstMatch(in: body,
+                             range: NSRange(body.startIndex..., in: body)),
+       let r = Range(m.range(at: 1), in: body) {
+        title = aiHTMLClean(String(body[r]))
+    }
+    let isHTML = lowerMime.contains("html")
+        || body.lowercased().contains("<html")
+    var cleaned = isHTML ? aiHTMLClean(body) : body
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    if cleaned.isEmpty {
+        cleaned = "(halaman kosong atau isinya butuh JavaScript)"
+    }
+    var out = ""
+    if !title.isEmpty { out += "Judul: \(title)\n" }
+    out += "URL: \(finalURL.absoluteString)\n\n"
+    if cleaned.count > 10000 {
+        out += String(cleaned.prefix(10000))
+            + "\n\n[…dipotong, total \(cleaned.count) karakter]"
+    } else {
+        out += cleaned
+    }
+    return out
 }
 
 // MARK: - Layar AI Chat
@@ -646,13 +912,18 @@ struct AIChatView: View {
                 .presentationDetents([.medium])
         }
         .confirmationDialog(
-            "Run this command?",
+            engine.pendingApproval?.tool == "web_search"
+                ? "Search the web?"
+                : engine.pendingApproval?.tool == "web_fetch"
+                    ? "Fetch this URL?" : "Run this command?",
             isPresented: Binding(
                 get: { engine.pendingApproval != nil },
                 set: { if !$0 { engine.resolveApproval(false) } }),
             titleVisibility: .visible,
             presenting: engine.pendingApproval) { pending in
-            Button("Run (tanya setiap kali)") {
+            Button(pending.tool == "run_script"
+                   ? "Run (tanya setiap kali)"
+                   : "Jalankan (tanya setiap kali)") {
                 engine.resolveApproval(true)
             }
             Button("Selalu izinkan tool ini (\(pending.tool))") {
@@ -665,7 +936,10 @@ struct AIChatView: View {
                 engine.resolveApproval(false)
             }
         } message: { pending in
-            Text("\(pending.serverName)\n\n\(pending.script)")
+            Text(pending.tool == "run_script"
+                 ? "\(pending.serverName)\n\n\(pending.script)"
+                 : "\(pending.script)\n\nDijalankan dari HP langsung, "
+                   + "tanpa API key dan tanpa kredensial server.")
         }
         .onAppear {
             modelName = AIStore.model
@@ -1270,6 +1544,28 @@ struct AIToolCard: View {
         if item.state == "done" { return .green }
         return .red
     }
+    private var toolName: String { item.tool ?? "run_script" }
+    private var title: String {
+        switch toolName {
+        case "web_search": return "Browser"
+        case "web_fetch": return "Fetch URL"
+        default: return "Run script"
+        }
+    }
+    private var toolIcon: String {
+        switch toolName {
+        case "web_search": return "magnifyingglass"
+        case "web_fetch": return "globe"
+        default: return "terminal.fill"
+        }
+    }
+    private var detailLabel: String {
+        switch toolName {
+        case "web_search": return "Query"
+        case "web_fetch": return "URL"
+        default: return "Script"
+        }
+    }
     private var badgeIcon: String {
         if liveState == "waiting" { return "clock.fill" }
         if liveState == "running" { return "gearshape.fill" }
@@ -1282,7 +1578,7 @@ struct AIToolCard: View {
             Button { closed.toggle() } label: {
                 HStack(spacing: 9) {
                     ZStack(alignment: .bottomTrailing) {
-                        Image(systemName: "terminal.fill")
+                        Image(systemName: toolIcon)
                             .foregroundStyle(iconColor)
                             .frame(width: 32, height: 32)
                             .background(RoundedRectangle(cornerRadius: 8)
@@ -1292,7 +1588,7 @@ struct AIToolCard: View {
                             .foregroundStyle(iconColor)
                             .offset(x: 4, y: 4)
                     }
-                    Text("Run script").bold()
+                    Text(title).bold()
                     Text(statusText).foregroundStyle(.secondary)
                     Spacer()
                     Image(systemName: closed
@@ -1306,7 +1602,7 @@ struct AIToolCard: View {
                 // Terlipat penuh: tinggal header + durasi + chevron.
             } else if expanded {
                 HStack {
-                    Text("Script").foregroundStyle(.secondary)
+                    Text(detailLabel).foregroundStyle(.secondary)
                     Spacer()
                     Button {
                         UIPasteboard.general.string = item.script
@@ -1618,9 +1914,10 @@ struct AIChatSettingsView: View {
                     Text(approvalMode == "auto"
                          ? "AI menjalankan perintah tanpa bertanya. "
                            + "Hati-hati: aksesnya root di server target."
-                         : "Setiap perintah muncul kartu Run this "
-                           + "command? Pilih Run (tanya setiap kali) "
-                           + "atau Selalu izinkan tool ini.")
+                         : "Setiap alat (run_script, web_search, "
+                           + "web_fetch) muncul kartu persetujuan. "
+                           + "Pilih tanya setiap kali atau Selalu "
+                           + "izinkan tool ini — berlaku per tool.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

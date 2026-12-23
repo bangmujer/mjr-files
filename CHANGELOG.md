@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.3.40
+
+- AI Chat support browser seperti NeoServer: dua alat baru **web_search(query)** (mencari web via DuckDuckGo Lite, hasil judul + URL + cuplikan) dan **web_fetch(url)** (membuka halaman http(s), mengembalikan judul + teks bersih dipotong 10.000 karakter), dijalankan dari HP langsung (URLSession iOS / HttpURLConnection Android, tanpa API key dan tanpa mengirim kredensial server ke web). Hasilnya masuk kartu alat **Browser** / **Fetch URL** gaya Opsi B terang yang sama + kartu Tool output, bisa dilipat penuh seperti Run script. Persetujuan berlaku per tool: kartu "Search the web?" / "Fetch this URL?" dengan opsi tanya setiap kali atau **Selalu izinkan tool ini** terpisah untuk web_search dan web_fetch (tercatat di Chat Settings, bisa dicabut), di luar izin run_script. System prompt menyebut alat browser untuk info terkini/dokumentasi; chat browser bisa jalan tanpa server target. Error jaringan/HTTP/konten bukan teks tampil jelas sebagai Tool output gagal (iOS + Android).
+
 ## v0.3.39
 
 - AI Chat redesign Opsi B Terang Liquid Glass (pilihan user dari mockup): layar AI Chat saja jadi tema terang putih bersih gaya Apple — latar gradasi putih ke biru pucat, header kapsul kaca, bubble user biru muda di kanan, kartu Run script/Tool output putih bayangan lembut radius besar, jawaban AI teks gelap tanpa bubble, composer kapsul kaca terang dengan tombol +, chip Plan, chip server teal muda, chip token, tombol kirim biru lingkaran. Sheet lampiran + dan menu tetap berfungsi; semua fungsi AI Chat tidak berubah (Model Settings, persetujuan Selalu izinkan tool, lampiran File/Photo/Video/Camera, Plan, history, token usage). Kartu Tool output dan Run script sekarang bisa dilipat penuh: tap header menutup isinya (tinggal baris header + jumlah baris/durasi + chevron), tap lagi membuka; default setelah selesai tetap ringkas terpotong seperti sebelumnya, tap isi kartu untuk membuka penuh / meringkas lagi (iOS + Android).

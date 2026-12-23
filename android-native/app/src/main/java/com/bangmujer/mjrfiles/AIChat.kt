@@ -47,6 +47,8 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -101,12 +103,14 @@ import java.net.URL
 import java.util.UUID
 
 // AI Chat bawaan gaya NeoServer: agen OpenAI-compatible dengan alat
-// run_script lewat Remote(profile target). API key di
+// run_script lewat Remote(profile target) + alat browser
+// web_search/web_fetch dari HP. API key di
 // EncryptedSharedPreferences (AppStore.aiGet/aiPut), tidak di-log.
 
 data class AIItem(
     val id: String = UUID.randomUUID().toString(),
     val kind: String, // user | assistant | tool | error
+    val tool: String = "run_script", // run_script | web_search | web_fetch
     val text: String = "",
     val script: String = "",
     val output: String = "",
@@ -198,7 +202,8 @@ class AISettings(private val store: AppStore) {
                     val it = items.getJSONObject(j)
                     session.items.add(AIItem(
                         it.optString("id", UUID.randomUUID().toString()),
-                        it.optString("kind"), it.optString("text"),
+                        it.optString("kind"), it.optString("tool", "run_script"),
+                        it.optString("text"),
                         it.optString("script"), it.optString("output"),
                         it.optDouble("duration", 0.0),
                         it.optString("state", "done")))
@@ -218,7 +223,8 @@ class AISettings(private val store: AppStore) {
         for (s in sessions) {
             val items = JSONArray()
             for (it in s.items) items.put(JSONObject().put("id", it.id)
-                .put("kind", it.kind).put("text", it.text)
+                .put("kind", it.kind).put("tool", it.tool)
+                .put("text", it.text)
                 .put("script", it.script).put("output", it.output)
                 .put("duration", it.duration).put("state", it.state))
             val history = JSONArray()
@@ -275,6 +281,185 @@ private suspend fun aiHttp(
     json
 }
 
+
+// MARK: alat browser AI (web_search / web_fetch), dijalankan dari HP
+// langsung via HttpURLConnection tanpa API key dan tanpa kredensial
+// server. web_search memakai DuckDuckGo Lite (tanpa key).
+
+private fun aiDecodeEntities(text: String): String {
+    var out = Regex("&#(\\d+);").replace(text) { m ->
+        val code = m.groupValues[1].toIntOrNull()
+        if (code != null && code in 1..0x10FFFF) {
+            String(Character.toChars(code))
+        } else m.value
+    }
+    for ((entity, ch) in listOf("&nbsp;" to " ", "&lt;" to "<",
+        "&gt;" to ">", "&quot;" to "\"", "&#39;" to "'",
+        "&apos;" to "'", "&amp;" to "&")) {
+        out = out.replace(entity, ch)
+    }
+    return out
+}
+
+private fun aiHTMLClean(html: String): String {
+    val opts = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+    var text = Regex("<(script|style|noscript|svg|head)[^>]*>.*?</\\1>", opts)
+        .replace(html, " ")
+    text = Regex("(?i)<br\\s*/?>|</(p|div|li|tr|h[1-6]|section|article)>")
+        .replace(text, "\n")
+    text = Regex("<[^>]+>").replace(text, " ")
+    text = aiDecodeEntities(text)
+    val out = mutableListOf<String>()
+    var blank = false
+    for (raw in text.split("\n")) {
+        val line = raw.split(Regex("[ \\t]+"))
+            .filter { it.isNotEmpty() }.joinToString(" ")
+        if (line.isEmpty()) {
+            if (!blank && out.isNotEmpty()) out.add("")
+            blank = true
+        } else {
+            out.add(line); blank = false
+        }
+    }
+    return out.joinToString("\n").trim()
+}
+
+private data class AIWebResult(
+    val code: Int, val text: String, val finalUrl: String, val mime: String
+)
+
+private fun aiWebGet(startUrl: String): AIWebResult {
+    var url = startUrl
+    var redirects = 0
+    while (true) {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        conn.instanceFollowRedirects = false
+        conn.connectTimeout = 30000
+        conn.readTimeout = 30000
+        conn.setRequestProperty("User-Agent",
+            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 " +
+            "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36")
+        conn.setRequestProperty("Accept",
+            "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5")
+        // Sengaja tanpa Authorization/cookie: tidak ada key atau
+        // kredensial server yang dikirim ke web.
+        val code = conn.responseCode
+        val location = conn.getHeaderField("Location")
+        if (code in 301..308 && location != null && redirects < 5) {
+            url = URL(URL(url), location).toString()
+            redirects++
+            conn.disconnect()
+            continue
+        }
+        val mime = conn.contentType ?: ""
+        val charset = Regex("charset=([A-Za-z0-9._-]+)", RegexOption.IGNORE_CASE)
+            .find(mime)?.groupValues?.get(1) ?: "UTF-8"
+        val stream = if (code >= 400) conn.errorStream else conn.inputStream
+        val bytes = ByteArrayOutputStream()
+        stream?.use { input ->
+            val buf = ByteArray(16384)
+            while (bytes.size() < 2_000_000) {
+                val n = input.read(buf)
+                if (n < 0) break
+                bytes.write(buf, 0, minOf(n, 2_000_000 - bytes.size()))
+            }
+        }
+        val text = try {
+            String(bytes.toByteArray(), charset(charset))
+        } catch (e: Exception) {
+            String(bytes.toByteArray(), Charsets.UTF_8)
+        }
+        return AIWebResult(code, text, url, mime)
+    }
+}
+
+private suspend fun aiWebSearch(query: String): String =
+    withContext(Dispatchers.IO) {
+        val q = query.trim()
+        if (q.isEmpty()) throw RemoteException("Query pencarian kosong.")
+        val url = "https://lite.duckduckgo.com/lite/?q=" +
+            java.net.URLEncoder.encode(q, "UTF-8")
+        val res = aiWebGet(url)
+        if (res.code >= 400) throw RemoteException(
+            "HTTP ${res.code} dari DuckDuckGo saat mencari \"$q\".")
+        val opts = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        var links = Regex(
+            "<a[^>]+href=[\"']([^\"']+)[\"'][^>]*class=['\"]result-link['\"][^>]*>(.*?)</a>",
+            opts).findAll(res.text).toList()
+        if (links.isEmpty()) {
+            links = Regex(
+                "<a[^>]+class=['\"]result-link['\"][^>]*href=[\"']([^\"']+)[\"'][^>]*>(.*?)</a>",
+                opts).findAll(res.text).toList()
+        }
+        val snippets = Regex(
+            "class=['\"]result-snippet['\"][^>]*>(.*?)</td>", opts)
+            .findAll(res.text).toList()
+        if (links.isEmpty()) throw RemoteException(
+            "Tidak ada hasil untuk \"$q\" (atau DuckDuckGo " +
+            "memblokir permintaan). Coba query lain.")
+        val out = StringBuilder("Hasil pencarian web: $q\n")
+        for ((i, link) in links.take(8).withIndex()) {
+            var href = link.groupValues[1].replace("&amp;", "&")
+            if (href.startsWith("//")) href = "https:$href"
+            val uddg = Regex("[?&]uddg=([^&]+)").find(href)?.groupValues?.get(1)
+            if (uddg != null) {
+                href = java.net.URLDecoder.decode(uddg, "UTF-8")
+            }
+            out.append("\n${i + 1}. ${aiHTMLClean(link.groupValues[2])}\n   $href")
+            val snippet = snippets.getOrNull(i)
+                ?.let { aiHTMLClean(it.groupValues[1]) } ?: ""
+            if (snippet.isNotEmpty()) {
+                out.append("\n   " + snippet.take(300))
+            }
+            out.append("\n")
+        }
+        out.toString().trim()
+    }
+
+private suspend fun aiWebFetch(rawUrl: String): String =
+    withContext(Dispatchers.IO) {
+        var text = rawUrl.trim()
+        if (!text.contains("://")) text = "https://$text"
+        val parsed = try { URL(text) } catch (e: Exception) { null }
+        if (parsed == null ||
+            (parsed.protocol != "http" && parsed.protocol != "https") ||
+            parsed.host.isNullOrEmpty()) {
+            throw RemoteException(
+                "URL tidak valid / hanya http(s) yang bisa dibuka: $rawUrl")
+        }
+        val res = aiWebGet(text)
+        if (res.code >= 400) throw RemoteException(
+            "HTTP ${res.code} saat membuka ${res.finalUrl}")
+        val mime = res.mime.lowercase()
+        if (mime.isNotEmpty() && !mime.contains("text/") &&
+            !mime.contains("json") && !mime.contains("xml") &&
+            !mime.contains("javascript")) {
+            throw RemoteException(
+                "Konten bukan teks (${res.mime}) di ${res.finalUrl}, " +
+                "tidak bisa dibaca sebagai teks.")
+        }
+        val opts = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        val title = Regex("<title[^>]*>(.*?)</title>", opts)
+            .find(res.text)?.groupValues?.get(1)
+            ?.let { aiHTMLClean(it) } ?: ""
+        val isHTML = mime.contains("html") ||
+            res.text.lowercase().contains("<html")
+        var cleaned = if (isHTML) aiHTMLClean(res.text) else res.text.trim()
+        if (cleaned.isEmpty()) {
+            cleaned = "(halaman kosong atau isinya butuh JavaScript)"
+        }
+        val out = StringBuilder()
+        if (title.isNotEmpty()) out.append("Judul: $title\n")
+        out.append("URL: ${res.finalUrl}\n\n")
+        if (cleaned.length > 10000) {
+            out.append(cleaned.take(10000))
+                .append("\n\n[…dipotong, total ${cleaned.length} karakter]")
+        } else {
+            out.append(cleaned)
+        }
+        out.toString()
+    }
+
 // Lampiran composer (tombol +): file/foto/video/kamera dari HP,
 // diupload ke ~/workspace/ai-workdir/ di server target saat kirim.
 data class AIAttachment(
@@ -317,8 +502,10 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
     var modelName by remember { mutableStateOf(settings.model) }
     var usage by remember { mutableStateOf(settings.usage()) }
     var dialog by remember { mutableStateOf("") }
+    // Triple(tool, detail query/url/script, deferred persetujuan)
     var approval by remember {
-        mutableStateOf<Pair<String, CompletableDeferred<Boolean>>?>(null)
+        mutableStateOf<Triple<String, String,
+            CompletableDeferred<Boolean>>?>(null)
     }
     var job by remember { mutableStateOf<Job?>(null) }
     val listState = rememberLazyListState()
@@ -448,8 +635,11 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
     fun systemPrompt(): String {
         var text = "Kamu asisten server di aplikasi MJR Files. Target server: " +
             "${server?.name ?: "-"} (${server?.detail ?: "-"}). Kamu punya alat " +
-            "run_script untuk menjalankan perintah shell di server itu. Pakai " +
-            "alat itu untuk memeriksa dan mengerjakan permintaan user, jangan " +
+            "run_script untuk menjalankan perintah shell di server itu, plus " +
+            "alat browser web_search (mencari web) dan web_fetch (membuka URL " +
+            "dan membaca teksnya) yang dijalankan dari HP untuk info terkini, " +
+            "dokumentasi, atau halaman web. Pakai alat-alat itu untuk " +
+            "memeriksa dan mengerjakan permintaan user, jangan " +
             "mengarang isi file atau hasil perintah. Perintah harus " +
             "non-interaktif dan selesai sendiri. Lampiran user ada di " +
             "/home/hatch/workspace/ai-workdir/ (AI workdir), baca lewat " +
@@ -554,12 +744,6 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                         "+ API Key, lalu muat daftar model."))
                     return@launch
                 }
-                if (server == null && !planMode) {
-                    items.add(AIItem(kind = "error", text = "Belum ada " +
-                        "server target. Pilih server dari chip di bawah " +
-                        "composer (profil SFTP/Backend)."))
-                    return@launch
-                }
                 var steps = 0
                 while (steps < 25) {
                     steps++
@@ -574,22 +758,36 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                     val body = JSONObject().put("model", settings.model)
                         .put("messages", messages)
                     if (!planMode) {
-                        body.put("tools", JSONArray().put(JSONObject()
-                            .put("type", "function")
-                            .put("function", JSONObject()
-                                .put("name", "run_script")
-                                .put("description", "Jalankan perintah " +
-                                    "shell di server target dan " +
-                                    "kembalikan outputnya.")
-                                .put("parameters", JSONObject()
-                                    .put("type", "object")
-                                    .put("properties", JSONObject()
-                                        .put("script", JSONObject()
-                                            .put("type", "string")
-                                            .put("description",
-                                                "Perintah shell non-interaktif")))
-                                    .put("required",
-                                        JSONArray().put("script"))))))
+                        fun toolDef(name: String, desc: String,
+                                    arg: String, argDesc: String) =
+                            JSONObject().put("type", "function")
+                                .put("function", JSONObject()
+                                    .put("name", name)
+                                    .put("description", desc)
+                                    .put("parameters", JSONObject()
+                                        .put("type", "object")
+                                        .put("properties", JSONObject()
+                                            .put(arg, JSONObject()
+                                                .put("type", "string")
+                                                .put("description", argDesc)))
+                                        .put("required",
+                                            JSONArray().put(arg))))
+                        body.put("tools", JSONArray()
+                            .put(toolDef("run_script",
+                                "Jalankan perintah shell di server target " +
+                                "dan kembalikan outputnya.", "script",
+                                "Perintah shell non-interaktif"))
+                            .put(toolDef("web_search",
+                                "Cari di web (DuckDuckGo, dari HP) untuk " +
+                                "info terkini atau dokumentasi. " +
+                                "Mengembalikan judul, URL, dan cuplikan " +
+                                "hasil teratas.", "query",
+                                "Kata kunci pencarian"))
+                            .put(toolDef("web_fetch",
+                                "Buka URL http(s) dari HP dan kembalikan " +
+                                "judul + teks bersih halamannya " +
+                                "(dipotong wajar).", "url",
+                                "URL halaman yang dibuka")))
                         body.put("tool_choice", "auto")
                     }
                     val base = settings.baseUrl.trim().trimEnd('/')
@@ -637,34 +835,53 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                         val call = calls.getJSONObject(i)
                         val callId = call.optString("id",
                             UUID.randomUUID().toString())
-                        val argsText = call.optJSONObject("function")
-                            ?.optString("arguments") ?: "{}"
-                        val script = try {
-                            JSONObject(argsText).optString("script")
-                        } catch (e: Exception) { "" }
-                        var item = AIItem(kind = "tool", script = script)
+                        val fn = call.optJSONObject("function")
+                        val toolName = fn?.optString("name")
+                            ?.ifBlank { "run_script" } ?: "run_script"
+                        val argsText = fn?.optString("arguments") ?: "{}"
+                        val args = try { JSONObject(argsText) }
+                            catch (e: Exception) { JSONObject() }
+                        val script = when (toolName) {
+                            "web_search" -> args.optString("query")
+                            "web_fetch" -> args.optString("url")
+                            else -> args.optString("script")
+                        }
+                        var item = AIItem(kind = "tool", tool = toolName,
+                            script = script)
                         liveTool = item
                         var output: String
                         var approved = true
                         if (settings.approvalMode != "auto" &&
-                            "run_script" !in settings.alwaysAllowedTools) {
+                            toolName !in settings.alwaysAllowedTools) {
                             liveState = "waiting"
                             val deferred = CompletableDeferred<Boolean>()
-                            approval = script to deferred
+                            approval = Triple(toolName, script, deferred)
                             approved = deferred.await()
                             approval = null
                         }
                         if (!approved) {
                             item = item.copy(output = "Dibatalkan user.",
                                 state = "cancelled")
-                            output = "User membatalkan perintah ini. " +
-                                "Jangan ulangi perintah yang sama; tanya " +
+                            output = "User membatalkan alat $toolName " +
+                                "ini. Jangan ulangi yang sama; tanya " +
                                 "atau usulkan cara lain."
                         } else {
                             liveState = "running"
                             val start = System.currentTimeMillis()
                             output = try {
-                                val out = Remote(server!!, store).run(script)
+                                val out = when (toolName) {
+                                    "web_search" -> aiWebSearch(script)
+                                    "web_fetch" -> aiWebFetch(script)
+                                    else -> {
+                                        val target = server
+                                            ?: throw RemoteException(
+                                                "Belum ada server target. " +
+                                                "Pilih server dari chip di " +
+                                                "bawah composer (profil " +
+                                                "SFTP/Backend).")
+                                        Remote(target, store).run(script)
+                                    }
+                                }
                                 item = item.copy(output = out, state = "done")
                                 out.ifEmpty { "(tidak ada output)" }
                             } catch (e: CancellationException) {
@@ -975,7 +1192,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                     Spacer(Modifier.weight(1f))
                     if (running) {
                         IconButton(onClick = {
-                            approval?.second?.complete(false)
+                            approval?.third?.complete(false)
                             job?.cancel()
                         }) {
                             Icon(Icons.Filled.Stop, contentDescription = "Stop",
@@ -1001,31 +1218,44 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         }
     }
 
-    approval?.let { (script, deferred) ->
+    approval?.let { (toolName, script, deferred) ->
         AlertDialog(
             onDismissRequest = { deferred.complete(false) },
-            title = { Text("Run this command?") },
+            title = { Text(when (toolName) {
+                "web_search" -> "Search the web?"
+                "web_fetch" -> "Fetch this URL?"
+                else -> "Run this command?"
+            }) },
             text = {
                 Column {
-                    Text(server?.name ?: "-",
+                    Text(if (toolName == "run_script")
+                            server?.name ?: "-" else "Browser (dari HP)",
                         fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(8.dp))
                     Text(script, fontFamily = FontFamily.Monospace,
                         style = MaterialTheme.typography.bodySmall)
+                    if (toolName != "run_script") {
+                        Spacer(Modifier.height(8.dp))
+                        Text("Dijalankan dari HP langsung, tanpa API " +
+                            "key dan tanpa kredensial server.",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             },
             confirmButton = {
                 Column(horizontalAlignment = Alignment.End) {
                     Button(onClick = { deferred.complete(true) }) {
-                        Text("Run (tanya setiap kali)")
+                        Text(if (toolName == "run_script")
+                            "Run (tanya setiap kali)"
+                            else "Jalankan (tanya setiap kali)")
                     }
                     TextButton(onClick = {
-                        if ("run_script" !in settings.alwaysAllowedTools) {
+                        if (toolName !in settings.alwaysAllowedTools) {
                             settings.alwaysAllowedTools =
-                                settings.alwaysAllowedTools + "run_script"
+                                settings.alwaysAllowedTools + toolName
                         }
                         deferred.complete(true)
-                    }) { Text("Selalu izinkan tool ini (run_script)") }
+                    }) { Text("Selalu izinkan tool ini ($toolName)") }
                 }
             },
             dismissButton = {
@@ -1228,11 +1458,19 @@ private fun AIToolCard(item: AIItem, liveState: String) {
             ) {
                 Surface(shape = RoundedCornerShape(8.dp),
                     color = color.copy(alpha = 0.18f)) {
-                    Icon(Icons.Filled.Terminal, contentDescription = null,
+                    Icon(when (item.tool) {
+                        "web_search" -> Icons.Filled.Search
+                        "web_fetch" -> Icons.Filled.Language
+                        else -> Icons.Filled.Terminal
+                    }, contentDescription = null,
                         tint = color, modifier = Modifier.padding(6.dp))
                 }
                 Spacer(Modifier.width(9.dp))
-                Text("Run script", fontWeight = FontWeight.Bold)
+                Text(when (item.tool) {
+                    "web_search" -> "Browser"
+                    "web_fetch" -> "Fetch URL"
+                    else -> "Run script"
+                }, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.width(8.dp))
                 Text(status,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1246,7 +1484,11 @@ private fun AIToolCard(item: AIItem, liveState: String) {
             Spacer(Modifier.height(8.dp))
             if (expanded) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Script",
+                    Text(when (item.tool) {
+                        "web_search" -> "Query"
+                        "web_fetch" -> "URL"
+                        else -> "Script"
+                    },
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.weight(1f))
                     TextButton(onClick = {
