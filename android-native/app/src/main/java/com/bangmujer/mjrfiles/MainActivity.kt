@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
@@ -46,6 +47,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 
 // ---------------------------------------------------------------------------
@@ -2238,14 +2242,117 @@ private fun middleEllipsis(text: String, max: Int = 44): String {
 }
 
 @Composable
-private fun SafetyBadge(text: String, color: Color) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(50))
-            .background(color.copy(alpha = 0.14f))
-            .padding(horizontal = 8.dp, vertical = 3.dp)
-    ) {
+private fun SafetyBadge(text: String, color: Color, onClick: (() -> Unit)? = null) {
+    val badgeModifier = Modifier
+        .clip(RoundedCornerShape(50))
+        .background(color.copy(alpha = 0.14f))
+        .let { if (onClick != null) it.clickable(onClick = onClick) else it }
+        .padding(horizontal = 8.dp, vertical = 3.dp)
+    Box(modifier = badgeModifier) {
         Text(text, style = MaterialTheme.typography.labelSmall, color = color, maxLines = 1)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Panel Cache Lokal (hanya cache di HP; VM/mount tidak disentuh)
+// ---------------------------------------------------------------------------
+
+private enum class LocalCacheKind { PRESET, CUSTOM, FOLDER, FOLDER_FILE }
+
+private data class LocalCacheTarget(
+    val kind: LocalCacheKind,
+    val title: String,
+    val presetKey: String? = null,
+    val customId: String? = null,
+    val folderId: String? = null,
+    val relativePath: String? = null
+)
+
+private data class LocalCachePreview(
+    val title: String,
+    val text: String,
+    val note: String? = null
+)
+
+private data class LocalCacheEdit(
+    val target: LocalCacheTarget,
+    val initialText: String
+)
+
+/** Tanggal cache lokal; null bila tidak ada/tidak valid (folder di prefs). */
+private fun formatCacheDate(millis: Long): String? =
+    if (millis <= 0L) null
+    else SimpleDateFormat("dd MMM yyyy HH:mm", Locale.forLanguageTag("id-ID")).format(Date(millis))
+
+/** Satu baris cache lokal di panel: nama, info, Lihat/Edit/Hapus. */
+@Composable
+private fun LocalCacheRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    indent: Boolean = false,
+    onView: (() -> Unit)? = null,
+    onEdit: (() -> Unit)? = null,
+    onDelete: (() -> Unit)? = null
+) {
+    Card(modifier = Modifier.fillMaxWidth().padding(start = if (indent) 18.dp else 0.dp)) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (onView != null) {
+                    TextButton(onClick = onView) {
+                        Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Lihat")
+                    }
+                }
+                if (onEdit != null) {
+                    TextButton(onClick = onEdit) {
+                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Edit")
+                    }
+                }
+                if (onDelete != null) {
+                    TextButton(onClick = onDelete) {
+                        Icon(
+                            Icons.Default.Delete,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Hapus", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -2386,6 +2493,14 @@ fun SafetyTemplatesScreen(
     var message by remember { mutableStateOf<String?>(null) }
     var applyMenu by remember { mutableStateOf(false) }
 
+    // Panel Cache Lokal: daftar/lihat/edit/hapus cache di HP saja.
+    var showCachePanel by remember { mutableStateOf(false) }
+    var cacheTick by remember { mutableStateOf(0) }
+    var cachePreview by remember { mutableStateOf<LocalCachePreview?>(null) }
+    var cacheEdit by remember { mutableStateOf<LocalCacheEdit?>(null) }
+    var cacheEditText by remember { mutableStateOf("") }
+    var cacheDeleteTarget by remember { mutableStateOf<LocalCacheTarget?>(null) }
+
     var systemdServiceName by remember { mutableStateOf("mjr-safety-restore.service") }
     var systemdCacheDir by remember { mutableStateOf("/var/lib/mjr-safety-cache") }
     var systemdStatusText by remember { mutableStateOf("") }
@@ -2403,6 +2518,157 @@ fun SafetyTemplatesScreen(
         folderTemplates = LocalTemplateStore.savedFolderTemplates(context)
         localFlags = SafetyBindmountPreset.entries.associate {
             it.key to LocalTemplateStore.hasLocal(context, it)
+        }
+    }
+
+    fun openCachePanel() {
+        refreshLocalState()
+        cacheTick++
+        showCachePanel = true
+    }
+
+    /** Baca isi teks cache lokal. Hasil: teks (null bila gagal/biner)
+     *  + catatan untuk ditampilkan. Hanya membaca HP, bukan VM. */
+    fun loadCacheText(target: LocalCacheTarget): Pair<String?, String?> {
+        return when (target.kind) {
+            LocalCacheKind.PRESET -> {
+                val preset = SafetyBindmountPreset.entries.firstOrNull { it.key == target.presetKey }
+                    ?: return null to "Preset tidak dikenal."
+                val text = LocalTemplateStore.load(context, preset)
+                if (text == null) null to "Cache lokal ${preset.fileName} kosong."
+                else text to null
+            }
+            LocalCacheKind.CUSTOM -> {
+                val item = customFiles.firstOrNull { it.id == target.customId }
+                    ?: return null to "File bebas tidak ditemukan di cache lokal."
+                val bytes = LocalTemplateStore.loadCustom(context, item)
+                    ?: return null to "Cache lokal ${item.fileName} hilang."
+                if (bytes.contains(0)) {
+                    null to "File biner (${formatSize(bytes.size.toLong())}); " +
+                        "tidak bisa dilihat/diedit sebagai teks."
+                } else {
+                    String(bytes, Charsets.UTF_8) to null
+                }
+            }
+            LocalCacheKind.FOLDER -> {
+                val folder = folderTemplates.firstOrNull { it.id == target.folderId }
+                    ?: return null to "Folder tidak ditemukan di cache lokal."
+                val listing = folder.files.joinToString("\n") { file ->
+                    "${file.relativePath} · ${formatSize(LocalTemplateStore.folderFileSizeBytes(file))}"
+                }
+                listing to "Daftar file di cache folder lokal. " +
+                    "Lihat/Edit per file dari daftar di panel."
+            }
+            LocalCacheKind.FOLDER_FILE -> {
+                val folder = folderTemplates.firstOrNull { it.id == target.folderId }
+                    ?: return null to "Folder tidak ditemukan di cache lokal."
+                val file = folder.files.firstOrNull { it.relativePath == target.relativePath }
+                    ?: return null to "File tidak ditemukan di cache folder lokal."
+                file.content to null
+            }
+        }
+    }
+
+    /** Lihat saja: preview read-only, tidak mengubah apa pun. */
+    fun viewCache(target: LocalCacheTarget) {
+        val (text, note) = loadCacheText(target)
+        if (text == null) {
+            // Biner/kosong: catatan jadi isi preview, bukan dobel.
+            cachePreview = LocalCachePreview(
+                title = target.title,
+                text = note ?: "Cache lokal kosong."
+            )
+            return
+        }
+        val limit = 200_000
+        cachePreview = if (text.length > limit) {
+            LocalCachePreview(
+                title = target.title,
+                text = text.take(limit),
+                note = listOfNotNull(
+                    note,
+                    "Preview dipotong di $limit karakter pertama dari ${text.length} karakter."
+                ).joinToString("\n")
+            )
+        } else {
+            LocalCachePreview(title = target.title, text = text, note = note)
+        }
+    }
+
+    /** Edit langsung: buka editor teks berisi cache lokal saat ini. */
+    fun editCache(target: LocalCacheTarget) {
+        val (text, note) = loadCacheText(target)
+        if (text == null) {
+            error = note ?: "Cache lokal tidak bisa diedit."
+            message = null
+            return
+        }
+        if (text.length > 2_000_000) {
+            error = "Cache ${target.title} terlalu besar untuk editor teks " +
+                "(${formatSize(text.length.toLong())}). Impor ulang file untuk menggantinya."
+            message = null
+            return
+        }
+        cacheEdit = LocalCacheEdit(target = target, initialText = text)
+        cacheEditText = text
+    }
+
+    /** Simpan editor ke cache lokal saja (file preset/custom, prefs folder). */
+    fun saveCacheEdit() {
+        val edit = cacheEdit ?: return
+        val target = edit.target
+        val ok = when (target.kind) {
+            LocalCacheKind.PRESET -> SafetyBindmountPreset.entries
+                .firstOrNull { it.key == target.presetKey }
+                ?.let { LocalTemplateStore.savePresetText(context, it, cacheEditText) } ?: false
+            LocalCacheKind.CUSTOM -> customFiles.firstOrNull { it.id == target.customId }
+                ?.let { LocalTemplateStore.saveCustomText(context, it, cacheEditText) } ?: false
+            LocalCacheKind.FOLDER_FILE -> {
+                val folderId = target.folderId
+                val relativePath = target.relativePath
+                if (folderId == null || relativePath == null) false
+                else LocalTemplateStore.updateFolderFile(context, folderId, relativePath, cacheEditText)
+            }
+            LocalCacheKind.FOLDER -> false
+        }
+        if (ok) {
+            cacheEdit = null
+            refreshLocalState()
+            cacheTick++
+            error = null
+            message = "Cache lokal ${target.title} disimpan di HP. VM/mount tidak diubah."
+        } else {
+            error = "Gagal menyimpan cache lokal ${target.title}."
+            message = null
+        }
+    }
+
+    /** Hapus cache lokal saja; file/mount di VM tidak disentuh. */
+    fun deleteCache(target: LocalCacheTarget) {
+        val ok = when (target.kind) {
+            LocalCacheKind.PRESET -> SafetyBindmountPreset.entries
+                .firstOrNull { it.key == target.presetKey }
+                ?.let { LocalTemplateStore.deletePreset(context, it) } ?: false
+            LocalCacheKind.CUSTOM -> customFiles.firstOrNull { it.id == target.customId }
+                ?.let { LocalTemplateStore.deleteCustom(context, it); true } ?: false
+            LocalCacheKind.FOLDER -> folderTemplates.firstOrNull { it.id == target.folderId }
+                ?.let { LocalTemplateStore.deleteFolderTemplate(context, it); true } ?: false
+            LocalCacheKind.FOLDER_FILE -> {
+                val folderId = target.folderId
+                val relativePath = target.relativePath
+                if (folderId == null || relativePath == null) false
+                else LocalTemplateStore.deleteFolderFile(context, folderId, relativePath)
+            }
+        }
+        cacheDeleteTarget = null
+        refreshLocalState()
+        cacheTick++
+        if (ok) {
+            error = null
+            message = "Cache lokal ${target.title} dihapus dari HP. VM/mount tidak disentuh."
+        } else {
+            error = "Gagal menghapus cache lokal ${target.title}."
+            message = null
         }
     }
 
@@ -3100,15 +3366,18 @@ fun SafetyTemplatesScreen(
                             SafetyBadge(
                                 "Cache preset $cacheCount/${SafetyBindmountPreset.entries.size}",
                                 if (cacheCount > 0) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurfaceVariant
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                onClick = { openCachePanel() }
                             )
                             SafetyBadge(
                                 "Folder ${folderTemplates.size}",
-                                MaterialTheme.colorScheme.onSurfaceVariant
+                                MaterialTheme.colorScheme.onSurfaceVariant,
+                                onClick = { openCachePanel() }
                             )
                             SafetyBadge(
                                 "File bebas ${customFiles.size}",
-                                MaterialTheme.colorScheme.onSurfaceVariant
+                                MaterialTheme.colorScheme.onSurfaceVariant,
+                                onClick = { openCachePanel() }
                             )
                         }
                     }
@@ -3142,6 +3411,46 @@ fun SafetyTemplatesScreen(
                         modifier = Modifier.weight(1f),
                         onClick = { customImporter.launch(arrayOf("*/*")) }
                     )
+                }
+            }
+
+            // Panel Cache Lokal: lihat/edit/hapus cache di HP saja.
+            item {
+                Card(onClick = { openCachePanel() }, enabled = !busy) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier.size(40.dp).clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Default.Storage,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Cache Lokal", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                if (cacheCount == 0 && customFiles.isEmpty() && folderTemplates.isEmpty())
+                                    "Cache Kosong — ketuk untuk impor"
+                                else
+                                    "Cache Ada: $cacheCount preset · ${customFiles.size} file bebas · " +
+                                        "${folderTemplates.size} folder — ketuk untuk lihat/edit/hapus di HP",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Icon(
+                            Icons.Default.ChevronRight,
+                            contentDescription = "Buka panel Cache Lokal",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
 
@@ -3275,7 +3584,8 @@ fun SafetyTemplatesScreen(
                             SafetyBadge(
                                 if (hasLocal) "Cache Ada" else "Cache Kosong",
                                 if (hasLocal) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.error,
+                                onClick = { openCachePanel() }
                             )
                             SafetyBadge(
                                 when {
@@ -3391,7 +3701,8 @@ fun SafetyTemplatesScreen(
                             )
                             SafetyBadge(
                                 "Cache ${folder.files.size} file",
-                                MaterialTheme.colorScheme.primary
+                                MaterialTheme.colorScheme.primary,
+                                onClick = { openCachePanel() }
                             )
                             SafetyBadge(
                                 when {
@@ -3518,7 +3829,11 @@ fun SafetyTemplatesScreen(
                                 if (vm?.mounted == true) Color(0xFF2E9E4F)
                                 else MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            SafetyBadge("Cache Ada", MaterialTheme.colorScheme.primary)
+                            SafetyBadge(
+                                "Cache Ada",
+                                MaterialTheme.colorScheme.primary,
+                                onClick = { openCachePanel() }
+                            )
                             SafetyBadge(
                                 when {
                                     vm == null -> "Path Belum dicek"
@@ -3773,6 +4088,384 @@ fun SafetyTemplatesScreen(
                 }
             },
             confirmButton = { TextButton(onClick = { browseFor = null }) { Text("Batal") } }
+        )
+    }
+
+    // Panel Cache Lokal (dialog layar penuh): hanya cache di HP ini.
+    if (showCachePanel) {
+        // Dibaca supaya panel ikut recompose setelah impor/edit/hapus.
+        val tick = cacheTick
+        val presetCaches = remember(tick, localFlags) {
+            SafetyBindmountPreset.entries.mapNotNull { preset ->
+                LocalTemplateStore.presetCacheInfo(context, preset)?.let { preset to it }
+            }
+        }
+        val customInfos = remember(tick, customFiles) {
+            customFiles.associate { it.id to LocalTemplateStore.customCacheInfo(context, it) }
+        }
+        val folderSizes = remember(tick, folderTemplates) {
+            folderTemplates.associate { it.id to LocalTemplateStore.folderCacheSizeBytes(it) }
+        }
+        val cacheIsEmpty = presetCaches.isEmpty() && customFiles.isEmpty() &&
+            folderTemplates.isEmpty()
+        Dialog(
+            onDismissRequest = { showCachePanel = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(modifier = Modifier.fillMaxSize()) {
+                Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Storage,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Cache Lokal", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "Hanya cache di HP ini. Lihat/edit/hapus di sini " +
+                                    "tidak menyentuh VM atau mount.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(onClick = { showCachePanel = false }) {
+                            Icon(Icons.Default.Close, contentDescription = "Tutup panel Cache Lokal")
+                        }
+                    }
+                    error?.let { text ->
+                        Text(
+                            text,
+                            modifier = Modifier.padding(top = 6.dp),
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                    message?.let { text ->
+                        Text(
+                            text,
+                            modifier = Modifier.padding(top = 6.dp),
+                            color = Color(0xFF2E9E4F),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize().padding(top = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (cacheIsEmpty) {
+                            item {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Storage,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(48.dp)
+                                    )
+                                    Text(
+                                        "Cache lokal masih kosong",
+                                        style = MaterialTheme.typography.titleSmall
+                                    )
+                                    Text(
+                                        "Belum ada cache preset, file bebas, atau folder di HP ini. " +
+                                            "Impor dulu untuk mengisi cache lokal.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    Button(onClick = { presetImporter.launch(arrayOf("*/*")) }) {
+                                        Icon(
+                                            Icons.Default.Description,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Impor Preset .md")
+                                    }
+                                    OutlinedButton(onClick = { folderImporter.launch(null) }) {
+                                        Icon(
+                                            Icons.Default.FolderOpen,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Impor Folder")
+                                    }
+                                    OutlinedButton(onClick = { customImporter.launch(arrayOf("*/*")) }) {
+                                        Icon(
+                                            Icons.Default.NoteAdd,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Impor File Apa Saja")
+                                    }
+                                }
+                            }
+                        }
+
+                        if (presetCaches.isNotEmpty()) {
+                            item { SafetySectionTitle("Preset", presetCaches.size) }
+                            items(presetCaches, key = { "cache-preset-" + it.first.key }) { (preset, info) ->
+                                val target = LocalCacheTarget(
+                                    kind = LocalCacheKind.PRESET,
+                                    title = preset.fileName,
+                                    presetKey = preset.key
+                                )
+                                val dateText = formatCacheDate(info.lastModified)
+                                val targetPath = currentPath(preset)
+                                LocalCacheRow(
+                                    icon = Icons.Default.Description,
+                                    title = preset.fileName,
+                                    subtitle = "Preset · Cache Ada · ${formatSize(info.sizeBytes)}" +
+                                        (if (dateText != null) " · $dateText" else "") +
+                                        (if (targetPath.isNotBlank())
+                                            "\nTarget: ${middleEllipsis(targetPath, 52)}" else ""),
+                                    onView = { viewCache(target) },
+                                    onEdit = { editCache(target) },
+                                    onDelete = { cacheDeleteTarget = target }
+                                )
+                            }
+                        }
+
+                        if (customFiles.isNotEmpty()) {
+                            item { SafetySectionTitle("File Bebas", customFiles.size) }
+                            items(customFiles, key = { "cache-custom-" + it.id }) { item ->
+                                val info = customInfos[item.id]
+                                val target = LocalCacheTarget(
+                                    kind = LocalCacheKind.CUSTOM,
+                                    title = item.fileName,
+                                    customId = item.id
+                                )
+                                val dateText = info?.let { formatCacheDate(it.lastModified) }
+                                LocalCacheRow(
+                                    icon = Icons.Default.InsertDriveFile,
+                                    title = item.fileName,
+                                    subtitle = if (info == null) {
+                                        "File bebas · Cache Kosong (file cache hilang)"
+                                    } else {
+                                        "File bebas · Cache Ada · ${formatSize(info.sizeBytes)}" +
+                                            (if (dateText != null) " · $dateText" else "") +
+                                            (if (item.targetPath.isNotBlank())
+                                                "\nTarget: ${middleEllipsis(item.targetPath, 52)}" else "")
+                                    },
+                                    onView = if (info != null) ({ viewCache(target) }) else null,
+                                    onEdit = if (info != null) ({ editCache(target) }) else null,
+                                    onDelete = { cacheDeleteTarget = target }
+                                )
+                            }
+                        }
+
+                        if (folderTemplates.isNotEmpty()) {
+                            item { SafetySectionTitle("Folder", folderTemplates.size) }
+                            for (folder in folderTemplates) {
+                                item(key = "cache-folder-" + folder.id) {
+                                    val target = LocalCacheTarget(
+                                        kind = LocalCacheKind.FOLDER,
+                                        title = folder.name,
+                                        folderId = folder.id
+                                    )
+                                    LocalCacheRow(
+                                        icon = Icons.Default.Folder,
+                                        title = folder.name,
+                                        subtitle = "Folder · Cache ${folder.files.size} file · " +
+                                            formatSize(folderSizes[folder.id] ?: 0L) +
+                                            (if (folder.targetPath.isNotBlank())
+                                                "\nTarget: ${middleEllipsis(folder.targetPath, 52)}" else ""),
+                                        onView = { viewCache(target) },
+                                        onDelete = { cacheDeleteTarget = target }
+                                    )
+                                }
+                                items(
+                                    folder.files,
+                                    key = { "cache-folderfile-" + folder.id + "-" + it.relativePath }
+                                ) { file ->
+                                    val target = LocalCacheTarget(
+                                        kind = LocalCacheKind.FOLDER_FILE,
+                                        title = folder.name + "/" + file.relativePath,
+                                        folderId = folder.id,
+                                        relativePath = file.relativePath
+                                    )
+                                    LocalCacheRow(
+                                        icon = Icons.Default.Description,
+                                        title = file.relativePath,
+                                        subtitle = "File folder · " +
+                                            formatSize(LocalTemplateStore.folderFileSizeBytes(file)),
+                                        indent = true,
+                                        onView = { viewCache(target) },
+                                        onEdit = { editCache(target) },
+                                        onDelete = { cacheDeleteTarget = target }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Preview cache lokal: read-only saja.
+    cachePreview?.let { preview ->
+        Dialog(
+            onDismissRequest = { cachePreview = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(modifier = Modifier.fillMaxSize()) {
+                Column(
+                    modifier = Modifier.fillMaxSize().padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Visibility,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                preview.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                "Preview cache lokal (read-only)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(onClick = { cachePreview = null }) {
+                            Icon(Icons.Default.Close, contentDescription = "Tutup preview")
+                        }
+                    }
+                    preview.note?.let { note ->
+                        Text(
+                            note,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    key(preview.title) {
+                        SelectionContainer(modifier = Modifier.weight(1f)) {
+                            Text(
+                                preview.text.ifEmpty { "(kosong)" },
+                                modifier = Modifier.fillMaxSize()
+                                    .verticalScroll(rememberScrollState()),
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = { cachePreview = null },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Tutup") }
+                }
+            }
+        }
+    }
+
+    // Editor teks cache lokal: simpan hanya ke HP.
+    cacheEdit?.let { edit ->
+        Dialog(
+            onDismissRequest = { cacheEdit = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(modifier = Modifier.fillMaxSize()) {
+                Column(
+                    modifier = Modifier.fillMaxSize().padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Edit,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                edit.target.title +
+                                    if (cacheEditText != edit.initialText) " •" else "",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                "Edit cache lokal — simpan hanya ke HP, VM/mount tidak diubah.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(onClick = { cacheEdit = null }) {
+                            Icon(Icons.Default.Close, contentDescription = "Tutup editor cache lokal")
+                        }
+                    }
+                    OutlinedTextField(
+                        value = cacheEditText,
+                        onValueChange = { cacheEditText = it },
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp),
+                        placeholder = { Text("Isi cache lokal") }
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = { cacheEdit = null },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Batal") }
+                        Button(
+                            onClick = { saveCacheEdit() },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Simpan ke Cache Lokal")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Konfirmasi hapus: hanya cache lokal di HP.
+    cacheDeleteTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { cacheDeleteTarget = null },
+            title = { Text("Hapus cache lokal?") },
+            text = {
+                Text(
+                    "Cache lokal ${target.title} akan dihapus dari HP ini saja. " +
+                        "File di VM, mount/bindmount, dan path tujuan tidak disentuh."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { deleteCache(target) }) {
+                    Text("Hapus Cache Lokal", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { cacheDeleteTarget = null }) { Text("Batal") }
+            }
         )
     }
 }

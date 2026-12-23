@@ -127,6 +127,12 @@ data class FolderTemplateImport(
     val skipped: List<String>
 )
 
+/** Info cache lokal satu file di HP (ukuran + waktu ubah terakhir). */
+data class LocalCacheFileInfo(
+    val sizeBytes: Long,
+    val lastModified: Long
+)
+
 fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
 
 fun formatSize(bytes: Long): String {
@@ -199,6 +205,36 @@ object LocalTemplateStore {
     }
 
     fun hasLocal(context: Context, preset: SafetyBindmountPreset): Boolean = load(context, preset) != null
+
+    /** Tulis file cache lokal atomik (tmp + rename) supaya edit yang
+     *  gagal di tengah tidak merusak cache lama. Hanya file di HP. */
+    private fun writeCacheFileAtomically(target: File, bytes: ByteArray): Boolean {
+        return try {
+            val tmp = File(target.parentFile, target.name + ".tmp")
+            tmp.writeBytes(bytes)
+            if (target.exists()) target.delete()
+            tmp.renameTo(target) || target.exists()
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun cacheFileInfo(file: File): LocalCacheFileInfo? =
+        if (file.exists()) LocalCacheFileInfo(file.length(), file.lastModified()) else null
+
+    /** Info cache preset di HP; null bila cache kosong. */
+    fun presetCacheInfo(context: Context, preset: SafetyBindmountPreset): LocalCacheFileInfo? =
+        cacheFileInfo(File(dir(context), preset.fileName))
+
+    /** Simpan hasil edit teks ke cache preset lokal saja (VM tidak disentuh). */
+    fun savePresetText(context: Context, preset: SafetyBindmountPreset, text: String): Boolean =
+        writeCacheFileAtomically(File(dir(context), preset.fileName), text.toByteArray(Charsets.UTF_8))
+
+    /** Hapus cache preset lokal saja; path tujuan tersimpan tetap ada. */
+    fun deletePreset(context: Context, preset: SafetyBindmountPreset): Boolean {
+        val file = File(dir(context), preset.fileName)
+        return !file.exists() || file.delete()
+    }
 
     fun savedTargetPaths(context: Context): Map<String, String> {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -274,6 +310,14 @@ object LocalTemplateStore {
         saveCustomItems(context, savedCustomItems(context).filter { it.id != item.id })
     }
 
+    /** Info cache file bebas di HP; null bila file cache hilang. */
+    fun customCacheInfo(context: Context, item: CustomTemplateItem): LocalCacheFileInfo? =
+        cacheFileInfo(File(customDir(context), item.id))
+
+    /** Simpan hasil edit teks ke cache file bebas lokal saja. */
+    fun saveCustomText(context: Context, item: CustomTemplateItem, text: String): Boolean =
+        writeCacheFileAtomically(File(customDir(context), item.id), text.toByteArray(Charsets.UTF_8))
+
     // ---------- Folder template (impor folder utuh) ----------
 
     fun savedFolderTemplates(context: Context): List<FolderTemplateItem> {
@@ -314,6 +358,55 @@ object LocalTemplateStore {
 
     fun deleteFolderTemplate(context: Context, item: FolderTemplateItem) {
         saveFolderTemplates(context, savedFolderTemplates(context).filter { it.id != item.id })
+    }
+
+    /** Ukuran cache satu file folder (isi tersimpan di prefs sebagai teks). */
+    fun folderFileSizeBytes(file: ScriptFile): Long =
+        file.content.toByteArray(Charsets.UTF_8).size.toLong()
+
+    /** Ukuran total cache folder lokal (jumlah semua file di prefs). */
+    fun folderCacheSizeBytes(item: FolderTemplateItem): Long =
+        item.files.sumOf { folderFileSizeBytes(it) }
+
+    /** Simpan hasil edit satu file folder ke cache lokal (prefs) saja. */
+    fun updateFolderFile(
+        context: Context,
+        folderId: String,
+        relativePath: String,
+        content: String
+    ): Boolean {
+        val folders = savedFolderTemplates(context)
+        var found = false
+        val updated = folders.map { folder ->
+            if (folder.id != folderId) folder
+            else folder.copy(files = folder.files.map { file ->
+                if (file.relativePath == relativePath) {
+                    found = true
+                    file.copy(content = content)
+                } else file
+            })
+        }
+        if (!found) return false
+        saveFolderTemplates(context, updated)
+        return true
+    }
+
+    /** Hapus satu file dari cache folder lokal (prefs) saja; folder
+     *  ikut terhapus bila file terakhirnya yang dihapus. */
+    fun deleteFolderFile(context: Context, folderId: String, relativePath: String): Boolean {
+        val folders = savedFolderTemplates(context)
+        var found = false
+        val updated = folders.mapNotNull { folder ->
+            if (folder.id != folderId) folder
+            else {
+                val remaining = folder.files.filter { it.relativePath != relativePath }
+                if (remaining.size != folder.files.size) found = true
+                if (remaining.isEmpty()) null else folder.copy(files = remaining)
+            }
+        }
+        if (!found) return false
+        saveFolderTemplates(context, updated)
+        return true
     }
 
     /**

@@ -429,6 +429,198 @@ struct SafetyFolderTemplate: Codable {
     var targetPath: String = ""
 }
 
+// MARK: - Panel Cache Lokal
+
+// Fokus panel cache lokal: dibuka dari kartu Cache Lokal (all) atau
+// dari badge Cache Ada/Kosong di kartu preset/custom/folder.
+private enum LocalCacheFocus: Identifiable {
+    case all
+    case preset(SafetyBindmountPreset)
+    case custom(String)
+    case folder
+
+    var id: String {
+        switch self {
+        case .all: return "all"
+        case .preset(let p): return "preset:\(p.rawValue)"
+        case .custom(let id): return "custom:\(id)"
+        case .folder: return "folder"
+        }
+    }
+}
+
+// Satu item cache lokal yang bisa dilihat/diedit/dihapus dari panel.
+// folder = folder template utuh (hapus saja); edit folder per file
+// lewat folderFile(relativePath).
+private enum LocalCacheEntry: Identifiable {
+    case preset(SafetyBindmountPreset)
+    case custom(CustomTemplateItem)
+    case folderFile(String)
+    case folder(String)
+
+    var id: String {
+        switch self {
+        case .preset(let p): return "preset:\(p.rawValue)"
+        case .custom(let item): return "custom:\(item.id)"
+        case .folderFile(let path): return "folderFile:\(path)"
+        case .folder: return "folder"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .preset(let p): return p.title
+        case .custom(let item): return item.fileName
+        case .folderFile(let path): return path
+        case .folder(let name): return name
+        }
+    }
+}
+
+// Simpan/hapus/info cache lokal untuk panel. Hanya menyentuh file di
+// HP (Application Support/SafetyTemplates), tidak pernah VM/mount.
+extension LocalTemplateStore {
+    static func presetCacheURL(
+        _ preset: SafetyBindmountPreset
+    ) -> URL? {
+        try? dir().appendingPathComponent(preset.title.lowercased())
+    }
+
+    static func saveLocal(
+        _ text: String, for preset: SafetyBindmountPreset
+    ) throws {
+        let folder = try dir()
+        try Data(text.utf8).write(
+            to: folder.appendingPathComponent(preset.title.lowercased()),
+            options: .atomic)
+    }
+
+    static func deleteLocal(_ preset: SafetyBindmountPreset) {
+        if let url = presetCacheURL(preset) {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    static func customCacheURL(_ item: CustomTemplateItem) -> URL? {
+        try? customCacheDir()
+            .appendingPathComponent("\(item.id)_\(item.fileName)")
+    }
+
+    static func saveCustomText(
+        _ text: String, for item: CustomTemplateItem
+    ) throws {
+        let folder = try customCacheDir()
+        try Data(text.utf8).write(
+            to: folder.appendingPathComponent(
+                "\(item.id)_\(item.fileName)"),
+            options: .atomic)
+    }
+
+    static func cacheInfo(
+        at url: URL?
+    ) -> (size: Int64, modified: Date?)? {
+        guard let url,
+              let attrs = try? FileManager.default
+                  .attributesOfItem(atPath: url.path)
+        else { return nil }
+        let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+        return (size, attrs[.modificationDate] as? Date)
+    }
+}
+
+// Preview isi cache lokal, read-only.
+private struct LocalCachePreviewView: View {
+    let title: String
+    let text: String?
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                Text(previewText)
+                    .font(.caption.monospaced())
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding()
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Tutup") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private var previewText: String {
+        guard let text else {
+            return "Isi cache bukan teks UTF-8, tidak bisa ditampilkan."
+        }
+        return text.isEmpty ? "(kosong)" : text
+    }
+}
+
+// Edit isi cache lokal langsung; Simpan hanya menulis cache di HP.
+private struct LocalCacheEditorView: View {
+    let title: String
+    let onSave: (String) throws -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var text: String
+    @State private var error: String?
+
+    init(title: String, initialText: String,
+         onSave: @escaping (String) throws -> Void) {
+        self.title = title
+        self.onSave = onSave
+        _text = State(initialValue: initialText)
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Simpan hanya ke cache lokal di HP. VM/mount tidak berubah — pakai Timpa/Apply untuk mengirim.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal)
+                    .padding(.top, 8)
+                if let error {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .padding(.horizontal)
+                }
+                TextEditor(text: $text)
+                    .font(.caption.monospaced())
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .padding(.horizontal, 4)
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Batal") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Simpan ke Cache Lokal") { save() }
+                }
+            }
+        }
+    }
+
+    private func save() {
+        do {
+            try onSave(text)
+            dismiss()
+        } catch {
+            self.error = "Gagal simpan: \(error.localizedDescription)"
+        }
+    }
+}
+
 struct SafetyTemplatesSheet: View {
     let remote: Remote
     let onDone: (String) -> Void
@@ -455,6 +647,13 @@ struct SafetyTemplatesSheet: View {
     @State private var systemdServiceName = "mjr-safety-restore.service"
     @State private var systemdCacheDir = "/var/lib/mjr-safety-cache"
     @State private var systemdStatusText = ""
+
+    @State private var cachePanelFocus: LocalCacheFocus?
+    @State private var cachePreview: LocalCacheEntry?
+    @State private var cacheEdit: LocalCacheEntry?
+    @State private var cacheDelete: LocalCacheEntry?
+    @State private var cachePanelMessage: String?
+    @State private var cacheRefreshTick = 0
 
     @State private var browseTarget: BrowseTarget?
     @State private var browsePath = "/"
@@ -483,9 +682,14 @@ struct SafetyTemplatesSheet: View {
                                 ? "Mounted \(items.filter { $0.mounted }.count)/\(items.count)"
                                 : "Mounted —",
                             items.contains { $0.mounted } ? .green : .secondary)
-                        statusBadge(
-                            "Cache \(localFlags.values.filter { $0 }.count)/\(SafetyBindmountPreset.allCases.count)",
-                            localFlags.values.contains(true) ? .blue : .secondary)
+                        Button {
+                            openCachePanel(.all)
+                        } label: {
+                            statusBadge(
+                                "Cache \(localFlags.values.filter { $0 }.count)/\(SafetyBindmountPreset.allCases.count)",
+                                localFlags.values.contains(true) ? .blue : .secondary)
+                        }
+                        .buttonStyle(.plain)
                         Spacer()
                         Menu {
                             Button("Simpan Semua Path Preset") {
@@ -513,6 +717,39 @@ struct SafetyTemplatesSheet: View {
                     }
                 } header: {
                     Text("Status")
+                }
+
+                // Kartu Cache Lokal: tap membuka panel daftar cache.
+                Section {
+                    Button {
+                        openCachePanel(.all)
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "internaldrive.fill")
+                                .foregroundStyle(.blue)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(hasAnyLocalCache
+                                        ? "Cache lokal: Ada"
+                                        : "Cache lokal: Kosong")
+                                    .font(.subheadline.bold())
+                                    .foregroundStyle(.primary)
+                                Text("Preset \(presetCacheCount)/\(SafetyBindmountPreset.allCases.count) · File bebas \(customCacheCount) · Folder \(folderTemplate.files.isEmpty ? "kosong" : "\(folderTemplate.files.count) file")")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            statusBadge(hasAnyLocalCache ? "Ada" : "Kosong",
+                                        hasAnyLocalCache ? .blue : .secondary)
+                            Image(systemName: "chevron.right")
+                                .font(.caption.bold())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                } header: {
+                    Text("Cache Lokal")
+                } footer: {
+                    Text("Lihat, edit, atau hapus cache di HP ini. Tidak menyentuh VM/mount.")
                 }
 
                 // Aksi utama: tiga kartu impor.
@@ -584,8 +821,13 @@ struct SafetyTemplatesSheet: View {
                                         status?.mounted == true
                                             ? .green : .secondary)
                                 }
-                                statusBadge(hasLocal ? "Cache Ada" : "Cache Kosong",
-                                            hasLocal ? .blue : .secondary)
+                                Button {
+                                    openCachePanel(.preset(preset))
+                                } label: {
+                                    statusBadge(hasLocal ? "Cache Ada" : "Cache Kosong",
+                                                hasLocal ? .blue : .secondary)
+                                }
+                                .buttonStyle(.plain)
                                 pathBadge(check)
                             }
                             TextField("Path tujuan di VM",
@@ -631,6 +873,12 @@ struct SafetyTemplatesSheet: View {
                 // Kartu folder template.
                 Section("Folder Template") {
                     if folderTemplate.files.isEmpty {
+                        Button {
+                            openCachePanel(.folder)
+                        } label: {
+                            statusBadge("Cache Kosong", .secondary)
+                        }
+                        .buttonStyle(.plain)
                         Text("Belum ada folder diimpor. Impor Folder membaca file teks (≤2 MB) termasuk subfolder.")
                             .font(.caption).foregroundStyle(.secondary)
                         Button {
@@ -649,6 +897,12 @@ struct SafetyTemplatesSheet: View {
                                     .lineLimit(1)
                                     .truncationMode(.middle)
                                 Spacer()
+                                Button {
+                                    openCachePanel(.folder)
+                                } label: {
+                                    statusBadge("Cache Ada", .blue)
+                                }
+                                .buttonStyle(.plain)
                                 statusBadge("\(folderTemplate.files.count) file",
                                             .orange)
                             }
@@ -746,11 +1000,16 @@ struct SafetyTemplatesSheet: View {
                                 Spacer()
                             }
                             HStack(spacing: 6) {
-                                statusBadge(
-                                    LocalTemplateStore.hasCustomLocal(item)
-                                        ? "Cache Ada" : "Cache Kosong",
-                                    LocalTemplateStore.hasCustomLocal(item)
-                                        ? .blue : .secondary)
+                                Button {
+                                    openCachePanel(.custom(item.id))
+                                } label: {
+                                    statusBadge(
+                                        LocalTemplateStore.hasCustomLocal(item)
+                                            ? "Cache Ada" : "Cache Kosong",
+                                        LocalTemplateStore.hasCustomLocal(item)
+                                            ? .blue : .secondary)
+                                }
+                                .buttonStyle(.plain)
                                 pathBadge(check)
                             }
                             TextField("Path tujuan di VM (bebas)",
@@ -905,6 +1164,14 @@ struct SafetyTemplatesSheet: View {
                     .navigationTitle("Pilih · \(target.title)")
                 }
             }
+            // Sheet panel cache di background: view ini sudah punya
+            // .sheet ls di atas, dua sheet di view yang sama bentrok.
+            .background {
+                Color.clear
+                    .sheet(item: $cachePanelFocus) { focus in
+                        cachePanelView(focus: focus)
+                    }
+            }
             .overlay {
                 if busy && items.isEmpty && customFiles.isEmpty { ProgressView() }
             }
@@ -995,6 +1262,463 @@ struct SafetyTemplatesSheet: View {
             .padding(.vertical, 6)
         }
         .buttonStyle(.bordered)
+    }
+
+    // MARK: - Panel Cache Lokal
+
+    private var presetCacheCount: Int {
+        localFlags.values.filter { $0 }.count
+    }
+
+    private var customCacheCount: Int {
+        customFiles.filter {
+            LocalTemplateStore.hasCustomLocal($0)
+        }.count
+    }
+
+    private var hasAnyLocalCache: Bool {
+        presetCacheCount > 0 || customCacheCount > 0
+            || !folderTemplate.files.isEmpty
+    }
+
+    private func openCachePanel(_ focus: LocalCacheFocus) {
+        cachePanelMessage = nil
+        cachePanelFocus = focus
+    }
+
+    // Segarkan flag cache preset + paksa panel membaca ulang file
+    // lokal (ukuran/tanggal) tanpa menyentuh state path yang belum
+    // disimpan user.
+    private func refreshCacheFlags() {
+        localFlags = Dictionary(uniqueKeysWithValues:
+            SafetyBindmountPreset.allCases.map {
+                ($0.rawValue, LocalTemplateStore.hasLocal($0))
+            })
+        cacheRefreshTick += 1
+    }
+
+    private func cacheInfoText(
+        _ info: (size: Int64, modified: Date?)?
+    ) -> String {
+        guard let info else { return "Belum ada cache lokal" }
+        let size = ByteCountFormatter.string(
+            fromByteCount: info.size, countStyle: .file)
+        if let modified = info.modified {
+            return "\(size) · diubah \(modified.formatted(date: .abbreviated, time: .shortened))"
+        }
+        return size
+    }
+
+    private func cacheText(for entry: LocalCacheEntry) -> String? {
+        switch entry {
+        case .preset(let preset):
+            return LocalTemplateStore.load(preset)
+        case .custom(let item):
+            guard let data = LocalTemplateStore.loadCustomData(item)
+            else { return nil }
+            return String(data: data, encoding: .utf8)
+        case .folderFile(let path):
+            return folderTemplate.files
+                .first(where: { $0.relativePath == path })?.content
+        case .folder:
+            return nil
+        }
+    }
+
+    private func openCacheEditor(_ entry: LocalCacheEntry) {
+        guard cacheText(for: entry) != nil else {
+            cachePanelMessage =
+                "Isi \(entry.title) bukan teks UTF-8, tidak bisa diedit."
+            return
+        }
+        cacheEdit = entry
+    }
+
+    // Simpan hasil edit hanya ke cache lokal HP.
+    private func saveCacheText(
+        _ text: String, for entry: LocalCacheEntry
+    ) throws {
+        switch entry {
+        case .preset(let preset):
+            try LocalTemplateStore.saveLocal(text, for: preset)
+        case .custom(let item):
+            try LocalTemplateStore.saveCustomText(text, for: item)
+        case .folderFile(let path):
+            guard let idx = folderTemplate.files
+                .firstIndex(where: { $0.relativePath == path })
+            else {
+                throw RemoteError.message(
+                    "File \(path) tidak ditemukan di folder template.")
+            }
+            folderTemplate.files[idx].content = text
+            saveFolderTemplate()
+        case .folder:
+            throw RemoteError.message(
+                "Folder template diedit per file di dalamnya.")
+        }
+        refreshCacheFlags()
+        error = nil
+        cachePanelMessage =
+            "Cache \(entry.title) disimpan (lokal di HP)."
+    }
+
+    // Hapus hanya cache lokal HP; VM/mount tidak disentuh.
+    private func performCacheDelete() {
+        guard let entry = cacheDelete else { return }
+        cacheDelete = nil
+        switch entry {
+        case .preset(let preset):
+            LocalTemplateStore.deleteLocal(preset)
+        case .custom(let item):
+            LocalTemplateStore.deleteCustomItem(item)
+            customFiles = LocalTemplateStore.savedCustomItems()
+        case .folder:
+            folderTemplate = SafetyFolderTemplate()
+            saveFolderTemplate()
+            folderCheck = nil
+            folderCheckError = nil
+        case .folderFile:
+            break
+        }
+        refreshCacheFlags()
+        error = nil
+        cachePanelMessage =
+            "Cache \(entry.title) dihapus dari HP. VM/mount tidak disentuh."
+    }
+
+    private var cacheDeleteMessage: String {
+        switch cacheDelete {
+        case .some(.custom):
+            return "File cache dan item File Bebas ini dihapus dari HP. File di VM dan bind mount tidak disentuh."
+        case .some(.folder):
+            return "Folder template dihapus dari HP. Folder di VM dan bind mount tidak disentuh."
+        default:
+            return "Hanya cache lokal di HP yang dihapus. File di VM dan bind mount tidak disentuh."
+        }
+    }
+
+    private func cachePanelView(
+        focus: LocalCacheFocus
+    ) -> some View {
+        // Baca tick supaya panel ikut segar sesudah edit/hapus/impor.
+        _ = cacheRefreshTick
+        return NavigationStack {
+            List {
+                if let cachePanelMessage {
+                    Section {
+                        Text(cachePanelMessage)
+                            .foregroundStyle(.green).font(.footnote)
+                    }
+                }
+                if let importMessage {
+                    Section {
+                        Text(importMessage)
+                            .foregroundStyle(.green).font(.footnote)
+                    }
+                }
+                if let error {
+                    Section {
+                        Text(error)
+                            .foregroundStyle(.red).font(.footnote)
+                    }
+                }
+                if !hasAnyLocalCache {
+                    Section {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label("Cache lokal kosong",
+                                  systemImage: "tray")
+                                .font(.subheadline.bold())
+                            Text("Belum ada preset, file bebas, atau folder template di HP ini. Impor dulu:")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            HStack(spacing: 10) {
+                                importAction("Impor Preset .md",
+                                             "square.and.arrow.down",
+                                             .blue) {
+                                    presentImporter(.preset)
+                                }
+                                importAction("Impor Folder",
+                                             "folder.badge.plus",
+                                             .orange) {
+                                    presentFolderImporter()
+                                }
+                                importAction("Impor File Apa Saja",
+                                             "doc.badge.plus",
+                                             .green) {
+                                    presentImporter(.custom)
+                                }
+                            }
+                            .disabled(busy)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+                // Bagian yang difokuskan dari badge kartu tampil
+                // paling atas.
+                switch focus {
+                case .custom:
+                    cacheCustomSection(focus: focus)
+                    cachePresetSection(focus: focus)
+                    cacheFolderSection(focus: focus)
+                case .folder:
+                    cacheFolderSection(focus: focus)
+                    cachePresetSection(focus: focus)
+                    cacheCustomSection(focus: focus)
+                case .all, .preset:
+                    cachePresetSection(focus: focus)
+                    cacheCustomSection(focus: focus)
+                    cacheFolderSection(focus: focus)
+                }
+                Section {
+                    Text("Semua aksi di panel ini hanya menyentuh cache lokal di HP. File di VM dan bind mount tidak diubah — pakai Timpa/Apply untuk mengirim.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("Cache Lokal")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Tutup") { cachePanelFocus = nil }
+                }
+            }
+            .sheet(item: $cachePreview) { entry in
+                LocalCachePreviewView(
+                    title: entry.title,
+                    text: cacheText(for: entry))
+            }
+            // Sheet edit di background: List panel sudah punya
+            // sheet preview di atas.
+            .background {
+                Color.clear
+                    .sheet(item: $cacheEdit) { entry in
+                        LocalCacheEditorView(
+                            title: entry.title,
+                            initialText: cacheText(for: entry) ?? ""
+                        ) { text in
+                            try saveCacheText(text, for: entry)
+                        }
+                    }
+            }
+        }
+        .confirmationDialog(
+            "Hapus cache lokal \(cacheDelete?.title ?? "")?",
+            isPresented: Binding(
+                get: { cacheDelete != nil },
+                set: { if !$0 { cacheDelete = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Hapus Cache Lokal", role: .destructive) {
+                performCacheDelete()
+            }
+            Button("Batal", role: .cancel) { cacheDelete = nil }
+        } message: {
+            Text(cacheDeleteMessage)
+        }
+    }
+
+    private func cacheActionButtons(
+        entry: LocalCacheEntry, hasCache: Bool
+    ) -> some View {
+        HStack(spacing: 8) {
+            Button("Lihat") { cachePreview = entry }
+                .buttonStyle(.bordered)
+                .disabled(!hasCache)
+            Button("Edit") { openCacheEditor(entry) }
+                .buttonStyle(.bordered)
+                .disabled(!hasCache)
+            if hasCache {
+                Button("Hapus", role: .destructive) {
+                    cacheDelete = entry
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+        .font(.caption)
+    }
+
+    private func cachePresetSection(
+        focus: LocalCacheFocus
+    ) -> some View {
+        Section("Preset Safety Bindmount") {
+            ForEach(SafetyBindmountPreset.allCases,
+                    id: \.rawValue) { preset in
+                let hasLocal = localFlags[preset.rawValue] ?? false
+                let focused: Bool = {
+                    if case .preset(let p) = focus {
+                        return p == preset
+                    }
+                    return false
+                }()
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "doc.text.fill")
+                            .foregroundStyle(.blue)
+                        Text(preset.title)
+                            .font(.subheadline.bold())
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer()
+                        statusBadge(hasLocal ? "Ada" : "Kosong",
+                                    hasLocal ? .blue : .secondary)
+                    }
+                    Text(cacheInfoText(LocalTemplateStore.cacheInfo(
+                        at: LocalTemplateStore.presetCacheURL(preset))))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        cacheActionButtons(
+                            entry: .preset(preset), hasCache: hasLocal)
+                        if !hasLocal {
+                            Button("Impor Preset .md") {
+                                presentImporter(.preset)
+                            }
+                            .buttonStyle(.bordered)
+                            .font(.caption)
+                            .disabled(busy)
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+                .listRowBackground(
+                    focused ? Color.blue.opacity(0.08) : nil)
+            }
+        }
+    }
+
+    private func cacheCustomSection(
+        focus: LocalCacheFocus
+    ) -> some View {
+        Section("File Bebas") {
+            if customFiles.isEmpty {
+                Text("Belum ada file bebas di cache lokal.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button {
+                    presentImporter(.custom)
+                } label: {
+                    Label("Impor File Apa Saja",
+                          systemImage: "doc.badge.plus")
+                }
+                .disabled(busy)
+            }
+            ForEach(customFiles) { item in
+                let hasLocal =
+                    LocalTemplateStore.hasCustomLocal(item)
+                let focused: Bool = {
+                    if case .custom(let id) = focus {
+                        return id == item.id
+                    }
+                    return false
+                }()
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "doc.fill")
+                            .foregroundStyle(.green)
+                        Text(item.fileName)
+                            .font(.subheadline.bold())
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer()
+                        statusBadge(hasLocal ? "Ada" : "Kosong",
+                                    hasLocal ? .blue : .secondary)
+                    }
+                    Text(cacheInfoText(LocalTemplateStore.cacheInfo(
+                        at: LocalTemplateStore.customCacheURL(item))))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    cacheActionButtons(
+                        entry: .custom(item), hasCache: hasLocal)
+                }
+                .padding(.vertical, 2)
+                .listRowBackground(
+                    focused ? Color.blue.opacity(0.08) : nil)
+            }
+        }
+    }
+
+    private func cacheFolderSection(
+        focus: LocalCacheFocus
+    ) -> some View {
+        Section("Folder Template") {
+            if folderTemplate.files.isEmpty {
+                Text("Belum ada folder template di cache lokal.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button {
+                    presentFolderImporter()
+                } label: {
+                    Label("Impor Folder",
+                          systemImage: "folder.badge.plus")
+                }
+                .disabled(busy)
+            } else {
+                let focused: Bool = {
+                    if case .folder = focus { return true }
+                    return false
+                }()
+                let totalSize = folderTemplate.files.reduce(
+                    Int64(0)) { $0 + Int64($1.content.utf8.count) }
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "folder.fill")
+                            .foregroundStyle(.orange)
+                        Text(folderTemplate.folderName)
+                            .font(.subheadline.bold())
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer()
+                        statusBadge("Ada", .blue)
+                    }
+                    Text("\(folderTemplate.files.count) file · \(ByteCountFormatter.string(fromByteCount: totalSize, countStyle: .file))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        Button("Impor Folder") {
+                            presentFolderImporter()
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(busy)
+                        Button("Hapus Folder", role: .destructive) {
+                            cacheDelete = .folder(
+                                folderTemplate.folderName)
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    .font(.caption)
+                }
+                .padding(.vertical, 2)
+                .listRowBackground(
+                    focused ? Color.blue.opacity(0.08) : nil)
+                ForEach(folderTemplate.files,
+                        id: \.relativePath) { file in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(file.relativePath)
+                            .font(.caption.monospaced())
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Text(ByteCountFormatter.string(
+                            fromByteCount: Int64(
+                                file.content.utf8.count),
+                            countStyle: .file))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: 8) {
+                            Button("Lihat") {
+                                cachePreview =
+                                    .folderFile(file.relativePath)
+                            }
+                            .buttonStyle(.bordered)
+                            Button("Edit") {
+                                openCacheEditor(
+                                    .folderFile(file.relativePath))
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                        .font(.caption)
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
     }
 
     // MARK: - Folder template
