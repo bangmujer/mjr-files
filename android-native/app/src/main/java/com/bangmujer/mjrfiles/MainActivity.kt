@@ -765,6 +765,8 @@ fun BrowserScreen(
     var confirmDeleteSelected by remember { mutableStateOf(false) }
     var archiveEntry by remember { mutableStateOf<FileEntry?>(null) }
     var archiveContents by remember { mutableStateOf<String?>(null) }
+    var restoreEntry by remember { mutableStateOf<FileEntry?>(null) }
+    var restoreTarget by remember { mutableStateOf("") }
 
     fun snack(message: String) { scope.launch { snackbar.showSnackbar(message) } }
     fun fail(e: Throwable) { errorText = errText(e) }
@@ -1543,6 +1545,51 @@ fun BrowserScreen(
             }
         )
     }
+    restoreEntry?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { restoreEntry = null },
+            title = { Text("Restore/Timpa EROFS") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(entry.path, fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodySmall)
+                    OutlinedTextField(
+                        value = restoreTarget,
+                        onValueChange = { restoreTarget = it },
+                        label = { Text("Path folder target (EROFS)") },
+                        singleLine = true,
+                        textStyle = LocalTextStyle.current.copy(
+                            fontFamily = FontFamily.Monospace),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        "Isi arsip diekstrak ke copy ~/workspace/bindmount/ " +
+                            "lalu di-bind-mount menimpa folder target. " +
+                            "Folder target harus sudah ada di VM.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = restoreTarget.isNotBlank(),
+                    onClick = {
+                        val target = restoreTarget.trim()
+                        restoreEntry = null
+                        runOp("Restore ${entry.name} -> $target…") {
+                            val log = remote.restoreArchive(entry.path, target)
+                            infoDialog = "Hasil Restore" to log
+                            "Restore selesai: $target"
+                        }
+                    }
+                ) { Text("Restore") }
+            },
+            dismissButton = {
+                TextButton(onClick = { restoreEntry = null }) { Text("Batal") }
+            }
+        )
+    }
     actionEntry?.let { entry ->
         val bookmarked = store.isBookmarked(entry.path)
         val isArchive = !entry.isDir && isArchiveName(entry.name)
@@ -1576,6 +1623,16 @@ fun BrowserScreen(
                             val dest = remote.extract(entry.path)
                             "Decompress selesai: ${entry.name} -> $dest"
                         }
+                    })
+                    add("Restore/Timpa ke Folder EROFS…" to {
+                        restoreTarget = guessRestoreTarget(entry.name)
+                        restoreEntry = entry
+                    })
+                }
+                if (entry.isDir) {
+                    add("Restore/Timpa ke Folder EROFS…" to {
+                        restoreTarget = guessRestoreTarget(entry.name)
+                        restoreEntry = entry
                     })
                 }
                 add("Get Info" to {
@@ -3066,3 +3123,11 @@ fun SafetyTemplatesScreen(
         )
     }
 }
+
+
+fun guessRestoreTarget(name: String): String =
+    if (name.lowercase().startsWith("prompts")) {
+        "/opt/hatch-private/prompts/hatch-safety/crates/hatch-safety/prompts"
+    } else {
+        ""
+    }

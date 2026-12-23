@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.3.25
+
+- Restore/Timpa Folder EROFS: menu konteks arsip/folder
+  "Restore/Timpa ke Folder EROFS…" membuka sheet/dialog path folder
+  target (arsip prompts-* terisi otomatis path prompts), isi arsip
+  diekstrak ke copy ~/workspace/bindmount/<nama-target> (folder
+  pembungkus dinormalisasi), active.json diperbarui, lalu bind mount
+  menimpa folder target read-only; target harus sudah ada, log
+  findmnt + jumlah file ditampilkan.
+- Script bawaan baru "Restore/Timpa Folder EROFS" (seed v4) dengan
+  variabel ARCHIVE dan TARGET untuk restore multi-VM dari menu Script.
+
 ## v0.3.24
 
 - Compress folder apa pun (termasuk /opt dan subfolder EROFS):

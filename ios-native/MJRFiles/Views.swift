@@ -1157,6 +1157,8 @@ struct BrowserView: View {
     @State var showGoTo = false
     @State var goToPath = "/"
     @State var archiveEntry: FileEntry?
+    @State var restoreEntry: FileEntry?
+    @State var restoreTarget = ""
 
     var remote: Remote { Remote(profile: profile) }
     var scope: String { "\(profile.name)|\(profile.detail)" }
@@ -1438,6 +1440,40 @@ struct BrowserView: View {
                 extract(entry)
             }
         }
+        .sheet(item: $restoreEntry) { entry in
+            NavigationStack {
+                Form {
+                    Section("Sumber") {
+                        Text(entry.path).font(.caption.monospaced())
+                    }
+                    Section("Path folder target (EROFS)") {
+                        TextField("/path/folder/target", text: $restoreTarget)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                            .font(.caption.monospaced())
+                        Text("Isi arsip diekstrak ke copy ~/workspace/bindmount/ lalu di-bind-mount menimpa folder target. Folder target harus sudah ada di VM.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Section {
+                        Button("Restore") {
+                            let target = restoreTarget.trimmingCharacters(
+                                in: .whitespaces)
+                            restoreEntry = nil
+                            restore(entry, target: target)
+                        }
+                        .disabled(restoreTarget.trimmingCharacters(
+                            in: .whitespaces).isEmpty)
+                    }
+                }
+                .navigationTitle("Restore/Timpa EROFS")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Batal") { restoreEntry = nil }
+                    }
+                }
+            }
+        }
         .alert("Diff dengan file lain", isPresented: Binding(
             get: { diffEntry != nil },
             set: { if !$0 { diffEntry = nil } })) {
@@ -1615,6 +1651,13 @@ struct BrowserView: View {
                 Button {
                     downloadFolder(entry)
                 } label: { Label("Download Folder", systemImage: "arrow.down.circle") }
+                Button {
+                    restoreTarget = Self.guessRestoreTarget(entry.name)
+                    restoreEntry = entry
+                } label: {
+                    Label("Restore/Timpa ke Folder EROFS…",
+                          systemImage: "arrow.uturn.backward.square")
+                }
             }
             Menu {
                 Button("tar.gz") { compress(entry, format: "tar.gz") }
@@ -1655,6 +1698,13 @@ struct BrowserView: View {
                     Button {
                         extract(entry)
                     } label: { Label("Decompress", systemImage: "archivebox") }
+                    Button {
+                        restoreTarget = Self.guessRestoreTarget(entry.name)
+                        restoreEntry = entry
+                    } label: {
+                        Label("Restore/Timpa ke Folder EROFS…",
+                              systemImage: "arrow.uturn.backward.square")
+                    }
                 }
                 Button {
                     moveDest = path
@@ -1990,6 +2040,26 @@ struct BrowserView: View {
             busyMessage = nil
             bindMessage = lines.joined(separator: "\n")
             load()
+        }
+    }
+
+    static func guessRestoreTarget(_ name: String) -> String {
+        let lower = name.lowercased()
+        if lower.hasPrefix("prompts") {
+            return "/opt/hatch-private/prompts/hatch-safety/crates/hatch-safety/prompts"
+        }
+        return ""
+    }
+
+    func restore(_ entry: FileEntry, target: String) {
+        busyMessage = "Restore \(entry.name) -> \(target)…"
+        Task {
+            do {
+                let log = try await remote.restoreArchive(entry.path, to: target)
+                bindMessage = log
+                load()
+            } catch { self.error = error.localizedDescription }
+            busyMessage = nil
         }
     }
 
