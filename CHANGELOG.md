@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.3.21
+
+- Android: perbaiki 11 error compile port v0.3.20 (escape $ script Backup Folder EROFS, key bookmark tanpa scope, readText FileEntry).
+
 ## v0.3.20 — 2026-12-23
 
 - Android native port menyamai iOS: shell 5 tab (Metrics,

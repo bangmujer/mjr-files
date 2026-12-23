@@ -1753,7 +1753,7 @@ fun EditorScreen(
     LaunchedEffect(entry.path) {
         loading = true
         try {
-            val content = remote.readText(entry.path)
+            val content = remote.readText(entry)
             text = content
             original = content
             errorText = null

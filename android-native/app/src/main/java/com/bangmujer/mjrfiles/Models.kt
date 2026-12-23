@@ -348,7 +348,7 @@ class AppStore(context: Context) {
                         code = "bash /home/hatch/workspace/tools/restore-sshd-2222.sh; echo ---; systemctl is-active ssh.service sshd-watchdog.service",
                         group = "VM"),
                     SavedScript(name = "Backup Folder EROFS",
-                        code = "SRC=/opt/hatch-private/prompts/hatch-safety/crates/hatch-safety/prompts; DEST=/home/hatch/workspace/backup-erofs; mkdir -p \"$DEST\"; OUT=\"$DEST/$(basename \"$SRC\")-$(date +%Y%m%d-%H%M%S).tar.gz\"; tar -czf \"$OUT\" -C \"$(dirname \"$SRC\")\" \"$(basename \"$SRC\")\" && echo \"BACKUP OK: $OUT\" && ls -lh \"$OUT\" && tar -tzf \"$OUT\" | head -20",
+                        code = "SRC=/opt/hatch-private/prompts/hatch-safety/crates/hatch-safety/prompts; DEST=/home/hatch/workspace/backup-erofs; mkdir -p \"\$DEST\"; OUT=\"\$DEST/\$(basename \"\$SRC\")-\$(date +%Y%m%d-%H%M%S).tar.gz\"; tar -czf \"\$OUT\" -C \"\$(dirname \"\$SRC\")\" \"\$(basename \"\$SRC\")\" && echo \"BACKUP OK: \$OUT\" && ls -lh \"\$OUT\" && tar -tzf \"\$OUT\" | head -20",
                         group = "VM"),
                     SavedScript(name = "Cek kesehatan VM",
                         code = "hostname; uptime; systemctl is-active ssh.service sshd-watchdog.service; head -3 /home/hatch/IDENTITY.md",

@@ -2000,7 +2000,7 @@ private fun BookmarksScreen(store: AppStore, onBack: () -> Unit) {
                     )
                 }
             }
-            items(store.bookmarks.toList(), key = { "${it.scope}|${it.path}" }) { bookmark ->
+            items(store.bookmarks.toList(), key = { "${it.path}|${it.isDir}" }) { bookmark ->
                 Card(shape = RoundedCornerShape(12.dp)) {
                     Row(
                         Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
