@@ -2298,6 +2298,31 @@ struct ScriptRunView: View {
                     group.addTask {
                         do {
                             let remote = Remote(profile: profile)
+                            // Script file/folder: preflight targetPath
+                            // di VM ini dulu. TIDAK ADA = batal untuk
+                            // VM ini, tanpa eksekusi apa pun. Script
+                            // shell biasa tanpa targetPath jalan
+                            // seperti biasa.
+                            var prefix = ""
+                            let target = script.targetPath
+                                .trimmingCharacters(
+                                    in: .whitespacesAndNewlines)
+                            if (script.isFolder || script.isFileScript)
+                                && !target.isEmpty {
+                                do {
+                                    _ = try await remote.requirePath(
+                                        target,
+                                        kind: script.isFolder
+                                            ? .dir : .file)
+                                } catch {
+                                    return (profile.name,
+                                            "Cek path \(target) … "
+                                            + "TIDAK ADA — dibatalkan\n"
+                                            + error.localizedDescription,
+                                            false)
+                                }
+                                prefix = "Cek path \(target) … ADA\n"
+                            }
                             let output: String
                             if script.isFolder {
                                 output = try await remote.run(
@@ -2310,7 +2335,7 @@ struct ScriptRunView: View {
                             } else {
                                 output = try await remote.run(script.code)
                             }
-                            return (profile.name, output, true)
+                            return (profile.name, prefix + output, true)
                         } catch {
                             return (profile.name,
                                     error.localizedDescription, false)

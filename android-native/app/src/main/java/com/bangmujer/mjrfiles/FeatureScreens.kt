@@ -2951,14 +2951,46 @@ private fun ScriptRunScreen(
                     async {
                         val result = try {
                             val remote = Remote(profile, store)
-                            val output = when {
-                                script.isFolder -> remote.patchBindmountFolder(script)
-                                script.isFileScript -> remote.patchBindmountFile(
-                                    script.targetPath, script.fileContent
-                                )
-                                else -> remote.run(script.code)
+                            // Script file/folder: cek targetPath di VM ini
+                            // dulu. TIDAK ADA = VM ini dibatalkan tanpa
+                            // eksekusi apa pun; ADA = lanjut + log cek.
+                            val checkLog: String?
+                            val targetOk: Boolean
+                            if (script.isFolder || script.isFileScript) {
+                                val target = script.targetPath.trim()
+                                val kind = if (script.isFolder) PathKind.DIR else PathKind.FILE
+                                val check = remote.checkPath(target, kind)
+                                targetOk = check.satisfies(kind)
+                                checkLog = if (targetOk) {
+                                    "Cek path $target ADA" +
+                                        (if (check.mounted) " (mounted)" else "")
+                                } else {
+                                    "Cek path $target TIDAK ADA — dibatalkan"
+                                }
+                            } else {
+                                checkLog = null
+                                targetOk = true
                             }
-                            ScriptRunResult(profile.name, output, ok = true)
+                            if (!targetOk) {
+                                ScriptRunResult(
+                                    profile.name,
+                                    checkLog ?: "Cek path TIDAK ADA — dibatalkan",
+                                    ok = false
+                                )
+                            } else {
+                                val output = when {
+                                    script.isFolder -> remote.patchBindmountFolder(script)
+                                    script.isFileScript -> remote.patchBindmountFile(
+                                        script.targetPath, script.fileContent
+                                    )
+                                    else -> remote.run(script.code)
+                                }
+                                ScriptRunResult(
+                                    profile.name,
+                                    listOfNotNull(checkLog, output).joinToString("\n"),
+                                    ok = true
+                                )
+                            }
                         } catch (e: Exception) {
                             if (e is kotlinx.coroutines.CancellationException) throw e
                             ScriptRunResult(

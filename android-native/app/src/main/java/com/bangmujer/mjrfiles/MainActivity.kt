@@ -2229,6 +2229,130 @@ private fun ActionSheetDialog(
 // Safety Templates (preset + custom, Timpa bindmount, systemd restore)
 // ---------------------------------------------------------------------------
 
+/** Path panjang dipotong di tengah: awal + … + akhir tetap terbaca. */
+private fun middleEllipsis(text: String, max: Int = 44): String {
+    val clean = text.trim()
+    if (clean.length <= max) return clean
+    val keep = (max - 1) / 2
+    return clean.take(keep) + "…" + clean.takeLast(max - 1 - keep)
+}
+
+@Composable
+private fun SafetyBadge(text: String, color: Color) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(color.copy(alpha = 0.14f))
+            .padding(horizontal = 8.dp, vertical = 3.dp)
+    ) {
+        Text(text, style = MaterialTheme.typography.labelSmall, color = color, maxLines = 1)
+    }
+}
+
+@Composable
+private fun SafetyActionCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Card(onClick = onClick, enabled = enabled, modifier = modifier) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Box(
+                modifier = Modifier.size(38.dp).clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            }
+            Text(
+                title,
+                style = MaterialTheme.typography.labelMedium,
+                textAlign = TextAlign.Center,
+                maxLines = 2
+            )
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun SafetySectionTitle(title: String, count: Int) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(title, style = MaterialTheme.typography.titleSmall)
+        Text(
+            "$count",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+/** Baris path ringkas: monospaced ellipsis tengah, edit + ls bila perlu. */
+@Composable
+private fun SafetyPathRow(
+    path: String,
+    editing: Boolean,
+    enabled: Boolean,
+    onEditToggle: () -> Unit,
+    onPathChange: (String) -> Unit,
+    onBrowse: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                middleEllipsis(path.ifBlank { "Path tujuan belum diisi" }),
+                modifier = Modifier.weight(1f),
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = if (path.isBlank()) MaterialTheme.colorScheme.error
+                else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            IconButton(onClick = onEditToggle, enabled = enabled, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    if (editing) Icons.Default.Check else Icons.Default.Edit,
+                    contentDescription = if (editing) "Selesai edit path" else "Edit path",
+                    modifier = Modifier.size(17.dp)
+                )
+            }
+            TextButton(onClick = onBrowse, enabled = enabled) { Text("ls") }
+        }
+        if (editing) {
+            OutlinedTextField(
+                value = path,
+                onValueChange = onPathChange,
+                label = { Text("Path tujuan di VM") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SafetyTemplatesScreen(
     store: AppStore,
@@ -2243,10 +2367,17 @@ fun SafetyTemplatesScreen(
     var items by remember { mutableStateOf<List<BindmountTemplateStatus>>(emptyList()) }
     var presetPaths by remember { mutableStateOf(LocalTemplateStore.savedTargetPaths(context)) }
     var customFiles by remember { mutableStateOf(LocalTemplateStore.savedCustomItems(context)) }
+    var folderTemplates by remember { mutableStateOf(LocalTemplateStore.savedFolderTemplates(context)) }
     var localFlags by remember {
         mutableStateOf(SafetyBindmountPreset.entries.associate { it.key to LocalTemplateStore.hasLocal(context, it) })
     }
     var pathChecks by remember { mutableStateOf<Map<String, Pair<Boolean, String>>>(emptyMap()) }
+    // Hasil cek VM (ADA/TIDAK ADA + mounted) per key preset/custom/folder.
+    var vmChecks by remember { mutableStateOf<Map<String, PathCheckResult>>(emptyMap()) }
+    var settingsExpanded by remember { mutableStateOf(false) }
+    var autoRestoreExpanded by remember { mutableStateOf(false) }
+    var moreMenu by remember { mutableStateOf(false) }
+    var editingPathKey by remember { mutableStateOf<String?>(null) }
     var remountAfterPush by remember { mutableStateOf(true) }
     var useBindmountPatch by remember { mutableStateOf(true) }
     var bindmountHomeDir by remember { mutableStateOf("") }
@@ -2269,6 +2400,7 @@ fun SafetyTemplatesScreen(
     fun refreshLocalState() {
         presetPaths = LocalTemplateStore.savedTargetPaths(context)
         customFiles = LocalTemplateStore.savedCustomItems(context)
+        folderTemplates = LocalTemplateStore.savedFolderTemplates(context)
         localFlags = SafetyBindmountPreset.entries.associate {
             it.key to LocalTemplateStore.hasLocal(context, it)
         }
@@ -2286,6 +2418,7 @@ fun SafetyTemplatesScreen(
             LocalTemplateStore.saveTargetPath(context, preset, currentPath(preset))
         }
         LocalTemplateStore.saveCustomItems(context, customFiles)
+        LocalTemplateStore.saveFolderTemplates(context, folderTemplates)
     }
 
     suspend fun refreshRemote() {
@@ -2327,11 +2460,123 @@ fun SafetyTemplatesScreen(
         }
     }
 
-    fun verify(key: String, target: String) {
+    fun verify(key: String, target: String, kind: PathKind = PathKind.FILE) {
         scope.launch {
             busy = true
             try {
                 pathChecks = pathChecks + (key to checkPath(target))
+                runCatching { remote.checkPath(target, kind) }.getOrNull()?.let {
+                    vmChecks = vmChecks + (key to it)
+                }
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    /** Cek satu folder template ke VM: ADA/TIDAK ADA + mounted. */
+    suspend fun checkFolder(folder: FolderTemplateItem): Boolean {
+        val target = folder.targetPath.trim()
+        val key = "folder:${folder.id}"
+        if (target.isEmpty()) {
+            pathChecks = pathChecks + (key to (false to "Path TIDAK ADA — target masih kosong"))
+            vmChecks = vmChecks - key
+            return false
+        }
+        return try {
+            val result = remote.checkPath(target, PathKind.DIR)
+            vmChecks = vmChecks + (key to result)
+            val ada = result.exists && result.isDir
+            val detail = when {
+                ada && result.mounted -> "Path ADA di VM · mounted"
+                ada -> "Path ADA di VM · belum mounted"
+                result.mounted -> "Path TIDAK ADA di VM · mounted"
+                else -> "Path TIDAK ADA di VM"
+            }
+            pathChecks = pathChecks + (key to (ada to detail))
+            ada
+        } catch (e: Exception) {
+            pathChecks = pathChecks + (key to (false to "Cek VM gagal: ${errText(e)}"))
+            false
+        }
+    }
+
+    fun verifyFolder(folder: FolderTemplateItem) {
+        scope.launch {
+            busy = true
+            try {
+                checkFolder(folder)
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    /** Apply folder bindmount (logika folder timpa Script), hanya bila target ADA. */
+    fun applyFolder(folder: FolderTemplateItem) {
+        val target = folder.targetPath.trim()
+        if (target.isEmpty()) { error = "Path tujuan folder ${folder.name} masih kosong."; return }
+        if (folder.files.isEmpty()) { error = "Folder ${folder.name} kosong."; return }
+        scope.launch {
+            busy = true
+            val ada = checkFolder(folder)
+            busy = false
+            if (!ada) {
+                error = "Path TIDAK ADA di VM: $target — dibatalkan"
+                return@launch
+            }
+            LocalTemplateStore.saveFolderTemplates(context, folderTemplates)
+            runAction("Timpa folder ${folder.name} ke $target selesai.") {
+                val out = remote.patchBindmountFolder(
+                    SavedScript(
+                        name = "Timpa Folder ${folder.name}",
+                        fileName = folder.name,
+                        targetPath = target,
+                        isFolder = true,
+                        folderFiles = folder.files
+                    )
+                )
+                // Status mounted berubah setelah apply; cek ulang.
+                runCatching { checkFolder(folder) }
+                out
+            }
+        }
+    }
+
+    /** Cek semua path (preset + custom + folder) ke VM. */
+    fun checkAllPaths(showMessage: Boolean = true) {
+        scope.launch {
+            busy = true
+            try {
+                val checks = mutableMapOf<String, Pair<Boolean, String>>()
+                for (preset in SafetyBindmountPreset.entries) {
+                    val target = currentPath(preset)
+                    if (target.isBlank()) continue
+                    checks[preset.key] = checkPath(target)
+                    runCatching { remote.checkPath(target, PathKind.FILE) }
+                        .getOrNull()?.let { vmChecks = vmChecks + (preset.key to it) }
+                }
+                for (item in customFiles) {
+                    if (item.targetPath.isBlank()) continue
+                    checks["custom:${item.id}"] = checkPath(item.targetPath)
+                    runCatching { remote.checkPath(item.targetPath, PathKind.FILE) }
+                        .getOrNull()?.let { vmChecks = vmChecks + ("custom:${item.id}" to it) }
+                }
+                pathChecks = pathChecks + checks
+                for (folder in folderTemplates) checkFolder(folder)
+                if (showMessage) {
+                    val bad = checks.filterValues { !it.first }.keys
+                    val badFolders = folderTemplates.filter {
+                        pathChecks["folder:${it.id}"]?.first != true
+                    }
+                    if (bad.isEmpty() && badFolders.isEmpty()) {
+                        error = null
+                        message = "Semua path valid."
+                    } else {
+                        error = "Ada path bermasalah: " +
+                            (bad + badFolders.map { it.name }).joinToString(", ")
+                    }
+                }
             } finally {
                 busy = false
             }
@@ -2550,6 +2795,12 @@ fun SafetyTemplatesScreen(
             customFiles = customFiles.map { if (it.id == id) it.copy(targetPath = picked) else it }
             LocalTemplateStore.saveCustomItems(context, customFiles)
             pathChecks = pathChecks + ("custom:$id" to (true to "Dipilih via ls"))
+        } else if (key.startsWith("folder:")) {
+            val id = key.removePrefix("folder:")
+            folderTemplates = folderTemplates.map { if (it.id == id) it.copy(targetPath = picked) else it }
+            LocalTemplateStore.saveFolderTemplates(context, folderTemplates)
+            pathChecks = pathChecks - "folder:$id"
+            vmChecks = vmChecks - "folder:$id"
         }
         browseFor = null
     }
@@ -2598,6 +2849,45 @@ fun SafetyTemplatesScreen(
         }
     }
 
+    val folderImporter = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    val result = withContext(Dispatchers.IO) {
+                        LocalTemplateStore.importFolderTemplate(context, uri)
+                    }
+                    refreshLocalState()
+                    val folder = result.folder
+                    if (folder == null) {
+                        error = "Folder kosong / tidak ada file teks <= 2 MB yang bisa dibaca."
+                        message = null
+                    } else {
+                        error = null
+                        message = buildString {
+                            append("Folder ${folder.name} diimpor: ${folder.files.size} file")
+                            if (result.presetFileNames.isNotEmpty()) {
+                                append(" · preset: ${result.presetFileNames.joinToString(", ")}")
+                            }
+                            if (result.customFileNames.isNotEmpty()) {
+                                append(" · custom: ${result.customFileNames.joinToString(", ")}")
+                            }
+                            if (result.skipped.isNotEmpty()) {
+                                append(" · dilewati: ${result.skipped.joinToString(", ")}")
+                            }
+                        }
+                        // Langsung cek target folder yang baru diimpor.
+                        busy = true
+                        try { checkFolder(folder) } finally { busy = false }
+                    }
+                } catch (e: Exception) {
+                    error = "Gagal impor folder: ${errText(e)}"
+                }
+            }
+        }
+    }
+
     LaunchedEffect(Unit) {
         refreshLocalState()
         busy = true
@@ -2607,6 +2897,16 @@ fun SafetyTemplatesScreen(
             error = errText(e)
         } finally {
             busy = false
+        }
+        // Status folder dicek otomatis saat dibuka (preset/custom
+        // dicek lewat tombol Cek / menu Cek Semua Path).
+        if (folderTemplates.isNotEmpty()) {
+            busy = true
+            try {
+                for (folder in folderTemplates) checkFolder(folder)
+            } finally {
+                busy = false
+            }
         }
     }
 
@@ -2625,6 +2925,7 @@ fun SafetyTemplatesScreen(
                                 try {
                                     refreshLocalState()
                                     refreshRemote()
+                                    for (folder in folderTemplates) checkFolder(folder)
                                     error = null
                                 } catch (e: Exception) {
                                     error = errText(e)
@@ -2672,14 +2973,49 @@ fun SafetyTemplatesScreen(
                             }
                         }
                     }
+                    Box {
+                        IconButton(onClick = { moreMenu = true }, enabled = !busy) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "Menu lainnya")
+                        }
+                        DropdownMenu(expanded = moreMenu, onDismissRequest = { moreMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Simpan Semua Path") },
+                                leadingIcon = { Icon(Icons.Default.Save, contentDescription = null) },
+                                onClick = {
+                                    moreMenu = false
+                                    saveAllPaths()
+                                    error = null
+                                    message = "Semua path disimpan."
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Cek Semua Path") },
+                                leadingIcon = { Icon(Icons.Default.CheckCircle, contentDescription = null) },
+                                onClick = { moreMenu = false; checkAllPaths() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Pengaturan") },
+                                leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                                onClick = { moreMenu = false; settingsExpanded = !settingsExpanded }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Auto-Restore (systemd)") },
+                                leadingIcon = { Icon(Icons.Default.History, contentDescription = null) },
+                                onClick = { moreMenu = false; autoRestoreExpanded = !autoRestoreExpanded }
+                            )
+                        }
+                    }
                 }
             )
         }
     ) { padding ->
+        val mountedCount = if (isApi) items.count { it.mounted }
+            else vmChecks.values.count { it.mounted }
+        val cacheCount = localFlags.values.count { it }
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            contentPadding = PaddingValues(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (busy) {
                 item { LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) }
@@ -2689,7 +3025,7 @@ fun SafetyTemplatesScreen(
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
                         Text(
                             text,
-                            modifier = Modifier.padding(12.dp),
+                            modifier = Modifier.padding(10.dp),
                             color = MaterialTheme.colorScheme.onErrorContainer,
                             style = MaterialTheme.typography.bodySmall,
                             fontFamily = FontFamily.Monospace
@@ -2702,7 +3038,7 @@ fun SafetyTemplatesScreen(
                     Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF2E9E4F).copy(alpha = 0.14f))) {
                         Text(
                             text,
-                            modifier = Modifier.padding(12.dp),
+                            modifier = Modifier.padding(10.dp),
                             style = MaterialTheme.typography.bodySmall,
                             fontFamily = FontFamily.Monospace
                         )
@@ -2710,146 +3046,263 @@ fun SafetyTemplatesScreen(
                 }
             }
 
+            // Header status ringkas.
             item {
-                Card {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text("Preset Safety Bindmount", style = MaterialTheme.typography.titleMedium)
-                        Button(
-                            onClick = { presetImporter.launch(arrayOf("*/*")) },
-                            enabled = !busy,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Default.Download, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Import Preset .md dari Storage")
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(
-                                onClick = {
-                                    saveAllPaths()
-                                    error = null
-                                    message = "Semua path preset disimpan."
-                                },
-                                enabled = !busy,
-                                modifier = Modifier.weight(1f)
-                            ) { Text("Simpan Semua Path") }
-                            OutlinedButton(
-                                onClick = {
-                                    scope.launch {
-                                        busy = true
-                                        val checks = mutableMapOf<String, Pair<Boolean, String>>()
-                                        for (preset in SafetyBindmountPreset.entries) {
-                                            checks[preset.key] = checkPath(currentPath(preset))
-                                        }
-                                        pathChecks = pathChecks + checks
-                                        busy = false
-                                        val bad = checks.filterValues { !it.first }.keys
-                                        if (bad.isEmpty()) {
-                                            error = null
-                                            message = "Semua path preset valid."
-                                        } else {
-                                            error = "Ada path bermasalah: ${bad.joinToString(", ")}"
-                                        }
-                                    }
-                                },
-                                enabled = !busy,
-                                modifier = Modifier.weight(1f)
-                            ) { Text("Cek Semua Path") }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                "Bindmount patch (backup + active.json + mount --bind)",
-                                modifier = Modifier.weight(1f),
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                            Switch(checked = useBindmountPatch, onCheckedChange = { useBindmountPatch = it })
-                        }
-                        if (useBindmountPatch) {
-                            OutlinedTextField(
-                                value = bindmountHomeDir,
-                                onValueChange = { bindmountHomeDir = it },
-                                label = { Text("HOME_DIR VM (kosong = /home/hatch)") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                                textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp)
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                if (isApi) "Remount setelah push" else "Mount --bind setelah push",
-                                modifier = Modifier.weight(1f)
-                            )
-                            Switch(checked = remountAfterPush, onCheckedChange = { remountAfterPush = it })
-                        }
-                        Text(
-                            if (useBindmountPatch)
-                                "Timpa menjalankan script yang sama seperti patch_refusal.py di server: backup .orig, tulis ke \$HOME/workspace/bindmount/<nama file>, update active.json, umount, mount --bind ke TARGET, verifikasi findmnt. HOME_DIR kosong berarti /home/hatch."
-                            else
-                                "Timpa langsung menulis ke path tujuan (PUT /api/write atau SFTP).",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            "Nama file: model_refusal_response.md, cyber_system.md, cyber_refute.md.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-
-            items(SafetyBindmountPreset.entries, key = { it.key }) { preset ->
-                val status = items.firstOrNull { it.key == preset.key }
-                val hasLocal = localFlags[preset.key] == true
-                val check = pathChecks[preset.key]
                 Card {
                     Column(
                         modifier = Modifier.padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(preset.fileName, style = MaterialTheme.typography.titleMedium)
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Text(
-                                when {
-                                    !isApi -> "Mode SFTP/SSH"
-                                    status?.mounted == true -> "Mounted · active.json"
-                                    else -> "Belum ter-mount"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (status?.mounted == true) Color(0xFF2E9E4F)
-                                else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                if (hasLocal) "Cache lokal: Ada" else "Cache lokal: Kosong",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (hasLocal) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurfaceVariant
+                            Box(
+                                modifier = Modifier.size(40.dp).clip(CircleShape)
+                                    .background(Color(0xFF2E9E4F).copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Default.Shield,
+                                    contentDescription = null,
+                                    tint = Color(0xFF2E9E4F)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    profile.name.ifBlank { "Safety Bindmount" },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    middleEllipsis(profile.detail, 40),
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
+                            SafetyBadge(
+                                if (isApi) "API" else "SFTP/SSH",
+                                MaterialTheme.colorScheme.primary
                             )
                         }
-                        OutlinedTextField(
-                            value = currentPath(preset),
-                            onValueChange = { value ->
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            SafetyBadge(
+                                "Mounted $mountedCount",
+                                if (mountedCount > 0) Color(0xFF2E9E4F)
+                                else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            SafetyBadge(
+                                "Cache preset $cacheCount/${SafetyBindmountPreset.entries.size}",
+                                if (cacheCount > 0) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            SafetyBadge(
+                                "Folder ${folderTemplates.size}",
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            SafetyBadge(
+                                "File bebas ${customFiles.size}",
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Aksi utama: kartu ikon.
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SafetyActionCard(
+                        icon = Icons.Default.Description,
+                        title = "Impor Preset .md",
+                        subtitle = "3 file preset",
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f),
+                        onClick = { presetImporter.launch(arrayOf("*/*")) }
+                    )
+                    SafetyActionCard(
+                        icon = Icons.Default.FolderOpen,
+                        title = "Impor Folder",
+                        subtitle = "rekursif ≤2 MB",
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f),
+                        onClick = { folderImporter.launch(null) }
+                    )
+                    SafetyActionCard(
+                        icon = Icons.Default.NoteAdd,
+                        title = "Impor File Apa Saja",
+                        subtitle = "file bebas",
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f),
+                        onClick = { customImporter.launch(arrayOf("*/*")) }
+                    )
+                }
+            }
+
+            // Pengaturan bisa dilipat.
+            item {
+                Card {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .clickable { settingsExpanded = !settingsExpanded }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Settings,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Pengaturan", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    (if (useBindmountPatch) "Bindmount patch" else "Tulis langsung") +
+                                        (if (remountAfterPush) " · remount" else ""),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Icon(
+                                if (settingsExpanded) Icons.Default.ExpandLess
+                                else Icons.Default.ExpandMore,
+                                contentDescription = if (settingsExpanded) "Tutup pengaturan" else "Buka pengaturan"
+                            )
+                        }
+                        if (settingsExpanded) {
+                            Column(
+                                modifier = Modifier.padding(top = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        "Bindmount patch (backup + active.json + mount --bind)",
+                                        modifier = Modifier.weight(1f),
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                    Switch(checked = useBindmountPatch, onCheckedChange = { useBindmountPatch = it })
+                                }
+                                if (useBindmountPatch) {
+                                    OutlinedTextField(
+                                        value = bindmountHomeDir,
+                                        onValueChange = { bindmountHomeDir = it },
+                                        label = { Text("HOME_DIR VM (kosong = /home/hatch)") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        if (isApi) "Remount setelah push" else "Mount --bind setelah push",
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Switch(checked = remountAfterPush, onCheckedChange = { remountAfterPush = it })
+                                }
+                                Text(
+                                    if (useBindmountPatch)
+                                        "Timpa: backup .orig, tulis ke ~/workspace/bindmount/<nama file>, update active.json, umount, mount --bind ke target, verifikasi findmnt."
+                                    else
+                                        "Timpa langsung menulis ke path tujuan (PUT /api/write atau SFTP).",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    "Preset: model_refusal_response.md, cyber_system.md, cyber_refute.md.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item { SafetySectionTitle("Preset", SafetyBindmountPreset.entries.size) }
+
+            items(SafetyBindmountPreset.entries, key = { it.key }) { preset ->
+                val status = items.firstOrNull { it.key == preset.key }
+                val hasLocal = localFlags[preset.key] == true
+                val check = pathChecks[preset.key]
+                val vm = vmChecks[preset.key]
+                val mounted = status?.mounted == true || vm?.mounted == true
+                Card {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Description,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                preset.fileName,
+                                style = MaterialTheme.typography.titleSmall,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            SafetyBadge(
+                                if (mounted) "Mounted" else "Belum mount",
+                                if (mounted) Color(0xFF2E9E4F)
+                                else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            SafetyBadge(
+                                if (hasLocal) "Cache Ada" else "Cache Kosong",
+                                if (hasLocal) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.error
+                            )
+                            SafetyBadge(
+                                when {
+                                    vm == null -> "Path Belum dicek"
+                                    vm.exists -> "Path ADA"
+                                    else -> "Path TIDAK ADA"
+                                },
+                                when {
+                                    vm == null -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    vm.exists -> Color(0xFF2E9E4F)
+                                    else -> MaterialTheme.colorScheme.error
+                                }
+                            )
+                        }
+                        SafetyPathRow(
+                            path = currentPath(preset),
+                            editing = editingPathKey == preset.key,
+                            enabled = !busy,
+                            onEditToggle = {
+                                editingPathKey = if (editingPathKey == preset.key) null else preset.key
+                            },
+                            onPathChange = { value ->
                                 presetPaths = presetPaths + (preset.key to value)
                                 pathChecks = pathChecks - preset.key
+                                vmChecks = vmChecks - preset.key
                             },
-                            label = { Text("Path tujuan di VM") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                            onBrowse = { openBrowse("preset:${preset.key}", currentPath(preset)) }
                         )
                         check?.let { (ok, detail) ->
                             Text(
@@ -2862,19 +3315,15 @@ fun SafetyTemplatesScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            OutlinedButton(
-                                onClick = { openBrowse("preset:${preset.key}", currentPath(preset)) },
-                                enabled = !busy
-                            ) { Text("ls") }
+                            Button(
+                                onClick = { pushPreset(preset) },
+                                enabled = !busy && hasLocal,
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Timpa") }
                             OutlinedButton(
                                 onClick = { verify(preset.key, currentPath(preset)) },
                                 enabled = !busy
                             ) { Text("Cek") }
-                            Button(
-                                onClick = { pushPreset(preset) },
-                                enabled = !busy && hasLocal
-                            ) { Text("Timpa") }
-                            Spacer(Modifier.weight(1f))
                             if (isApi) {
                                 TextButton(
                                     onClick = {
@@ -2891,54 +3340,215 @@ fun SafetyTemplatesScreen(
                 }
             }
 
-            item {
+            item { SafetySectionTitle("Folder Template", folderTemplates.size) }
+
+            if (folderTemplates.isEmpty()) {
+                item {
+                    Text(
+                        "Belum ada folder. Impor Folder membaca isi folder rekursif (teks ≤2 MB); " +
+                            "file preset masuk cache preset, sisanya jadi file bebas, dan foldernya " +
+                            "bisa di-Timpa utuh bindmount bila target ADA di VM.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            items(folderTemplates, key = { it.id }) { folder ->
+                val check = pathChecks["folder:${folder.id}"]
+                val vm = vmChecks["folder:${folder.id}"]
+                val ada = vm != null && vm.exists && vm.isDir
                 Card {
                     Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text("File Bebas (Apa Saja)", style = MaterialTheme.typography.titleMedium)
-                        Button(
-                            onClick = { customImporter.launch(arrayOf("*/*")) },
-                            enabled = !busy,
-                            modifier = Modifier.fillMaxWidth()
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Default.NoteAdd, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Import File Apa Saja dari Storage")
+                            Icon(
+                                Icons.Default.Folder,
+                                contentDescription = null,
+                                tint = Color(0xFF1E88E5)
+                            )
+                            Text(
+                                folder.name,
+                                style = MaterialTheme.typography.titleSmall,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
-                        if (customFiles.isNotEmpty()) {
-                            OutlinedButton(
-                                onClick = { pushAllCustom() },
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            SafetyBadge(
+                                if (vm?.mounted == true) "Mounted" else "Belum mount",
+                                if (vm?.mounted == true) Color(0xFF2E9E4F)
+                                else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            SafetyBadge(
+                                "Cache ${folder.files.size} file",
+                                MaterialTheme.colorScheme.primary
+                            )
+                            SafetyBadge(
+                                when {
+                                    vm == null -> "Path Belum dicek"
+                                    ada -> "Path ADA"
+                                    else -> "Path TIDAK ADA"
+                                },
+                                when {
+                                    vm == null -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    ada -> Color(0xFF2E9E4F)
+                                    else -> MaterialTheme.colorScheme.error
+                                }
+                            )
+                        }
+                        Text(
+                            folder.files.take(3).joinToString("\n") { middleEllipsis(it.relativePath, 52) } +
+                                (if (folder.files.size > 3) "\n… +${folder.files.size - 3} file lain" else ""),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        SafetyPathRow(
+                            path = folder.targetPath,
+                            editing = editingPathKey == "folder:${folder.id}",
+                            enabled = !busy,
+                            onEditToggle = {
+                                editingPathKey =
+                                    if (editingPathKey == "folder:${folder.id}") null else "folder:${folder.id}"
+                            },
+                            onPathChange = { value ->
+                                folderTemplates = folderTemplates.map {
+                                    if (it.id == folder.id) it.copy(targetPath = value) else it
+                                }
+                                LocalTemplateStore.saveFolderTemplates(context, folderTemplates)
+                                pathChecks = pathChecks - "folder:${folder.id}"
+                                vmChecks = vmChecks - "folder:${folder.id}"
+                            },
+                            onBrowse = { openBrowse("folder:${folder.id}", folder.targetPath) }
+                        )
+                        check?.let { (ok, detail) ->
+                            Text(
+                                detail,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (ok) Color(0xFF2E9E4F) else MaterialTheme.colorScheme.error
+                            )
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Button(
+                                onClick = { applyFolder(folder) },
                                 enabled = !busy,
-                                modifier = Modifier.fillMaxWidth()
-                            ) { Text("Push Semua File Bebas") }
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Timpa Folder") }
+                            OutlinedButton(
+                                onClick = { verifyFolder(folder) },
+                                enabled = !busy
+                            ) { Text("Cek") }
+                            TextButton(
+                                onClick = {
+                                    LocalTemplateStore.deleteFolderTemplate(context, folder)
+                                    folderTemplates = LocalTemplateStore.savedFolderTemplates(context)
+                                    message = "Folder ${folder.name} dihapus dari cache."
+                                },
+                                enabled = !busy
+                            ) { Text("Hapus", color = MaterialTheme.colorScheme.error) }
                         }
                     }
                 }
             }
 
+            item { SafetySectionTitle("File Bebas", customFiles.size) }
+
+            if (customFiles.isEmpty()) {
+                item {
+                    Text(
+                        "Belum ada file bebas. Pakai Impor File Apa Saja di atas.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
+                item {
+                    OutlinedButton(
+                        onClick = { pushAllCustom() },
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Push Semua File Bebas") }
+                }
+            }
+
             items(customFiles, key = { it.id }) { item ->
                 val check = pathChecks["custom:${item.id}"]
+                val vm = vmChecks["custom:${item.id}"]
                 Card {
                     Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(item.fileName, style = MaterialTheme.typography.titleMedium)
-                        OutlinedTextField(
-                            value = item.targetPath,
-                            onValueChange = { value ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.InsertDriveFile,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                item.fileName,
+                                style = MaterialTheme.typography.titleSmall,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            SafetyBadge(
+                                if (vm?.mounted == true) "Mounted" else "Belum mount",
+                                if (vm?.mounted == true) Color(0xFF2E9E4F)
+                                else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            SafetyBadge("Cache Ada", MaterialTheme.colorScheme.primary)
+                            SafetyBadge(
+                                when {
+                                    vm == null -> "Path Belum dicek"
+                                    vm.exists -> "Path ADA"
+                                    else -> "Path TIDAK ADA"
+                                },
+                                when {
+                                    vm == null -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    vm.exists -> Color(0xFF2E9E4F)
+                                    else -> MaterialTheme.colorScheme.error
+                                }
+                            )
+                        }
+                        SafetyPathRow(
+                            path = item.targetPath,
+                            editing = editingPathKey == "custom:${item.id}",
+                            enabled = !busy,
+                            onEditToggle = {
+                                editingPathKey =
+                                    if (editingPathKey == "custom:${item.id}") null else "custom:${item.id}"
+                            },
+                            onPathChange = { value ->
                                 customFiles = customFiles.map {
                                     if (it.id == item.id) it.copy(targetPath = value) else it
                                 }
                                 LocalTemplateStore.saveCustomItems(context, customFiles)
                                 pathChecks = pathChecks - "custom:${item.id}"
+                                vmChecks = vmChecks - "custom:${item.id}"
                             },
-                            label = { Text("Path tujuan di VM (bebas)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                            onBrowse = { openBrowse("custom:${item.id}", item.targetPath) }
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -2967,19 +3577,15 @@ fun SafetyTemplatesScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            OutlinedButton(
-                                onClick = { openBrowse("custom:${item.id}", item.targetPath) },
-                                enabled = !busy
-                            ) { Text("ls") }
+                            Button(
+                                onClick = { pushCustom(item) },
+                                enabled = !busy,
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Timpa") }
                             OutlinedButton(
                                 onClick = { verify("custom:${item.id}", item.targetPath) },
                                 enabled = !busy
                             ) { Text("Cek") }
-                            Button(
-                                onClick = { pushCustom(item) },
-                                enabled = !busy
-                            ) { Text("Timpa") }
-                            Spacer(Modifier.weight(1f))
                             TextButton(
                                 onClick = {
                                     LocalTemplateStore.deleteCustom(context, item)
@@ -2993,72 +3599,117 @@ fun SafetyTemplatesScreen(
                 }
             }
 
+            // Auto-Restore ringkas, bisa dilipat.
             item {
                 Card {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text("Auto-Restore (systemd)", style = MaterialTheme.typography.titleMedium)
-                        OutlinedTextField(
-                            value = systemdServiceName,
-                            onValueChange = { systemdServiceName = it },
-                            label = { Text("Nama service") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp)
-                        )
-                        OutlinedTextField(
-                            value = systemdCacheDir,
-                            onValueChange = { systemdCacheDir = it },
-                            label = { Text("Folder cache persisten VM") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp)
-                        )
-                        Button(
-                            onClick = { installSystemdRestore() },
-                            enabled = !busy,
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        Row(
                             modifier = Modifier.fillMaxWidth()
-                        ) { Text("Sync Cache ke VM & Aktifkan systemd") }
-                        OutlinedButton(
-                            onClick = {
-                                runAction("Cache disync ke ${systemdCacheDir.trim().ifEmpty { "/var/lib/mjr-safety-cache" }}.") {
-                                    val synced = remote.syncSafetyCacheToPersistentDir(
-                                        systemdCacheDir.trim().ifEmpty { "/var/lib/mjr-safety-cache" },
-                                        customFiles
-                                    )
-                                    if (synced is Int) "Synced $synced files ke cache persisten VM." else null
-                                }
-                            },
-                            enabled = !busy,
-                            modifier = Modifier.fillMaxWidth()
-                        ) { Text("Sync Cache Saja") }
-                        OutlinedButton(
-                            onClick = {
-                                runAction("Status systemd diperbarui.") {
-                                    systemdStatusText = remote.restoreServiceStatus(systemdServiceName.trim())
-                                    null
-                                }
-                            },
-                            enabled = !busy,
-                            modifier = Modifier.fillMaxWidth()
-                        ) { Text("Cek Status systemd") }
-                        if (systemdStatusText.isNotBlank()) {
-                            Text(
-                                systemdStatusText,
-                                style = MaterialTheme.typography.bodySmall,
-                                fontFamily = FontFamily.Monospace,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                .clickable { autoRestoreExpanded = !autoRestoreExpanded }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.History,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Auto-Restore (systemd)", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    middleEllipsis(systemdServiceName, 40),
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
+                            Icon(
+                                if (autoRestoreExpanded) Icons.Default.ExpandLess
+                                else Icons.Default.ExpandMore,
+                                contentDescription = if (autoRestoreExpanded) "Tutup auto-restore" else "Buka auto-restore"
                             )
                         }
-                        Text(
-                            "Membutuhkan VM berbasis systemd dengan /etc/systemd/system writable. Jika VM bukan systemd, pakai entrypoint/startup script runtime.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        if (autoRestoreExpanded) {
+                            Column(
+                                modifier = Modifier.padding(top = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = systemdServiceName,
+                                    onValueChange = { systemdServiceName = it },
+                                    label = { Text("Nama service") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                                )
+                                OutlinedTextField(
+                                    value = systemdCacheDir,
+                                    onValueChange = { systemdCacheDir = it },
+                                    label = { Text("Folder cache persisten VM") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                                )
+                                Button(
+                                    onClick = { installSystemdRestore() },
+                                    enabled = !busy,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text("Sync Cache ke VM & Aktifkan systemd") }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            runAction("Cache disync ke ${systemdCacheDir.trim().ifEmpty { "/var/lib/mjr-safety-cache" }}.") {
+                                                val synced = remote.syncSafetyCacheToPersistentDir(
+                                                    systemdCacheDir.trim().ifEmpty { "/var/lib/mjr-safety-cache" },
+                                                    customFiles
+                                                )
+                                                if (synced is Int) "Synced $synced files ke cache persisten VM." else null
+                                            }
+                                        },
+                                        enabled = !busy,
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("Sync Cache Saja") }
+                                    OutlinedButton(
+                                        onClick = {
+                                            runAction("Status systemd diperbarui.") {
+                                                systemdStatusText = remote.restoreServiceStatus(systemdServiceName.trim())
+                                                null
+                                            }
+                                        },
+                                        enabled = !busy,
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("Cek Status") }
+                                }
+                                if (systemdStatusText.isNotBlank()) {
+                                    Text(
+                                        systemdStatusText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Text(
+                                    "Butuh VM systemd dengan /etc/systemd/system writable; selain itu pakai entrypoint/startup runtime.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                     }
                 }
+            }
+
+            item {
+                Text(
+                    "Timpa = copy di ~/workspace/bindmount + active.json + mount --bind. " +
+                        "Folder hanya di-apply bila target ADA di VM.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                )
             }
         }
     }
@@ -3067,6 +3718,8 @@ fun SafetyTemplatesScreen(
         val pickName = when {
             key.startsWith("preset:") ->
                 SafetyBindmountPreset.entries.firstOrNull { it.key == key.removePrefix("preset:") }?.fileName ?: "file"
+            key.startsWith("folder:") ->
+                folderTemplates.firstOrNull { it.id == key.removePrefix("folder:") }?.name ?: "folder"
             else -> customFiles.firstOrNull { it.id == key.removePrefix("custom:") }?.fileName ?: "file"
         }
         AlertDialog(

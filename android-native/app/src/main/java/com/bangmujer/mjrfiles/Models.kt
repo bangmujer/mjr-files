@@ -3,6 +3,7 @@ package com.bangmujer.mjrfiles
 import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.util.Base64
 import androidx.compose.runtime.getValue
@@ -108,6 +109,22 @@ data class CustomTemplateItem(
     var fileName: String,
     var targetPath: String = "",
     var remountAfterPush: Boolean = false
+)
+
+/** Folder template Safety: isi folder lokal (rekursif) yang diimpor
+ *  utuh untuk bindmount menimpa satu folder target di VM. */
+data class FolderTemplateItem(
+    val id: String,
+    var name: String,
+    var targetPath: String = "",
+    var files: List<ScriptFile> = emptyList()
+)
+
+data class FolderTemplateImport(
+    val folder: FolderTemplateItem?,
+    val presetFileNames: List<String>,
+    val customFileNames: List<String>,
+    val skipped: List<String>
 )
 
 fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
@@ -255,6 +272,180 @@ object LocalTemplateStore {
     fun deleteCustom(context: Context, item: CustomTemplateItem) {
         File(customDir(context), item.id).delete()
         saveCustomItems(context, savedCustomItems(context).filter { it.id != item.id })
+    }
+
+    // ---------- Folder template (impor folder utuh) ----------
+
+    fun savedFolderTemplates(context: Context): List<FolderTemplateItem> {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString("folder_templates", null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).map {
+                val o = arr.getJSONObject(it)
+                val farr = o.optJSONArray("files") ?: JSONArray()
+                val files = (0 until farr.length()).map { j ->
+                    val f = farr.getJSONObject(j)
+                    ScriptFile(f.optString("relativePath"), f.optString("content"))
+                }
+                FolderTemplateItem(
+                    o.optString("id"), o.optString("name"),
+                    o.optString("targetPath"), files
+                )
+            }
+        } catch (e: Exception) { emptyList() }
+    }
+
+    fun saveFolderTemplates(context: Context, items: List<FolderTemplateItem>) {
+        val arr = JSONArray()
+        for (item in items) {
+            val files = JSONArray()
+            for (f in item.files) {
+                files.put(JSONObject()
+                    .put("relativePath", f.relativePath).put("content", f.content))
+            }
+            arr.put(JSONObject()
+                .put("id", item.id).put("name", item.name)
+                .put("targetPath", item.targetPath).put("files", files))
+        }
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString("folder_templates", arr.toString()).apply()
+    }
+
+    fun deleteFolderTemplate(context: Context, item: FolderTemplateItem) {
+        saveFolderTemplates(context, savedFolderTemplates(context).filter { it.id != item.id })
+    }
+
+    /**
+     * Impor folder (OpenDocumentTree) rekursif: file teks <= 2 MB saja.
+     * File yang namanya cocok preset masuk cache preset, sisanya jadi
+     * custom; SELURUH file juga disimpan sebagai satu folder template
+     * persisten (nama + relativePath/content + targetPath) supaya bisa
+     * di-apply bindmount utuh. Folder "prompts" targetnya di-prefill.
+     */
+    fun importFolderTemplate(context: Context, treeUri: Uri): FolderTemplateImport {
+        val resolver = context.contentResolver
+        val rootId = DocumentsContract.getTreeDocumentId(treeUri)
+        val rootName = try {
+            val rootUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootId)
+            resolver.query(
+                rootUri,
+                arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                null, null, null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        } catch (e: Exception) {
+            null
+        } ?: treeUri.lastPathSegment?.substringAfterLast(':') ?: "folder"
+
+        val files = mutableListOf<ScriptFile>()
+        val presetNames = mutableListOf<String>()
+        val customNames = mutableListOf<String>()
+        val skipped = mutableListOf<String>()
+        val customItems = savedCustomItems(context).toMutableList()
+
+        fun walk(documentId: String, prefix: String, depth: Int) {
+            if (depth > 12) return
+            val childrenUri =
+                DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, documentId)
+            val rows = mutableListOf<Triple<String, String, String>>()
+            try {
+                resolver.query(
+                    childrenUri,
+                    arrayOf(
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        DocumentsContract.Document.COLUMN_MIME_TYPE
+                    ),
+                    null, null, null
+                )?.use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val childId = cursor.getString(0) ?: continue
+                        val childName = cursor.getString(1) ?: continue
+                        val mime = cursor.getString(2) ?: ""
+                        rows.add(Triple(childId, childName, mime))
+                    }
+                }
+            } catch (e: Exception) {
+                skipped.add(prefix.ifEmpty { rootName })
+                return
+            }
+            for ((childId, childName, mime) in rows) {
+                val relative = if (prefix.isEmpty()) childName else "$prefix/$childName"
+                if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                    walk(childId, relative, depth + 1)
+                } else {
+                    val docUri =
+                        DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
+                    val bytes = try {
+                        resolver.openInputStream(docUri)?.use { it.readBytes() }
+                    } catch (e: Exception) {
+                        null
+                    }
+                    // Teks saja, <= 2 MB; biner (byte NUL) dilewati.
+                    if (bytes == null || bytes.size > 2 * 1024 * 1024 || bytes.contains(0)) {
+                        skipped.add(relative)
+                        continue
+                    }
+                    val text = String(bytes, Charsets.UTF_8)
+                    files.add(ScriptFile(relativePath = relative, content = text))
+                    val preset = SafetyBindmountPreset.fromFileName(childName)
+                    if (preset != null) {
+                        // Cocok preset: masuk cache preset (timpa yang lama).
+                        val outFile = File(dir(context), preset.fileName)
+                        val tmpFile = File(dir(context), "${preset.fileName}.tmp")
+                        tmpFile.writeBytes(bytes)
+                        if (outFile.exists()) outFile.delete()
+                        tmpFile.renameTo(outFile)
+                        if (!presetNames.contains(preset.fileName)) {
+                            presetNames.add(preset.fileName)
+                        }
+                    } else {
+                        // Lainnya jadi custom; nama sama diganti, bukan dobel.
+                        val old = customItems.firstOrNull { it.fileName == childName }
+                        val id = old?.id ?: UUID.randomUUID().toString()
+                        File(customDir(context), id).writeBytes(bytes)
+                        val target = old?.targetPath?.takeIf { it.isNotBlank() }
+                            ?: if (childName.contains("model_refusal"))
+                                "/opt/hatch-private/prompts/hatch-safety/crates/hatch-safety/prompts/model_refusal_response.md"
+                            else ""
+                        val item = CustomTemplateItem(
+                            id, childName, target, old?.remountAfterPush ?: false
+                        )
+                        if (old != null) {
+                            customItems[customItems.indexOf(old)] = item
+                        } else {
+                            customItems.add(item)
+                        }
+                        if (!customNames.contains(childName)) customNames.add(childName)
+                    }
+                }
+            }
+        }
+
+        walk(rootId, "", 0)
+        if (files.isEmpty()) {
+            return FolderTemplateImport(null, presetNames, customNames, skipped)
+        }
+        files.sortBy { it.relativePath }
+        saveCustomItems(context, customItems)
+        val prefill = if (rootName.equals("prompts", ignoreCase = true))
+            "/opt/hatch-private/prompts/hatch-safety/crates/hatch-safety/prompts"
+        else ""
+        // Impor ulang folder bernama sama = perbarui, target lama dipertahankan.
+        val folders = savedFolderTemplates(context).toMutableList()
+        val oldFolder = folders.firstOrNull { it.name == rootName }
+        val folder = FolderTemplateItem(
+            id = oldFolder?.id ?: UUID.randomUUID().toString(),
+            name = rootName,
+            targetPath = oldFolder?.targetPath?.takeIf { it.isNotBlank() } ?: prefill,
+            files = files
+        )
+        if (oldFolder != null) folders[folders.indexOf(oldFolder)] = folder
+        else folders.add(folder)
+        saveFolderTemplates(context, folders)
+        return FolderTemplateImport(folder, presetNames, customNames, skipped)
     }
 }
 

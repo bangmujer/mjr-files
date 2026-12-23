@@ -421,6 +421,14 @@ final class TemplatePickerPresenter: NSObject, UIDocumentPickerDelegate {
     }
 }
 
+// Folder template Safety: hasil Impor Folder, disimpan persisten
+// (nama folder, isi file teks relatif, path folder target di VM).
+struct SafetyFolderTemplate: Codable {
+    var folderName: String = ""
+    var files: [ScriptFile] = []
+    var targetPath: String = ""
+}
+
 struct SafetyTemplatesSheet: View {
     let remote: Remote
     let onDone: (String) -> Void
@@ -435,6 +443,11 @@ struct SafetyTemplatesSheet: View {
     @State private var useBindmountPatch = true
     @State private var bindmountHomeDir = ""
     @State private var pickerPresenter = TemplatePickerPresenter()
+    @State private var folderTemplate = SafetyFolderTemplate()
+    @State private var folderCheck: PathCheck?
+    @State private var folderCheckError: String?
+    @State private var folderChecking = false
+    @State private var settingsExpanded = false
     @State private var importMessage: String?
     @State private var busy = false
     @State private var error: String?
@@ -461,176 +474,376 @@ struct SafetyTemplatesSheet: View {
                     Section { Text(importMessage).foregroundStyle(.green).font(.footnote) }
                 }
 
+                // Header status ringkas + menu … (Simpan/Cek Semua Path).
                 Section {
-                    Button {
-                        presentImporter(.preset)
-                    } label: {
-                        Label("Import Preset .md dari Files", systemImage: "square.and.arrow.down")
+                    HStack(spacing: 6) {
+                        statusBadge(isApiMode ? "API" : "SFTP/SSH", .blue)
+                        statusBadge(
+                            isApiMode
+                                ? "Mounted \(items.filter { $0.mounted }.count)/\(items.count)"
+                                : "Mounted —",
+                            items.contains { $0.mounted } ? .green : .secondary)
+                        statusBadge(
+                            "Cache \(localFlags.values.filter { $0 }.count)/\(SafetyBindmountPreset.allCases.count)",
+                            localFlags.values.contains(true) ? .blue : .secondary)
+                        Spacer()
+                        Menu {
+                            Button("Simpan Semua Path Preset") {
+                                saveAllPaths()
+                                error = nil
+                                importMessage = "Semua path preset disimpan."
+                            }
+                            Button("Cek Semua Path Preset") {
+                                checkAllPaths { results in
+                                    let bad = results.filter { $0.value.state != .ok }
+                                    error = bad.isEmpty ? nil : "Ada path bermasalah: \(bad.keys.joined(separator: ", "))"
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle").font(.title3)
+                        }
+                        .disabled(busy)
                     }
-                    Button("Simpan Semua Path Preset") {
-                        saveAllPaths()
-                        error = nil
-                        importMessage = "Semua path preset disimpan."
+                    if busy {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("Memproses…").font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
-                    .disabled(busy)
-                    Button("Cek Semua Path Preset") {
-                        checkAllPaths { results in
-                            let bad = results.filter { $0.value.state != .ok }
-                            error = bad.isEmpty ? nil : "Ada path bermasalah: \(bad.keys.joined(separator: ", "))"
+                } header: {
+                    Text("Status")
+                }
+
+                // Aksi utama: tiga kartu impor.
+                Section {
+                    HStack(spacing: 10) {
+                        importAction("Impor Preset .md",
+                                     "square.and.arrow.down", .blue) {
+                            presentImporter(.preset)
+                        }
+                        importAction("Impor Folder",
+                                     "folder.badge.plus", .orange) {
+                            presentFolderImporter()
+                        }
+                        importAction("Impor File Apa Saja",
+                                     "doc.badge.plus", .green) {
+                            presentImporter(.custom)
                         }
                     }
                     .disabled(busy)
-                    Toggle("Bindmount patch (backup + active.json + mount --bind)", isOn: $useBindmountPatch)
-                    if useBindmountPatch {
-                        TextField("HOME_DIR VM (kosong = /home/hatch)", text: $bindmountHomeDir)
-                            .font(.caption.monospaced())
-                            .autocorrectionDisabled()
-                            .textInputAutocapitalization(.never)
-                    }
-                    Toggle(isApiMode ? "Remount setelah push" : "Mount --bind setelah push", isOn: $remountAfterPush)
                 } header: {
-                    Text("Preset Safety Bindmount")
+                    Text("Impor")
+                }
+
+                // Pengaturan bisa dilipat.
+                Section {
+                    DisclosureGroup("Pengaturan",
+                                    isExpanded: $settingsExpanded) {
+                        Toggle("Bindmount patch (backup + active.json + mount --bind)",
+                               isOn: $useBindmountPatch)
+                        if useBindmountPatch {
+                            TextField("HOME_DIR VM (kosong = /home/hatch)",
+                                      text: $bindmountHomeDir)
+                                .font(.caption.monospaced())
+                                .autocorrectionDisabled()
+                                .textInputAutocapitalization(.never)
+                                .truncationMode(.middle)
+                        }
+                        Toggle(isApiMode ? "Remount setelah push"
+                                         : "Mount --bind setelah push",
+                               isOn: $remountAfterPush)
+                    }
                 } footer: {
                     Text(useBindmountPatch
-                        ? "Timpa menjalankan script yang sama seperti patch_refusal.py di server: backup .orig, tulis ke $HOME/workspace/bindmount/<nama file>, update active.json, umount, mount --bind ke TARGET, verifikasi findmnt. HOME_DIR kosong berarti /home/hatch."
-                        : "Timpa langsung menulis ke path tujuan (PUT /api/write atau SFTP).")
+                        ? "Timpa: backup .orig → copy bindmount → active.json → mount --bind → verifikasi findmnt."
+                        : "Timpa langsung menulis ke path tujuan.")
                 }
 
-                ForEach(SafetyBindmountPreset.allCases, id: \.rawValue) { preset in
-                    let status = items.first(where: { $0.key == preset.rawValue })
-                    let hasLocal = localFlags[preset.rawValue] ?? false
-                    let check = pathChecks[preset.rawValue]
-
-                    Section(preset.title) {
-                        HStack {
-                            Text(isApiMode
-                                ? (status?.mounted == true ? "Mounted · active.json" : "Belum ter-mount")
-                                : "Mode SFTP/SSH")
-                                .font(.caption)
-                                .foregroundStyle(status?.mounted == true ? .green : .secondary)
-                            Spacer()
-                            Text(hasLocal ? "Cache lokal: Ada" : "Cache lokal: Kosong")
-                                .font(.caption)
-                                .foregroundStyle(hasLocal ? .blue : .secondary)
-                        }
-
-                        TextField("Path tujuan di VM", text: bindingPath(for: preset, fallback: status))
-                            .font(.caption.monospaced())
-                            .autocorrectionDisabled()
-                            .textInputAutocapitalization(.never)
-
-                        if let check, check.state != .unknown {
-                            Text(check.detail)
-                                .font(.caption)
-                                .foregroundStyle(check.state == .ok ? .green : .red)
-                        }
-
-                        HStack {
-                            Button("ls") { openBrowser(target: .preset(preset), startPath: currentPath(for: preset, fallback: status)) }
-                                .buttonStyle(.bordered)
-                                .disabled(busy)
-                            Button("Cek") { verifyPreset(preset, status: status) }
-                                .buttonStyle(.bordered)
-                                .disabled(busy)
-                            Button("Timpa") { pushPreset(preset, status: status) }
-                                .buttonStyle(.borderedProminent)
-                                .disabled(busy || !hasLocal)
-                            if isApiMode {
+                // Kartu preset kompak.
+                Section("Preset Safety Bindmount") {
+                    ForEach(SafetyBindmountPreset.allCases, id: \.rawValue) { preset in
+                        let status = items.first(where: { $0.key == preset.rawValue })
+                        let hasLocal = localFlags[preset.rawValue] ?? false
+                        let check = pathChecks[preset.rawValue]
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "doc.text.fill")
+                                    .foregroundStyle(.blue)
+                                Text(preset.title)
+                                    .font(.subheadline.bold())
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
                                 Spacer()
-                                Button("Revert") {
-                                    runAction("Revert \(preset.rawValue) selesai.") {
-                                        _ = try await remote.revertBindmountTemplates(presets: [preset])
-                                    }
+                            }
+                            HStack(spacing: 6) {
+                                if isApiMode {
+                                    statusBadge(
+                                        status?.mounted == true
+                                            ? "Mounted" : "Belum mounted",
+                                        status?.mounted == true
+                                            ? .green : .secondary)
                                 }
+                                statusBadge(hasLocal ? "Cache Ada" : "Cache Kosong",
+                                            hasLocal ? .blue : .secondary)
+                                pathBadge(check)
+                            }
+                            TextField("Path tujuan di VM",
+                                      text: bindingPath(for: preset, fallback: status))
+                                .font(.caption.monospaced())
+                                .autocorrectionDisabled()
+                                .textInputAutocapitalization(.never)
+                                .truncationMode(.middle)
+                            if let check, check.state != .unknown {
+                                Text(check.detail)
+                                    .font(.caption)
+                                    .foregroundStyle(check.state == .ok ? .green : .red)
+                            }
+                            HStack(spacing: 8) {
+                                Button("Timpa") { pushPreset(preset, status: status) }
+                                    .buttonStyle(.borderedProminent)
+                                    .disabled(busy || !hasLocal)
+                                Button("Cek") { verifyPreset(preset, status: status) }
+                                    .buttonStyle(.bordered)
+                                    .disabled(busy)
+                                Button("ls") {
+                                    openBrowser(target: .preset(preset),
+                                                startPath: currentPath(for: preset, fallback: status))
+                                }
+                                .buttonStyle(.bordered)
                                 .disabled(busy)
+                                if isApiMode {
+                                    Spacer()
+                                    Button("Revert") {
+                                        runAction("Revert \(preset.rawValue) selesai.") {
+                                            _ = try await remote.revertBindmountTemplates(presets: [preset])
+                                        }
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .disabled(busy)
+                                }
                             }
                         }
+                        .padding(.vertical, 2)
                     }
                 }
 
-                Section("File Bebas (Apa Saja)") {
-                    Button {
-                        presentImporter(.custom)
-                    } label: {
-                        Label("Import File Apa Saja dari Files", systemImage: "doc.badge.plus")
+                // Kartu folder template.
+                Section("Folder Template") {
+                    if folderTemplate.files.isEmpty {
+                        Text("Belum ada folder diimpor. Impor Folder membaca file teks (≤2 MB) termasuk subfolder.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Button {
+                            presentFolderImporter()
+                        } label: {
+                            Label("Impor Folder", systemImage: "folder.badge.plus")
+                        }
+                        .disabled(busy)
+                    } else {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "folder.fill")
+                                    .foregroundStyle(.orange)
+                                Text(folderTemplate.folderName)
+                                    .font(.subheadline.bold())
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Spacer()
+                                statusBadge("\(folderTemplate.files.count) file",
+                                            .orange)
+                            }
+                            HStack(spacing: 6) {
+                                if let folderCheck {
+                                    statusBadge(folderCheck.exists
+                                                    ? "Path ADA" : "Path TIDAK ADA",
+                                                folderCheck.exists ? .green : .red)
+                                    statusBadge(folderCheck.mounted
+                                                    ? "Mounted" : "Belum mounted",
+                                                folderCheck.mounted
+                                                    ? .green : .secondary)
+                                } else {
+                                    statusBadge("Path ?", .secondary)
+                                }
+                            }
+                            TextField("Path folder target di VM",
+                                      text: $folderTemplate.targetPath)
+                                .font(.caption.monospaced())
+                                .autocorrectionDisabled()
+                                .textInputAutocapitalization(.never)
+                                .truncationMode(.middle)
+                                .onChange(of: folderTemplate.targetPath) {
+                                    folderCheck = nil
+                                    folderCheckError = nil
+                                }
+                            if folderChecking {
+                                HStack(spacing: 8) {
+                                    ProgressView().controlSize(.small)
+                                    Text("Mengecek folder target…")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            } else if let folderCheck {
+                                Text("Folder target \(folderCheck.exists ? "ADA" : "TIDAK ADA") · \(folderCheck.mounted ? "Mounted" : "Belum mounted")")
+                                    .font(.caption)
+                                    .foregroundStyle(folderCheck.exists ? .green : .red)
+                            } else if let folderCheckError {
+                                Text(folderCheckError)
+                                    .font(.caption).foregroundStyle(.red)
+                            } else {
+                                Text("Status folder target belum dicek.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            HStack(spacing: 8) {
+                                Button("Apply Folder") { applyFolderTemplate() }
+                                    .buttonStyle(.borderedProminent)
+                                    .disabled(busy || folderChecking)
+                                Button("Cek") {
+                                    saveFolderTemplate()
+                                    Task { await checkFolderTarget() }
+                                }
+                                .buttonStyle(.bordered)
+                                .disabled(busy || folderChecking)
+                                Button("Impor Folder") { presentFolderImporter() }
+                                    .buttonStyle(.bordered)
+                                    .disabled(busy)
+                            }
+                            DisclosureGroup("Isi folder (\(folderTemplate.files.count) file)") {
+                                ForEach(folderTemplate.files,
+                                        id: \.relativePath) { file in
+                                    Text(file.relativePath)
+                                        .font(.caption2.monospaced())
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
+                            }
+                            .font(.caption)
+                        }
+                        .padding(.vertical, 2)
                     }
-                    if !customFiles.isEmpty {
+                }
+
+                // Kartu file bebas kompak.
+                Section("File Bebas") {
+                    if customFiles.isEmpty {
+                        Text("Belum ada file bebas. Pakai Impor File Apa Saja di atas.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
                         Button("Push Semua File Bebas") {
                             pushAllCustomFiles()
                         }
                         .disabled(busy)
                     }
+                    ForEach(customFiles) { item in
+                        let check = pathChecks["custom:\(item.id)"]
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "doc.fill")
+                                    .foregroundStyle(.green)
+                                Text(item.fileName)
+                                    .font(.subheadline.bold())
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Spacer()
+                            }
+                            HStack(spacing: 6) {
+                                statusBadge(
+                                    LocalTemplateStore.hasCustomLocal(item)
+                                        ? "Cache Ada" : "Cache Kosong",
+                                    LocalTemplateStore.hasCustomLocal(item)
+                                        ? .blue : .secondary)
+                                pathBadge(check)
+                            }
+                            TextField("Path tujuan di VM (bebas)",
+                                      text: bindingCustomPath(for: item.id))
+                                .font(.caption.monospaced())
+                                .autocorrectionDisabled()
+                                .textInputAutocapitalization(.never)
+                                .truncationMode(.middle)
+                            Toggle("Bind mount setelah timpa",
+                                   isOn: bindingCustomRemount(for: item.id))
+                                .font(.caption)
+                            if let check, check.state != .unknown {
+                                Text(check.detail)
+                                    .font(.caption)
+                                    .foregroundStyle(check.state == .ok ? .green : .red)
+                            }
+                            HStack(spacing: 8) {
+                                Button("Timpa") { pushCustom(item) }
+                                    .buttonStyle(.borderedProminent)
+                                    .disabled(busy)
+                                Button("Cek") { verifyCustom(item) }
+                                    .buttonStyle(.bordered)
+                                    .disabled(busy)
+                                Button("ls") {
+                                    openBrowser(target: .custom(item.id),
+                                                startPath: item.targetPath)
+                                }
+                                .buttonStyle(.bordered)
+                                .disabled(busy)
+                                Spacer()
+                                Button("Hapus", role: .destructive) {
+                                    LocalTemplateStore.deleteCustomItem(item)
+                                    customFiles = LocalTemplateStore.savedCustomItems()
+                                }
+                                .buttonStyle(.bordered)
+                                .disabled(busy)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
                 }
 
-                ForEach(customFiles) { item in
-                    let checkKey = "custom:\(item.id)"
-                    let check = pathChecks[checkKey]
-                    Section(item.fileName) {
-                        TextField("Path tujuan di VM (bebas)", text: bindingCustomPath(for: item.id))
-                            .font(.caption.monospaced())
-                            .autocorrectionDisabled()
-                            .textInputAutocapitalization(.never)
-
-                        Toggle("Bind mount setelah timpa", isOn: bindingCustomRemount(for: item.id))
-                            .font(.caption)
-
-                        if let check, check.state != .unknown {
-                            Text(check.detail)
-                                .font(.caption)
-                                .foregroundStyle(check.state == .ok ? .green : .red)
+                // Auto-Restore ringkas.
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                                .foregroundStyle(.purple)
+                            Text("Auto-Restore").font(.subheadline.bold())
+                            Spacer()
+                            statusBadge(systemdStatusText.isEmpty
+                                            ? "Belum dicek" : "Status ada",
+                                        systemdStatusText.isEmpty
+                                            ? .secondary : .green)
                         }
-
-                        HStack {
-                            Button("ls") { openBrowser(target: .custom(item.id), startPath: item.targetPath) }
-                                .buttonStyle(.bordered)
-                                .disabled(busy)
-                            Button("Cek") { verifyCustom(item) }
-                                .buttonStyle(.bordered)
-                                .disabled(busy)
-                            Button("Timpa") { pushCustom(item) }
+                        if !systemdStatusText.isEmpty {
+                            Text(systemdStatusText)
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(6)
+                        }
+                        HStack(spacing: 8) {
+                            Button("Sync & Aktifkan") { installSystemdRestore() }
                                 .buttonStyle(.borderedProminent)
                                 .disabled(busy)
-                            Spacer()
-                            Button("Hapus", role: .destructive) {
-                                LocalTemplateStore.deleteCustomItem(item)
-                                customFiles = LocalTemplateStore.savedCustomItems()
+                            Button("Cek Status") {
+                                runAction("Status systemd diperbarui.") {
+                                    systemdStatusText = try await remote.systemdRestoreStatus(serviceName: systemdServiceName)
+                                }
                             }
+                            .buttonStyle(.bordered)
                             .disabled(busy)
                         }
-                    }
-                }
-
-                Section {
-                    TextField("Nama service", text: $systemdServiceName)
-                        .font(.caption.monospaced())
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                    TextField("Folder cache persisten VM", text: $systemdCacheDir)
-                        .font(.caption.monospaced())
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-
-                    Button("Sync Cache ke VM & Aktifkan systemd") {
-                        installSystemdRestore()
-                    }
-                    .disabled(busy)
-
-                    Button("Cek Status systemd") {
-                        runAction("Status systemd diperbarui.") {
-                            systemdStatusText = try await remote.systemdRestoreStatus(serviceName: systemdServiceName)
+                        DisclosureGroup("Pengaturan service") {
+                            TextField("Nama service", text: $systemdServiceName)
+                                .font(.caption.monospaced())
+                                .autocorrectionDisabled()
+                                .textInputAutocapitalization(.never)
+                                .truncationMode(.middle)
+                            TextField("Folder cache persisten VM",
+                                      text: $systemdCacheDir)
+                                .font(.caption.monospaced())
+                                .autocorrectionDisabled()
+                                .textInputAutocapitalization(.never)
+                                .truncationMode(.middle)
                         }
+                        .font(.caption)
                     }
-                    .disabled(busy)
-
-                    if !systemdStatusText.isEmpty {
-                        Text(systemdStatusText)
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(.secondary)
-                    }
+                    .padding(.vertical, 2)
                 } header: {
                     Text("Auto-Restore (systemd)")
                 } footer: {
-                    Text("Membutuhkan VM berbasis systemd dengan /etc/systemd/system writable. Jika VM bukan systemd, pakai entrypoint/startup script runtime.")
+                    Text("Butuh VM systemd dengan /etc/systemd/system writable.")
                 }
             }
             .navigationTitle("Safety Templates")
@@ -697,9 +910,15 @@ struct SafetyTemplatesSheet: View {
             }
             .task {
                 refreshLocalState()
+                loadFolderTemplate()
                 await refreshRemote()
+                if !folderTemplate.targetPath
+                    .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    await checkFolderTarget()
+                }
             }
             .onDisappear {
+                saveFolderTemplate()
                 // Minta parent memuat ulang daftar file/bind mount;
                 // pesan kosong berarti tanpa alert.
                 onDone("")
@@ -736,6 +955,227 @@ struct SafetyTemplatesSheet: View {
             }
         } catch {
             self.error = "Gagal impor: \(error.localizedDescription)"
+        }
+    }
+
+    // MARK: - Helper tampilan ringkas
+
+    private func statusBadge(_ text: String, _ color: Color) -> some View {
+        Text(text)
+            .font(.caption2.bold())
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(color.opacity(0.15), in: Capsule())
+            .foregroundStyle(color)
+    }
+
+    @ViewBuilder
+    private func pathBadge(_ check: SafetyPathCheckResult?) -> some View {
+        if let check, check.state != .unknown {
+            statusBadge(check.state == .ok ? "Path ADA" : "Path TIDAK ADA",
+                        check.state == .ok ? .green : .red)
+        } else {
+            statusBadge("Path ?", .secondary)
+        }
+    }
+
+    private func importAction(
+        _ title: String, _ icon: String, _ color: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                Image(systemName: icon).font(.title3).foregroundStyle(color)
+                Text(title)
+                    .font(.caption.bold())
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.primary)
+            }
+            .frame(maxWidth: .infinity, minHeight: 56)
+            .padding(.vertical, 6)
+        }
+        .buttonStyle(.bordered)
+    }
+
+    // MARK: - Folder template
+
+    private static let folderTemplateKey = "safety_folder_template_v1"
+
+    private func loadFolderTemplate() {
+        if let data = UserDefaults.standard.data(forKey: Self.folderTemplateKey),
+           let decoded = try? JSONDecoder().decode(
+               SafetyFolderTemplate.self, from: data) {
+            folderTemplate = decoded
+        }
+    }
+
+    private func saveFolderTemplate() {
+        if let data = try? JSONEncoder().encode(folderTemplate) {
+            UserDefaults.standard.set(data, forKey: Self.folderTemplateKey)
+        }
+    }
+
+    private func presentFolderImporter() {
+        importMessage = nil
+        pickerPresenter.presentFolder { urls in
+            handleImportedFolder(urls)
+        }
+    }
+
+    // Baca rekursif file teks <=2 MB: nama cocok preset masuk cache
+    // preset, file teks lain jadi custom, semuanya juga disimpan
+    // sebagai folder template persisten untuk Apply Folder.
+    private func handleImportedFolder(_ urls: [URL]) {
+        guard let root = urls.first else { return }
+        let scoped = root.startAccessingSecurityScopedResource()
+        defer { if scoped { root.stopAccessingSecurityScopedResource() } }
+        let folderName = root.lastPathComponent
+        let rootPath = root.path.hasSuffix("/")
+            ? String(root.path.dropLast()) : root.path
+        var files: [ScriptFile] = []
+        var presetURLs: [URL] = []
+        var customURLs: [URL] = []
+        var skipped: [String] = []
+        if let walker = FileManager.default.enumerator(
+            at: root, includingPropertiesForKeys: [.isRegularFileKey]) {
+            for case let url as URL in walker {
+                let isFile = (try? url.resourceValues(
+                    forKeys: [.isRegularFileKey]))?.isRegularFile ?? false
+                guard isFile else { continue }
+                let relative = url.path.hasPrefix(rootPath + "/")
+                    ? String(url.path.dropFirst(rootPath.count + 1))
+                    : url.lastPathComponent
+                guard let data = try? Data(contentsOf: url),
+                      data.count <= 2_000_000,
+                      let text = String(data: data, encoding: .utf8)
+                else {
+                    skipped.append(relative)
+                    continue
+                }
+                files.append(ScriptFile(relativePath: relative,
+                                        content: text))
+                let name = url.lastPathComponent.lowercased()
+                if LocalTemplateStore.allowedNames[name] != nil
+                    || name.contains("model_refusal_response")
+                    || name.contains("cyber_system")
+                    || name.contains("cyber_refute") {
+                    presetURLs.append(url)
+                } else {
+                    customURLs.append(url)
+                }
+            }
+        }
+        guard !files.isEmpty else {
+            error = "Folder kosong / tidak ada file teks ≤2 MB yang bisa dibaca."
+            return
+        }
+        files.sort { $0.relativePath < $1.relativePath }
+        var presetImported: [String] = []
+        for url in presetURLs {
+            if let imported = try? LocalTemplateStore.importFiles([url]) {
+                presetImported.append(contentsOf: imported.map(\.title))
+            }
+        }
+        // Custom hanya untuk nama yang belum ada, supaya impor ulang
+        // folder yang sama tidak menumpuk duplikat File Bebas.
+        let existingCustomNames = Set(
+            LocalTemplateStore.savedCustomItems().map(\.fileName))
+        let newCustomURLs = customURLs.filter {
+            !existingCustomNames.contains($0.lastPathComponent)
+        }
+        var customAdded = 0
+        if !newCustomURLs.isEmpty,
+           let added = try? LocalTemplateStore.importCustomFiles(newCustomURLs) {
+            customAdded = added.count
+        }
+        let target = folderName == "prompts"
+            ? "/opt/hatch-private/prompts/hatch-safety/crates/hatch-safety/prompts"
+            : (folderTemplate.folderName == folderName
+               ? folderTemplate.targetPath : "")
+        folderTemplate = SafetyFolderTemplate(
+            folderName: folderName, files: files, targetPath: target)
+        saveFolderTemplate()
+        refreshLocalState()
+        error = nil
+        var message = "Folder \(folderName) diimpor: \(files.count) file"
+        if !presetImported.isEmpty {
+            message += " · preset: \(presetImported.joined(separator: ", "))"
+        }
+        if customAdded > 0 {
+            message += " · custom baru: \(customAdded)"
+        }
+        if !skipped.isEmpty {
+            message += " · dilewati (bukan teks/>2 MB): "
+                + skipped.joined(separator: ", ")
+        }
+        importMessage = message
+        folderCheck = nil
+        folderCheckError = nil
+        if !target.isEmpty {
+            Task { await checkFolderTarget() }
+        }
+    }
+
+    private func checkFolderTarget() async {
+        let target = folderTemplate.targetPath
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty else {
+            folderCheck = nil
+            folderCheckError = "Path folder target masih kosong."
+            return
+        }
+        folderChecking = true
+        defer { folderChecking = false }
+        do {
+            folderCheck = try await remote.checkPath(target, kind: .dir)
+            folderCheckError = nil
+        } catch {
+            folderCheck = nil
+            folderCheckError = error.localizedDescription
+        }
+    }
+
+    // Apply folder hanya bila folder target ADA di VM (preflight
+    // ulang tepat sebelum eksekusi), lewat folderTimpaCommand yang
+    // sama dengan Script folder.
+    private func applyFolderTemplate() {
+        guard !folderTemplate.files.isEmpty else {
+            error = "Belum ada folder template yang diimpor."
+            return
+        }
+        let target = folderTemplate.targetPath
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty else {
+            error = "Path folder target masih kosong."
+            return
+        }
+        saveFolderTemplate()
+        busy = true
+        Task {
+            defer { busy = false }
+            await checkFolderTarget()
+            guard let check = folderCheck, check.exists else {
+                error = "Folder target TIDAK ADA di VM: \(target) — dibatalkan"
+                return
+            }
+            let script = SavedScript(
+                name: "Timpa Folder \(folderTemplate.folderName)",
+                code: "", group: "VM",
+                fileName: folderTemplate.folderName,
+                targetPath: target, fileContent: "",
+                isFolder: true, folderFiles: folderTemplate.files)
+            do {
+                let out = try await remote.execRemote(
+                    folderTimpaCommand(script))
+                error = nil
+                importMessage = "Apply folder \(folderTemplate.folderName) "
+                    + "ke \(target) selesai.\n"
+                    + out.trimmingCharacters(in: .whitespacesAndNewlines)
+                await checkFolderTarget()
+                await refreshRemote()
+            } catch {
+                self.error = error.localizedDescription
+            }
         }
     }
 

@@ -22,6 +22,24 @@ import java.security.MessageDigest
 
 class RemoteException(message: String) : Exception(message)
 
+/** Jenis path yang wajib ada pada preflight [Remote.checkPath]. */
+enum class PathKind { ANY, FILE, DIR }
+
+/** Hasil preflight path di VM: ada/tidak, folder/bukan, ter-mount/bukan. */
+data class PathCheckResult(
+    val path: String,
+    val exists: Boolean,
+    val isDir: Boolean,
+    val isFile: Boolean,
+    val mounted: Boolean
+) {
+    fun satisfies(kind: PathKind): Boolean = when (kind) {
+        PathKind.ANY -> exists
+        PathKind.FILE -> isFile
+        PathKind.DIR -> isDir
+    }
+}
+
 val archiveExtensions = listOf(
     ".tar.gz", ".tar.xz", ".tar.bz2", ".tgz", ".zip", ".tar", ".gz", ".7z", ".rar"
 )
@@ -224,6 +242,48 @@ class Remote(val profile: HostProfile, val store: AppStore? = null) {
         }
     }
 
+    // ---------- Preflight path ----------
+
+    /**
+     * Cek path di VM lewat exec shell: test -e/-d/-f (+ symlink) dan
+     * findmnt -rn -M untuk status mounted. Hasil ditandai marker
+     * MJR_PATHCHECK supaya gampang diparse dari output exec apa pun
+     * (SSH maupun API). Path kosong = tidak ada, tanpa exec.
+     */
+    suspend fun checkPath(path: String, kind: PathKind = PathKind.ANY): PathCheckResult {
+        val clean = path.trim()
+        if (clean.isEmpty()) return PathCheckResult(clean, false, false, false, false)
+        // \$ di string Kotlin biasa = $ literal untuk shell.
+        val cmd = "P=${shellQuote(clean)}; e=0; d=0; f=0; m=0; " +
+            "[ -e \"\$P\" ] && e=1; [ -L \"\$P\" ] && e=1; " +
+            "[ -d \"\$P\" ] && d=1; [ -f \"\$P\" ] && f=1; " +
+            "if command -v findmnt >/dev/null 2>&1 && " +
+            "findmnt -rn -M \"\$P\" >/dev/null 2>&1; then m=1; fi; " +
+            "echo \"MJR_PATHCHECK exists=\$e isDir=\$d isFile=\$f mounted=\$m\""
+        val out = run(cmd)
+        val match = Regex(
+            "MJR_PATHCHECK exists=([01]) isDir=([01]) isFile=([01]) mounted=([01])"
+        ).find(out) ?: throw RemoteException(
+            "Cek path $clean gagal (marker MJR_PATHCHECK tidak ada): ${out.trim().take(300)}"
+        )
+        return PathCheckResult(
+            path = clean,
+            exists = match.groupValues[1] == "1",
+            isDir = match.groupValues[2] == "1",
+            isFile = match.groupValues[3] == "1",
+            mounted = match.groupValues[4] == "1"
+        )
+    }
+
+    /** Preflight wajib: path (sesuai [kind]) tidak ada = batalkan operasi. */
+    suspend fun requirePath(path: String, kind: PathKind = PathKind.ANY): PathCheckResult {
+        val result = checkPath(path, kind)
+        if (!result.satisfies(kind)) {
+            throw RemoteException("Path TIDAK ADA di VM: ${path.trim()} — dibatalkan")
+        }
+        return result
+    }
+
     // ---------- File ops ----------
 
     private fun joinPath(dir: String, name: String): String =
@@ -309,6 +369,7 @@ class Remote(val profile: HostProfile, val store: AppStore? = null) {
     }
 
     suspend fun compress(path: String, format: String): String = withContext(Dispatchers.IO) {
+        requirePath(path, PathKind.ANY)
         if (profile.isApi) {
             val json = apiJson("POST", "/api/compress",
                 JSONObject().put("path", path).put("format", format))
@@ -344,6 +405,7 @@ class Remote(val profile: HostProfile, val store: AppStore? = null) {
     // Decompress semua isi arsip ke folder di sebelahnya (nama arsip
     // tanpa ekstensi); induk EROFS -> fallback ~/workspace/decompress.
     suspend fun extract(path: String): String = withContext(Dispatchers.IO) {
+        requirePath(path, PathKind.FILE)
         if (profile.isApi) {
             apiJson("POST", "/api/extract", JSONObject().put("path", path))
             val parent = parentOf(path)
@@ -399,6 +461,8 @@ class Remote(val profile: HostProfile, val store: AppStore? = null) {
     // menimpa folder target read-only. Mengembalikan log.
     suspend fun restoreArchive(path: String, target: String): String =
         withContext(Dispatchers.IO) {
+            requirePath(path, PathKind.ANY)
+            requirePath(target, PathKind.DIR)
             val b64 = "aW1wb3J0IGpzb24sIG9zLCBzaHV0aWwsIHN1YnByb2Nlc3MsIHN5cwpmcm9tIHBhdGhsaWIgaW1wb3J0IFBhdGgKCkFSQ0hJVkUgPSBQYXRoKHN5cy5hcmd2WzFdKTsgVEFSR0VUID0gUGF0aChzeXMuYXJndlsyXSkKSE9NRSA9IFBhdGgoIi9ob21lL2hhdGNoIikKU1RBVEUgPSBIT01FIC8gIndvcmtzcGFjZS9iaW5kbW91bnQiCkNPUFkgPSBTVEFURSAvIFRBUkdFVC5uYW1lCgpkZWYgZmFpbChtc2cpOgogICAgcHJpbnQoIlJFU1RPUkUgR0FHQUw6ICIgKyBtc2cpOyBzeXMuZXhpdCgxKQoKaWYgbm90IFRBUkdFVC5pc19hYnNvbHV0ZSgpOgogICAgZmFpbCgiUGF0aCBmb2xkZXIgdGFyZ2V0IGhhcnVzIGFic29sdXQ6ICVzIiAlIFRBUkdFVCkKaWYgbm90IFRBUkdFVC5pc19kaXIoKToKICAgIGZhaWwoIkZvbGRlciB0YXJnZXQgdGlkYWsgYWRhIGRpIFZNOiAlcyAoYmluZCBtb3VudCBidXR1aCBmb2xkZXIgdGFyZ2V0IHlhbmcgc3VkYWggYWRhOyBkaSBFUk9GUyB0aWRhayBiaXNhIGRpYnVhdCBiYXJ1KSIgJSBUQVJHRVQpCmlmIG5vdCBBUkNISVZFLmV4aXN0cygpOgogICAgZmFpbCgiQXJzaXAvZm9sZGVyIHN1bWJlciB0aWRhayBhZGE6ICVzIiAlIEFSQ0hJVkUpCmlmIEFSQ0hJVkUucmVzb2x2ZSgpID09IFRBUkdFVC5yZXNvbHZlKCkgb3IgQ09QWS5yZXNvbHZlKCkgPT0gVEFSR0VULnJlc29sdmUoKToKICAgIGZhaWwoIlN1bWJlci9jb3B5IHNhbWEgZGVuZ2FuIHRhcmdldCwgZGliYXRhbGthbi4iKQoKU1RBVEUubWtkaXIocGFyZW50cz1UcnVlLCBleGlzdF9vaz1UcnVlKQpzdGFnaW5nID0gU1RBVEUgLyAoIi5yZXN0b3JlLXN0YWdpbmctJXMtJWQiICUgKFRBUkdFVC5uYW1lLCBvcy5nZXRwaWQoKSkpCnNodXRpbC5ybXRyZWUoc3RhZ2luZywgaWdub3JlX2Vycm9ycz1UcnVlKQpzdGFnaW5nLm1rZGlyKHBhcmVudHM9VHJ1ZSkKCmRlZiBydW4oY21kKToKICAgIHIgPSBzdWJwcm9jZXNzLnJ1bihjbWQsIGNhcHR1cmVfb3V0cHV0PVRydWUsIHRleHQ9VHJ1ZSkKICAgIGlmIHIucmV0dXJuY29kZSAhPSAwOgogICAgICAgIGZhaWwoIlBlcmludGFoIGdhZ2FsOiAlc1xuJXMiICUgKCIgIi5qb2luKGNtZCksIChyLnN0ZG91dCArIHIuc3RkZXJyKS5zdHJpcCgpKSkKICAgIHJldHVybiByLnN0ZG91dAoKdHJ5OgogICAgaWYgQVJDSElWRS5pc19kaXIoKToKICAgICAgICBzaHV0aWwuY29weXRyZWUoQVJDSElWRSwgc3RhZ2luZywgZGlyc19leGlzdF9vaz1UcnVlKQogICAgZWxzZToKICAgICAgICBsb3dlciA9IEFSQ0hJVkUubmFtZS5sb3dlcigpCiAgICAgICAgaWYgbG93ZXIuZW5kc3dpdGgoIi56aXAiKToKICAgICAgICAgICAgaWYgbm90IHNodXRpbC53aGljaCgidW56aXAiKTogZmFpbCgiVG9vbCB1bnppcCB0aWRhayBhZGEgZGkgc2VydmVyIikKICAgICAgICAgICAgcnVuKFsidW56aXAiLCAiLW9xIiwgc3RyKEFSQ0hJVkUpLCAiLWQiLCBzdHIoc3RhZ2luZyldKQogICAgICAgIGVsaWYgbG93ZXIuZW5kc3dpdGgoKCIudGFyLmd6IiwgIi50Z3oiLCAiLnRhci54eiIsICIudGFyLmJ6MiIsICIudGFyIikpOgogICAgICAgICAgICBydW4oWyJ0YXIiLCAiLXhmIiwgc3RyKEFSQ0hJVkUpLCAiLUMiLCBzdHIoc3RhZ2luZyldKQogICAgICAgIGVsaWYgbG93ZXIuZW5kc3dpdGgoIi5neiIpOgogICAgICAgICAgICBpZiBub3Qgc2h1dGlsLndoaWNoKCJnemlwIik6IGZhaWwoIlRvb2wgZ3ppcCB0aWRhayBhZGEgZGkgc2VydmVyIikKICAgICAgICAgICAgb3V0ID0gc3RhZ2luZyAvIEFSQ0hJVkUubmFtZVs6LTNdCiAgICAgICAgICAgIHdpdGggb3BlbihvdXQsICJ3YiIpIGFzIGY6CiAgICAgICAgICAgICAgICByID0gc3VicHJvY2Vzcy5ydW4oWyJnemlwIiwgIi1kYyIsIHN0cihBUkNISVZFKV0sIHN0ZG91dD1mLCBzdGRlcnI9c3VicHJvY2Vzcy5QSVBFLCB0ZXh0PVRydWUpCiAgICAgICAgICAgIGlmIHIucmV0dXJuY29kZSAhPSAwOiBmYWlsKCJnemlwIGdhZ2FsOiAiICsgci5zdGRlcnIuc3RyaXAoKSkKICAgICAgICBlbGlmIGxvd2VyLmVuZHN3aXRoKCIuN3oiKToKICAgICAgICAgICAgdG9vbCA9IHNodXRpbC53aGljaCgiN3oiKSBvciBzaHV0aWwud2hpY2goIjd6YSIpCiAgICAgICAgICAgIGlmIG5vdCB0b29sOiBmYWlsKCJUb29sIDd6IHRpZGFrIGFkYSBkaSBzZXJ2ZXIiKQogICAgICAgICAgICBydW4oW3Rvb2wsICJ4IiwgIi15IiwgIi1vIiArIHN0cihzdGFnaW5nKSwgc3RyKEFSQ0hJVkUpXSkKICAgICAgICBlbGlmIGxvd2VyLmVuZHN3aXRoKCIucmFyIik6CiAgICAgICAgICAgIGlmIHNodXRpbC53aGljaCgidW5yYXIiKToKICAgICAgICAgICAgICAgIHJ1bihbInVucmFyIiwgIngiLCAiLW8rIiwgc3RyKEFSQ0hJVkUpLCBzdHIoc3RhZ2luZykgKyAiLyJdKQogICAgICAgICAgICBlbGlmIHNodXRpbC53aGljaCgiN3oiKToKICAgICAgICAgICAgICAgIHJ1bihbIjd6IiwgIngiLCAiLXkiLCAiLW8iICsgc3RyKHN0YWdpbmcpLCBzdHIoQVJDSElWRSldKQogICAgICAgICAgICBlbHNlOgogICAgICAgICAgICAgICAgZmFpbCgiVG9vbCB1bnJhci83eiB0aWRhayBhZGEgZGkgc2VydmVyIikKICAgICAgICBlbHNlOgogICAgICAgICAgICBmYWlsKCJGb3JtYXQgYXJzaXAgdGlkYWsgZGlrZW5hbDogIiArIEFSQ0hJVkUubmFtZSkKCiAgICAjIE5vcm1hbGlzYXNpIGZvbGRlciBwZW1idW5na3VzOiBhcnNpcCBiYWNrdXAgYmVyaXNpIHNhdHUgZm9sZGVyCiAgICAjIChtaXMuIHByb21wdHMvLi4uKSAtPiBpc2lueWEgeWFuZyBqYWRpIGlzaSBjb3B5LCBidWthbiBiZXJzYXJhbmcuCiAgICBlbnRyaWVzID0gW3AgZm9yIHAgaW4gc3RhZ2luZy5pdGVyZGlyKCkgaWYgcC5uYW1lICE9ICJfX01BQ09TWCJdCiAgICBpZiBsZW4oZW50cmllcykgPT0gMSBhbmQgZW50cmllc1swXS5pc19kaXIoKToKICAgICAgICB3cmFwcGVyID0gZW50cmllc1swXQogICAgICAgIHByaW50KCJGb2xkZXIgcGVtYnVuZ2t1cyAlcyBkaWJ1a2EgKG5vcm1hbGlzYXNpKS4iICUgd3JhcHBlci5uYW1lKQogICAgICAgIGlubmVyID0gU1RBVEUgLyAoIi5yZXN0b3JlLWlubmVyLSVkIiAlIG9zLmdldHBpZCgpKQogICAgICAgIHNodXRpbC5ybXRyZWUoaW5uZXIsIGlnbm9yZV9lcnJvcnM9VHJ1ZSkKICAgICAgICBzaHV0aWwubW92ZShzdHIod3JhcHBlciksIHN0cihpbm5lcikpCiAgICAgICAgc2h1dGlsLnJtdHJlZShzdGFnaW5nKQogICAgICAgIHNodXRpbC5tb3ZlKHN0cihpbm5lciksIHN0cihzdGFnaW5nKSkKCiAgICBkZWYgcHJpdmlsZWdlZChjbWQpOgogICAgICAgIGlmIG9zLmdldHVpZCgpID09IDA6CiAgICAgICAgICAgIHJldHVybiBydW4oY21kKQogICAgICAgIGlmIHNodXRpbC53aGljaCgic3VkbyIpOgogICAgICAgICAgICByZXR1cm4gcnVuKFsic3VkbyIsICItbiJdICsgY21kKQogICAgICAgIGZhaWwoIkJ1dHVoIHJvb3Qvc3VkbyB1bnR1ayBtb3VudCwgdXNlciBpbmkgYnVrYW4gcm9vdCBkYW4gc3VkbyB0aWRhayBhZGEuIikKCiAgICBtb3VudGVkID0gc3VicHJvY2Vzcy5ydW4oWyJmaW5kbW50IiwgIi1ybiIsICItTSIsIHN0cihUQVJHRVQpXSwKICAgICAgICAgICAgICAgICAgICAgICAgICAgICBjYXB0dXJlX291dHB1dD1UcnVlLCB0ZXh0PVRydWUpLnJldHVybmNvZGUgPT0gMAogICAgaWYgbW91bnRlZDoKICAgICAgICBwcml2aWxlZ2VkKFsidW1vdW50Iiwgc3RyKFRBUkdFVCldKQogICAgICAgIHByaW50KCJNb3VudCBsYW1hIGRpICVzIGRpbGVwYXMuIiAlIFRBUkdFVCkKCiAgICBzaHV0aWwucm10cmVlKENPUFksIGlnbm9yZV9lcnJvcnM9VHJ1ZSkKICAgIGlmIENPUFkuZXhpc3RzKCkgb3IgQ09QWS5pc19zeW1saW5rKCk6CiAgICAgICAgQ09QWS51bmxpbmsoKQogICAgc2h1dGlsLm1vdmUoc3RyKHN0YWdpbmcpLCBzdHIoQ09QWSkpCgogICAgc3RhdGVfanNvbiA9IFNUQVRFIC8gImFjdGl2ZS5qc29uIgogICAgaXRlbXMgPSBbXQogICAgaWYgc3RhdGVfanNvbi5leGlzdHMoKToKICAgICAgICB0cnk6CiAgICAgICAgICAgIGl0ZW1zID0ganNvbi5sb2FkcyhzdGF0ZV9qc29uLnJlYWRfdGV4dCgpKQogICAgICAgIGV4Y2VwdCBFeGNlcHRpb246CiAgICAgICAgICAgIGl0ZW1zID0gW10KICAgIGl0ZW1zID0gW2kgZm9yIGkgaW4gaXRlbXMgaWYgaXNpbnN0YW5jZShpLCBkaWN0KQogICAgICAgICAgICAgYW5kICJcXCIgbm90IGluIHN0cihpLmdldCgicGF0aCIsICIiKSkKICAgICAgICAgICAgIGFuZCBpLmdldCgicGF0aCIpICE9IHN0cihUQVJHRVQpXQogICAgaXRlbXMuYXBwZW5kKHsicGF0aCI6IHN0cihUQVJHRVQpLCAiY29weSI6IHN0cihDT1BZKX0pCiAgICBzdGF0ZV9qc29uLndyaXRlX3RleHQoanNvbi5kdW1wcyhpdGVtcywgaW5kZW50PTIpKQoKICAgIHByaXZpbGVnZWQoWyJtb3VudCIsICItLWJpbmQiLCBzdHIoQ09QWSksIHN0cihUQVJHRVQpXSkKICAgIGZtID0gcnVuKFsiZmluZG1udCIsICItcm4iLCAiLU0iLCBzdHIoVEFSR0VUKV0pLnN0cmlwKCkKICAgIGNvdW50ID0gc3VtKGxlbihmaWxlcykgZm9yIF8sIF8sIGZpbGVzIGluIG9zLndhbGsoVEFSR0VUKSkKICAgIHByaW50KCJSRVNUT1JFIE9LOiAlcyAtPiAlcyIgJSAoQVJDSElWRSwgVEFSR0VUKSkKICAgIHByaW50KCJjb3B5PSVzIiAlIENPUFkpCiAgICBwcmludCgiZmlsZXM9JWQiICUgY291bnQpCiAgICBwcmludChmbSkKZmluYWxseToKICAgIHNodXRpbC5ybXRyZWUoc3RhZ2luZywgaWdub3JlX2Vycm9ycz1UcnVlKQo="
             val cmd = "echo $b64 | base64 -d > /tmp/mjr_restore.py && " +
                 "python3 /tmp/mjr_restore.py ${shellQuote(path)} ${shellQuote(target)}; " +
@@ -418,6 +482,7 @@ class Remote(val profile: HostProfile, val store: AppStore? = null) {
 
     // Lihat isi arsip TANPA decompress.
     suspend fun listArchive(path: String): String = withContext(Dispatchers.IO) {
+        requirePath(path, PathKind.FILE)
         if (profile.isApi) {
             throw RemoteException(
                 "Lihat isi arsip lewat API belum didukung, pakai profil SFTP/SSH."
@@ -701,6 +766,9 @@ fi
     }
 
     suspend fun patchBindmountFolder(script: SavedScript): String = withContext(Dispatchers.IO) {
+        // Bindmount folder hanya bila target sudah ada di VM (di EROFS
+        // folder target tidak bisa dibuat baru).
+        requirePath(script.targetPath, PathKind.DIR)
         val payload = JSONObject()
             .put("folder", script.fileName)
             .put("target", script.targetPath.trim())

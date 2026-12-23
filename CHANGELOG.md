@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.3.27
+
+- Safety Templates: Impor Folder dari HP (preset .md masuk cache preset, file teks lain jadi File Bebas, folder utuh tersimpan sebagai Folder Template dengan target prefill untuk folder prompts), status cek VM otomatis folder target ADA/TIDAK ADA + mounted, Apply Folder bindmount hanya bila target ada (iOS + Android).
+- Safety Templates dirombak gaya NeoServer ringkas: header status, kartu ikon Impor Preset/Folder/File, menu … Simpan/Cek Semua Path, Pengaturan bisa dilipat, kartu preset/folder/custom kompak dengan badge Mounted/Cache/Path, Auto-Restore ringkas; semua fungsi lama tetap ada.
+- Preflight cek path di VM sebelum jalan: Script file/folder (log Cek path … ADA / TIDAK ADA — dibatalkan per VM), Restore/Timpa arsip, Compress, Decompress, Lihat Isi Arsip, Safety Apply — path tidak ada berhenti dengan pesan jelas, tidak jalan setengah.
+
 ## v0.3.26
 
 - Menu Script: label "Impor Folder (Restore/Timpa)" + penjelasan alur di editor folder; folder bernama prompts otomatis mengisi Path folder target EROFS prompts saat impor (iOS + Android).

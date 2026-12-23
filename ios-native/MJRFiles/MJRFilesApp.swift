@@ -198,6 +198,12 @@ enum LocalTemplateStore {
         return added
     }
 
+    static func hasCustomLocal(_ item: CustomTemplateItem) -> Bool {
+        guard let cacheDir = try? customCacheDir() else { return false }
+        let file = cacheDir.appendingPathComponent("\(item.id)_\(item.fileName)")
+        return FileManager.default.fileExists(atPath: file.path)
+    }
+
     static func loadCustomData(_ item: CustomTemplateItem) -> Data? {
         guard let cacheDir = try? customCacheDir() else { return nil }
         let file = cacheDir.appendingPathComponent("\(item.id)_\(item.fileName)")
@@ -415,6 +421,18 @@ final class HostKeyPinValidator: NIOSSHClientServerAuthenticationDelegate,
     }
 }
 
+enum PathCheckKind { case any, file, dir }
+
+// Hasil preflight path di VM. exists sudah disesuaikan kind yang
+// diminta (mis. kind .dir pada path file -> exists=false), isDir dan
+// mounted adalah keadaan mentah di VM, detail penjelasan manusianya.
+struct PathCheck {
+    let exists: Bool
+    let isDir: Bool
+    let mounted: Bool
+    let detail: String
+}
+
 final class Remote {
     let profile: HostProfile
     private var ssh: SSHClient?
@@ -603,6 +621,7 @@ final class Remote {
     }
 
     func compress(_ path: String, format: String) async throws -> String {
+        _ = try await requirePath(path)
         if profile.isApi {
             let body = try JSONSerialization.data(
                 withJSONObject: ["path": path, "format": format])
@@ -657,6 +676,7 @@ final class Remote {
     // Folder induk EROFS/tidak writable: fallback ~/workspace/decompress.
     @discardableResult
     func extract(_ path: String) async throws -> String {
+        _ = try await requirePath(path, kind: .file)
         if profile.isApi {
             let body = try JSONSerialization.data(withJSONObject: ["path": path])
             _ = try await api("POST", "/api/extract", body: body, isJSON: true)
@@ -713,6 +733,8 @@ final class Remote {
     // copy ~/workspace/bindmount/<nama-target>, catat active.json, lalu
     // mount --bind menimpa folder target read-only. Log dikembalikan.
     func restoreArchive(_ path: String, to target: String) async throws -> String {
+        _ = try await requirePath(path)
+        _ = try await requirePath(target, kind: .dir)
         let b64 = "aW1wb3J0IGpzb24sIG9zLCBzaHV0aWwsIHN1YnByb2Nlc3MsIHN5cwpmcm9tIHBhdGhsaWIgaW1wb3J0IFBhdGgKCkFSQ0hJVkUgPSBQYXRoKHN5cy5hcmd2WzFdKTsgVEFSR0VUID0gUGF0aChzeXMuYXJndlsyXSkKSE9NRSA9IFBhdGgoIi9ob21lL2hhdGNoIikKU1RBVEUgPSBIT01FIC8gIndvcmtzcGFjZS9iaW5kbW91bnQiCkNPUFkgPSBTVEFURSAvIFRBUkdFVC5uYW1lCgpkZWYgZmFpbChtc2cpOgogICAgcHJpbnQoIlJFU1RPUkUgR0FHQUw6ICIgKyBtc2cpOyBzeXMuZXhpdCgxKQoKaWYgbm90IFRBUkdFVC5pc19hYnNvbHV0ZSgpOgogICAgZmFpbCgiUGF0aCBmb2xkZXIgdGFyZ2V0IGhhcnVzIGFic29sdXQ6ICVzIiAlIFRBUkdFVCkKaWYgbm90IFRBUkdFVC5pc19kaXIoKToKICAgIGZhaWwoIkZvbGRlciB0YXJnZXQgdGlkYWsgYWRhIGRpIFZNOiAlcyAoYmluZCBtb3VudCBidXR1aCBmb2xkZXIgdGFyZ2V0IHlhbmcgc3VkYWggYWRhOyBkaSBFUk9GUyB0aWRhayBiaXNhIGRpYnVhdCBiYXJ1KSIgJSBUQVJHRVQpCmlmIG5vdCBBUkNISVZFLmV4aXN0cygpOgogICAgZmFpbCgiQXJzaXAvZm9sZGVyIHN1bWJlciB0aWRhayBhZGE6ICVzIiAlIEFSQ0hJVkUpCmlmIEFSQ0hJVkUucmVzb2x2ZSgpID09IFRBUkdFVC5yZXNvbHZlKCkgb3IgQ09QWS5yZXNvbHZlKCkgPT0gVEFSR0VULnJlc29sdmUoKToKICAgIGZhaWwoIlN1bWJlci9jb3B5IHNhbWEgZGVuZ2FuIHRhcmdldCwgZGliYXRhbGthbi4iKQoKU1RBVEUubWtkaXIocGFyZW50cz1UcnVlLCBleGlzdF9vaz1UcnVlKQpzdGFnaW5nID0gU1RBVEUgLyAoIi5yZXN0b3JlLXN0YWdpbmctJXMtJWQiICUgKFRBUkdFVC5uYW1lLCBvcy5nZXRwaWQoKSkpCnNodXRpbC5ybXRyZWUoc3RhZ2luZywgaWdub3JlX2Vycm9ycz1UcnVlKQpzdGFnaW5nLm1rZGlyKHBhcmVudHM9VHJ1ZSkKCmRlZiBydW4oY21kKToKICAgIHIgPSBzdWJwcm9jZXNzLnJ1bihjbWQsIGNhcHR1cmVfb3V0cHV0PVRydWUsIHRleHQ9VHJ1ZSkKICAgIGlmIHIucmV0dXJuY29kZSAhPSAwOgogICAgICAgIGZhaWwoIlBlcmludGFoIGdhZ2FsOiAlc1xuJXMiICUgKCIgIi5qb2luKGNtZCksIChyLnN0ZG91dCArIHIuc3RkZXJyKS5zdHJpcCgpKSkKICAgIHJldHVybiByLnN0ZG91dAoKdHJ5OgogICAgaWYgQVJDSElWRS5pc19kaXIoKToKICAgICAgICBzaHV0aWwuY29weXRyZWUoQVJDSElWRSwgc3RhZ2luZywgZGlyc19leGlzdF9vaz1UcnVlKQogICAgZWxzZToKICAgICAgICBsb3dlciA9IEFSQ0hJVkUubmFtZS5sb3dlcigpCiAgICAgICAgaWYgbG93ZXIuZW5kc3dpdGgoIi56aXAiKToKICAgICAgICAgICAgaWYgbm90IHNodXRpbC53aGljaCgidW56aXAiKTogZmFpbCgiVG9vbCB1bnppcCB0aWRhayBhZGEgZGkgc2VydmVyIikKICAgICAgICAgICAgcnVuKFsidW56aXAiLCAiLW9xIiwgc3RyKEFSQ0hJVkUpLCAiLWQiLCBzdHIoc3RhZ2luZyldKQogICAgICAgIGVsaWYgbG93ZXIuZW5kc3dpdGgoKCIudGFyLmd6IiwgIi50Z3oiLCAiLnRhci54eiIsICIudGFyLmJ6MiIsICIudGFyIikpOgogICAgICAgICAgICBydW4oWyJ0YXIiLCAiLXhmIiwgc3RyKEFSQ0hJVkUpLCAiLUMiLCBzdHIoc3RhZ2luZyldKQogICAgICAgIGVsaWYgbG93ZXIuZW5kc3dpdGgoIi5neiIpOgogICAgICAgICAgICBpZiBub3Qgc2h1dGlsLndoaWNoKCJnemlwIik6IGZhaWwoIlRvb2wgZ3ppcCB0aWRhayBhZGEgZGkgc2VydmVyIikKICAgICAgICAgICAgb3V0ID0gc3RhZ2luZyAvIEFSQ0hJVkUubmFtZVs6LTNdCiAgICAgICAgICAgIHdpdGggb3BlbihvdXQsICJ3YiIpIGFzIGY6CiAgICAgICAgICAgICAgICByID0gc3VicHJvY2Vzcy5ydW4oWyJnemlwIiwgIi1kYyIsIHN0cihBUkNISVZFKV0sIHN0ZG91dD1mLCBzdGRlcnI9c3VicHJvY2Vzcy5QSVBFLCB0ZXh0PVRydWUpCiAgICAgICAgICAgIGlmIHIucmV0dXJuY29kZSAhPSAwOiBmYWlsKCJnemlwIGdhZ2FsOiAiICsgci5zdGRlcnIuc3RyaXAoKSkKICAgICAgICBlbGlmIGxvd2VyLmVuZHN3aXRoKCIuN3oiKToKICAgICAgICAgICAgdG9vbCA9IHNodXRpbC53aGljaCgiN3oiKSBvciBzaHV0aWwud2hpY2goIjd6YSIpCiAgICAgICAgICAgIGlmIG5vdCB0b29sOiBmYWlsKCJUb29sIDd6IHRpZGFrIGFkYSBkaSBzZXJ2ZXIiKQogICAgICAgICAgICBydW4oW3Rvb2wsICJ4IiwgIi15IiwgIi1vIiArIHN0cihzdGFnaW5nKSwgc3RyKEFSQ0hJVkUpXSkKICAgICAgICBlbGlmIGxvd2VyLmVuZHN3aXRoKCIucmFyIik6CiAgICAgICAgICAgIGlmIHNodXRpbC53aGljaCgidW5yYXIiKToKICAgICAgICAgICAgICAgIHJ1bihbInVucmFyIiwgIngiLCAiLW8rIiwgc3RyKEFSQ0hJVkUpLCBzdHIoc3RhZ2luZykgKyAiLyJdKQogICAgICAgICAgICBlbGlmIHNodXRpbC53aGljaCgiN3oiKToKICAgICAgICAgICAgICAgIHJ1bihbIjd6IiwgIngiLCAiLXkiLCAiLW8iICsgc3RyKHN0YWdpbmcpLCBzdHIoQVJDSElWRSldKQogICAgICAgICAgICBlbHNlOgogICAgICAgICAgICAgICAgZmFpbCgiVG9vbCB1bnJhci83eiB0aWRhayBhZGEgZGkgc2VydmVyIikKICAgICAgICBlbHNlOgogICAgICAgICAgICBmYWlsKCJGb3JtYXQgYXJzaXAgdGlkYWsgZGlrZW5hbDogIiArIEFSQ0hJVkUubmFtZSkKCiAgICAjIE5vcm1hbGlzYXNpIGZvbGRlciBwZW1idW5na3VzOiBhcnNpcCBiYWNrdXAgYmVyaXNpIHNhdHUgZm9sZGVyCiAgICAjIChtaXMuIHByb21wdHMvLi4uKSAtPiBpc2lueWEgeWFuZyBqYWRpIGlzaSBjb3B5LCBidWthbiBiZXJzYXJhbmcuCiAgICBlbnRyaWVzID0gW3AgZm9yIHAgaW4gc3RhZ2luZy5pdGVyZGlyKCkgaWYgcC5uYW1lICE9ICJfX01BQ09TWCJdCiAgICBpZiBsZW4oZW50cmllcykgPT0gMSBhbmQgZW50cmllc1swXS5pc19kaXIoKToKICAgICAgICB3cmFwcGVyID0gZW50cmllc1swXQogICAgICAgIHByaW50KCJGb2xkZXIgcGVtYnVuZ2t1cyAlcyBkaWJ1a2EgKG5vcm1hbGlzYXNpKS4iICUgd3JhcHBlci5uYW1lKQogICAgICAgIGlubmVyID0gU1RBVEUgLyAoIi5yZXN0b3JlLWlubmVyLSVkIiAlIG9zLmdldHBpZCgpKQogICAgICAgIHNodXRpbC5ybXRyZWUoaW5uZXIsIGlnbm9yZV9lcnJvcnM9VHJ1ZSkKICAgICAgICBzaHV0aWwubW92ZShzdHIod3JhcHBlciksIHN0cihpbm5lcikpCiAgICAgICAgc2h1dGlsLnJtdHJlZShzdGFnaW5nKQogICAgICAgIHNodXRpbC5tb3ZlKHN0cihpbm5lciksIHN0cihzdGFnaW5nKSkKCiAgICBkZWYgcHJpdmlsZWdlZChjbWQpOgogICAgICAgIGlmIG9zLmdldHVpZCgpID09IDA6CiAgICAgICAgICAgIHJldHVybiBydW4oY21kKQogICAgICAgIGlmIHNodXRpbC53aGljaCgic3VkbyIpOgogICAgICAgICAgICByZXR1cm4gcnVuKFsic3VkbyIsICItbiJdICsgY21kKQogICAgICAgIGZhaWwoIkJ1dHVoIHJvb3Qvc3VkbyB1bnR1ayBtb3VudCwgdXNlciBpbmkgYnVrYW4gcm9vdCBkYW4gc3VkbyB0aWRhayBhZGEuIikKCiAgICBtb3VudGVkID0gc3VicHJvY2Vzcy5ydW4oWyJmaW5kbW50IiwgIi1ybiIsICItTSIsIHN0cihUQVJHRVQpXSwKICAgICAgICAgICAgICAgICAgICAgICAgICAgICBjYXB0dXJlX291dHB1dD1UcnVlLCB0ZXh0PVRydWUpLnJldHVybmNvZGUgPT0gMAogICAgaWYgbW91bnRlZDoKICAgICAgICBwcml2aWxlZ2VkKFsidW1vdW50Iiwgc3RyKFRBUkdFVCldKQogICAgICAgIHByaW50KCJNb3VudCBsYW1hIGRpICVzIGRpbGVwYXMuIiAlIFRBUkdFVCkKCiAgICBzaHV0aWwucm10cmVlKENPUFksIGlnbm9yZV9lcnJvcnM9VHJ1ZSkKICAgIGlmIENPUFkuZXhpc3RzKCkgb3IgQ09QWS5pc19zeW1saW5rKCk6CiAgICAgICAgQ09QWS51bmxpbmsoKQogICAgc2h1dGlsLm1vdmUoc3RyKHN0YWdpbmcpLCBzdHIoQ09QWSkpCgogICAgc3RhdGVfanNvbiA9IFNUQVRFIC8gImFjdGl2ZS5qc29uIgogICAgaXRlbXMgPSBbXQogICAgaWYgc3RhdGVfanNvbi5leGlzdHMoKToKICAgICAgICB0cnk6CiAgICAgICAgICAgIGl0ZW1zID0ganNvbi5sb2FkcyhzdGF0ZV9qc29uLnJlYWRfdGV4dCgpKQogICAgICAgIGV4Y2VwdCBFeGNlcHRpb246CiAgICAgICAgICAgIGl0ZW1zID0gW10KICAgIGl0ZW1zID0gW2kgZm9yIGkgaW4gaXRlbXMgaWYgaXNpbnN0YW5jZShpLCBkaWN0KQogICAgICAgICAgICAgYW5kICJcXCIgbm90IGluIHN0cihpLmdldCgicGF0aCIsICIiKSkKICAgICAgICAgICAgIGFuZCBpLmdldCgicGF0aCIpICE9IHN0cihUQVJHRVQpXQogICAgaXRlbXMuYXBwZW5kKHsicGF0aCI6IHN0cihUQVJHRVQpLCAiY29weSI6IHN0cihDT1BZKX0pCiAgICBzdGF0ZV9qc29uLndyaXRlX3RleHQoanNvbi5kdW1wcyhpdGVtcywgaW5kZW50PTIpKQoKICAgIHByaXZpbGVnZWQoWyJtb3VudCIsICItLWJpbmQiLCBzdHIoQ09QWSksIHN0cihUQVJHRVQpXSkKICAgIGZtID0gcnVuKFsiZmluZG1udCIsICItcm4iLCAiLU0iLCBzdHIoVEFSR0VUKV0pLnN0cmlwKCkKICAgIGNvdW50ID0gc3VtKGxlbihmaWxlcykgZm9yIF8sIF8sIGZpbGVzIGluIG9zLndhbGsoVEFSR0VUKSkKICAgIHByaW50KCJSRVNUT1JFIE9LOiAlcyAtPiAlcyIgJSAoQVJDSElWRSwgVEFSR0VUKSkKICAgIHByaW50KCJjb3B5PSVzIiAlIENPUFkpCiAgICBwcmludCgiZmlsZXM9JWQiICUgY291bnQpCiAgICBwcmludChmbSkKZmluYWxseToKICAgIHNodXRpbC5ybXRyZWUoc3RhZ2luZywgaWdub3JlX2Vycm9ycz1UcnVlKQo="
         let cmd = "echo \(b64) | base64 -d > /tmp/mjr_restore.py && "
             + "python3 /tmp/mjr_restore.py \(shellQuote(path)) \(shellQuote(target)); "
@@ -730,6 +752,7 @@ final class Remote {
 
     // Lihat isi arsip TANPA decompress: daftar nama + ukuran bila ada.
     func listArchive(_ path: String) async throws -> String {
+        _ = try await requirePath(path, kind: .file)
         if profile.isApi {
             throw RemoteError.message(
                 "Lihat isi arsip lewat API belum didukung, pakai profil SFTP/SSH.")
@@ -1184,6 +1207,82 @@ final class Remote {
             return String(data: data, encoding: .utf8) ?? "OK"
         }
         return try await run(command)
+    }
+
+    // Preflight path di VM lewat shell (API: /api/exec, SFTP/VPS: SSH).
+    // Selalu mencetak marker MJR_PATHCHECK; kalau marker tidak ada
+    // (exec gagal / output aneh) dilempar error jelas, bukan dianggap
+    // path tidak ada.
+    func checkPath(_ path: String, kind: PathCheckKind = .any) async throws -> PathCheck {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("/") else {
+            return PathCheck(
+                exists: false, isDir: false, mounted: false,
+                detail: "Path harus absolut diawali '/': \(path)")
+        }
+        let quoted = shellQuote(trimmed)
+        let command = "p=\(quoted); "
+            + "if [ -e \"$p\" ]; then e=1; else e=0; fi; "
+            + "if [ -d \"$p\" ]; then d=1; else d=0; fi; "
+            + "if [ -f \"$p\" ]; then f=1; else f=0; fi; "
+            + "m=0; if command -v findmnt >/dev/null 2>&1 "
+            + "&& findmnt -rn -M \"$p\" >/dev/null 2>&1; then m=1; fi; "
+            + "printf 'MJR_PATHCHECK exists=%s isdir=%s isfile=%s mounted=%s\\n' "
+            + "\"$e\" \"$d\" \"$f\" \"$m\""
+        let output = try await execRemote(command)
+        guard let line = output.split(separator: "\n")
+            .map(String.init)
+            .first(where: { $0.contains("MJR_PATHCHECK") }) else {
+            let detail = output.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw RemoteError.message(
+                "Cek path \(trimmed) gagal, marker MJR_PATHCHECK tidak ada"
+                + (detail.isEmpty ? "." : ": \(detail)"))
+        }
+        func flag(_ key: String) -> Bool {
+            line.contains("\(key)=1")
+        }
+        let rawExists = flag("exists")
+        let isDir = flag("isdir")
+        let isFile = flag("isfile")
+        let mounted = flag("mounted")
+        let exists: Bool
+        let detail: String
+        if !rawExists {
+            exists = false
+            detail = "Path tidak ada di VM: \(trimmed)"
+        } else {
+            switch kind {
+            case .any:
+                exists = true
+                detail = isDir ? "Folder ada: \(trimmed)" : "Path ada: \(trimmed)"
+            case .file:
+                exists = isFile
+                detail = isFile
+                    ? "File ada: \(trimmed)"
+                    : "Path ada tapi bukan file: \(trimmed)"
+            case .dir:
+                exists = isDir
+                detail = isDir
+                    ? "Folder ada: \(trimmed)"
+                    : "Path ada tapi bukan folder: \(trimmed)"
+            }
+        }
+        return PathCheck(exists: exists, isDir: isDir,
+                         mounted: mounted, detail: detail)
+    }
+
+    // Preflight wajib: path tidak ada (atau jenisnya salah) = batal
+    // sebelum perintah utama jalan sama sekali.
+    @discardableResult
+    func requirePath(
+        _ path: String, kind: PathCheckKind = .any
+    ) async throws -> PathCheck {
+        let check = try await checkPath(path, kind: kind)
+        guard check.exists else {
+            throw RemoteError.message(
+                "Path TIDAK ADA di VM: \(path) — dibatalkan")
+        }
+        return check
     }
 
     func syncSafetyCacheToPersistentDir(
