@@ -143,7 +143,11 @@ data class AISession(
     val items: MutableList<AIItem> = mutableListOf(),
     val history: MutableList<String> = mutableListOf(),
     // Skill aktif khusus chat ini; null = ikut enabled global.
-    var skillIds: MutableList<String>? = null
+    var skillIds: MutableList<String>? = null,
+    // Token chat ini dari usage resmi server per request:
+    // [total,input,cached,output,requests,context,unreported].
+    // null = sesi lama/belum ada data server.
+    var usage: LongArray? = null
 )
 
 data class AISkill(
@@ -248,6 +252,12 @@ class AISettings(private val store: AppStore) {
                 for (j in 0 until history.length()) {
                     session.history.add(history.optString(j))
                 }
+                val usageArr = o.optJSONArray("usage")
+                if (usageArr != null) {
+                    session.usage = LongArray(7) {
+                        usageArr.optLong(it)
+                    }
+                }
                 val skillArr = o.optJSONArray("skillIds")
                 if (skillArr != null) {
                     val ids = mutableListOf<String>()
@@ -286,6 +296,11 @@ class AISettings(private val store: AppStore) {
                 .put("serverId", s.serverId).put("serverName", s.serverName)
                 .put("model", s.model).put("items", items)
                 .put("history", history)
+            s.usage?.let { u ->
+                val usageArr = JSONArray()
+                for (v in u) usageArr.put(v)
+                sessionObj.put("usage", usageArr)
+            }
             s.skillIds?.let { ids ->
                 val skillArr = JSONArray()
                 for (id in ids) skillArr.put(id)
@@ -296,15 +311,25 @@ class AISettings(private val store: AppStore) {
         store.aiPut("sessions", arr.toString())
     }
 
-    // total,input,cached,output,requests,context
+    // Total semua chat:
+    // total,input,cached,output,requests,context,unreported
+    // (data lama 6 angka tetap terbaca, unreported mulai 0).
     fun usage(): LongArray {
-        val raw = store.aiGet("usage") ?: return LongArray(6)
+        val raw = store.aiGet("usage") ?: return LongArray(7)
         val parts = raw.split(",").map { it.toLongOrNull() ?: 0L }
-        return LongArray(6) { parts.getOrElse(it) { 0L } }
+        return LongArray(7) { parts.getOrElse(it) { 0L } }
     }
 
     fun saveUsage(u: LongArray) = store.aiPut("usage", u.joinToString(","))
 }
+
+// Chip token chat ini: belum ada data server = —.
+fun aiUsageChipText(u: LongArray): String =
+    if (u.size > 4 && u[4] > 0) aiShortNumber(u[0]) else "—"
+
+fun aiFullNumber(n: Long): String =
+    java.text.NumberFormat.getIntegerInstance(
+        java.util.Locale("in", "ID")).format(n)
 
 fun aiShortNumber(n: Long): String = when {
     n >= 1_000_000 -> String.format("%.2fM", n / 1_000_000.0)
@@ -925,7 +950,10 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
     var liveTool by remember { mutableStateOf<AIItem?>(null) }
     var liveState by remember { mutableStateOf("") }
     var modelName by remember { mutableStateOf(settings.model) }
-    var usage by remember { mutableStateOf(settings.usage()) }
+    var usage by remember {
+        mutableStateOf(session.usage?.copyOf() ?: LongArray(7))
+    }
+    var allUsage by remember { mutableStateOf(settings.usage()) }
     var dialog by remember { mutableStateOf("") }
     // Triple(tool, detail query/url/script, deferred persetujuan)
     var approval by remember {
@@ -1051,6 +1079,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         session = picked
         items.clear(); items.addAll(picked.items)
         serverId = picked.serverId
+        usage = picked.usage?.copyOf() ?: LongArray(7)
     }
 
     LaunchedEffect(Unit) { items.addAll(session.items) }
@@ -1325,20 +1354,49 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                     }
                     streamingText = ""
                     thinking = false
+                    // Hanya angka usage resmi server. Tidak ada
+                    // usage = tidak dilaporkan, tidak ditebak.
                     val u = reply.optJSONObject("usage")
-                    if (u != null) {
-                        val inp = u.optLong("prompt_tokens")
-                        val out = u.optLong("completion_tokens")
-                        val cached = u.optJSONObject("prompt_tokens_details")
+                    val hasUsage = u != null && listOf(
+                        "prompt_tokens", "completion_tokens",
+                        "total_tokens", "promptTokenCount",
+                        "candidatesTokenCount", "totalTokenCount"
+                    ).any { u.has(it) && !u.isNull(it) }
+                    val next = usage.copyOf()
+                    val nextAll = allUsage.copyOf()
+                    if (hasUsage && u != null) {
+                        val inp = if (u.has("prompt_tokens"))
+                            u.optLong("prompt_tokens")
+                            else u.optLong("promptTokenCount")
+                        val out = if (u.has("completion_tokens"))
+                            u.optLong("completion_tokens")
+                            else u.optLong("candidatesTokenCount")
+                        val cached = u.optJSONObject(
+                            "prompt_tokens_details")
                             ?.optLong("cached_tokens")
-                            ?: u.optLong("cached_tokens")
-                        val next = usage.copyOf()
-                        next[1] += inp; next[3] += out; next[2] += cached
-                        next[0] += u.optLong("total_tokens", inp + out)
-                        next[4] += 1; next[5] = inp
-                        usage = next
-                        settings.saveUsage(next)
+                            ?: if (u.has("cached_tokens"))
+                                u.optLong("cached_tokens")
+                                else u.optLong("cachedContentTokenCount")
+                        val total = when {
+                            u.has("total_tokens") ->
+                                u.optLong("total_tokens")
+                            u.has("totalTokenCount") ->
+                                u.optLong("totalTokenCount")
+                            else -> inp + out
+                        }
+                        for (arr in listOf(next, nextAll)) {
+                            arr[1] += inp; arr[3] += out
+                            arr[2] += cached; arr[0] += total
+                            arr[4] += 1; arr[5] = inp
+                        }
+                    } else {
+                        next[6] += 1; nextAll[6] += 1
                     }
+                    usage = next
+                    session.usage = next.copyOf()
+                    allUsage = nextAll
+                    settings.saveUsage(nextAll)
+                    persist()
                     val message = reply.optJSONArray("choices")
                         ?.optJSONObject(0)?.optJSONObject("message")
                     if (message == null) {
@@ -1545,7 +1603,8 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                         onClick = { menuOpen = false; dialog = "skills" })
                     HorizontalDivider()
                     DropdownMenuItem(
-                        text = { Text("Token Usage: ${aiShortNumber(usage[0])}") },
+                        text = { Text("Token Usage chat ini: " +
+                            aiUsageChipText(usage)) },
                         onClick = { menuOpen = false; dialog = "usage" })
                 }
             }
@@ -1747,7 +1806,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                             }
                         }
                     }
-                    AIChip(aiShortNumber(usage[0])) { dialog = "usage" }
+                    AIChip(aiUsageChipText(usage)) { dialog = "usage" }
                     Spacer(Modifier.weight(1f))
                     if (running) {
                         IconButton(onClick = {
@@ -1912,7 +1971,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
             modelName = picked
         }) { dialog = "" }
         "chatSettings" -> AIChatSettingsDialog(settings) {
-            usage = settings.usage(); dialog = ""
+            allUsage = settings.usage(); dialog = ""
         }
         "skills" -> AISkillsDialog(
             settings,
@@ -1923,7 +1982,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                 persist()
                 skillsVersion++
             }) { dialog = ""; skillsVersion++ }
-        "usage" -> AIUsageDialog(usage) { dialog = "" }
+        "usage" -> AIUsageDialog(usage, allUsage) { dialog = "" }
     }
 
     if (attachError.isNotEmpty()) {
@@ -2574,8 +2633,8 @@ private fun AIChatSettingsDialog(settings: AISettings, onDismiss: () -> Unit) {
                     }) { Text("Reset: tanya lagi semua tool") }
                 }
                 TextButton(onClick = {
-                    settings.saveUsage(LongArray(6))
-                }) { Text("Reset Token Usage") }
+                    settings.saveUsage(LongArray(7))
+                }) { Text("Reset Total Token Semua Chat") }
             }
         },
         confirmButton = {
@@ -2735,27 +2794,61 @@ private fun AISkillsDialog(
 }
 
 @Composable
-private fun AIUsageDialog(usage: LongArray, onDismiss: () -> Unit) {
-    val rows = listOf(
-        "Total" to aiShortNumber(usage[0]),
-        "Input" to aiShortNumber(usage[1]),
-        "Cached Input" to aiShortNumber(usage[2]),
-        "Output" to aiShortNumber(usage[3]),
-        "Requests" to usage[4].toString(),
-        "Current Context" to aiShortNumber(usage[5])
-    )
+private fun AIUsageDialog(
+    usage: LongArray, all: LongArray, onDismiss: () -> Unit
+) {
+    fun rows(u: LongArray): List<Pair<String, String>> {
+        val out = mutableListOf(
+            "Total" to aiFullNumber(u[0]),
+            "Input" to aiFullNumber(u[1]),
+            "Cached Input" to aiFullNumber(u[2]),
+            "Output" to aiFullNumber(u[3]),
+            "Requests" to u[4].toString(),
+            "Konteks terakhir" to aiFullNumber(u[5])
+        )
+        if (u.size > 6 && u[6] > 0) {
+            out.add("Tidak dilaporkan server" to
+                "${u[6]} request")
+        }
+        return out
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Token Usage") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                for ((label, value) in rows) {
-                    Row(Modifier.fillMaxWidth()) {
-                        Text(label, Modifier.weight(1f))
-                        Text(value,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Chat ini", fontWeight = FontWeight.Bold)
+                if (usage[4] == 0L &&
+                    (usage.size <= 6 || usage[6] == 0L)) {
+                    Text("Belum ada data usage dari server untuk " +
+                        "chat ini (sesi lama atau belum ada request).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme
+                            .onSurfaceVariant)
+                } else {
+                    for ((label, value) in rows(usage)) {
+                        Row(Modifier.fillMaxWidth()) {
+                            Text(label, Modifier.weight(1f))
+                            Text(value, color = MaterialTheme
+                                .colorScheme.onSurfaceVariant)
+                        }
                     }
                 }
+                HorizontalDivider()
+                Text("Semua chat", fontWeight = FontWeight.Bold)
+                for ((label, value) in rows(all)) {
+                    Row(Modifier.fillMaxWidth()) {
+                        Text(label, Modifier.weight(1f))
+                        Text(value, color = MaterialTheme
+                            .colorScheme.onSurfaceVariant)
+                    }
+                }
+                Text("Angka hanya dari field usage resmi server per " +
+                    "request, diakumulasi per chat. Request yang " +
+                    "tidak dilaporkan server tokennya tidak " +
+                    "dihitung dan tidak diestimasi lokal.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },
         confirmButton = {

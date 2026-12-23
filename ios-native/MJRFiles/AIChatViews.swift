@@ -41,11 +41,17 @@ struct AISession: Identifiable, Codable, Equatable {
     var items: [AIItem] = []
     // Skill aktif khusus chat ini; nil = ikut skill enabled global.
     var skillIds: [String]? = nil
+    // Token terpakai chat ini, akumulasi usage resmi dari server
+    // per request. nil = sesi lama/belum ada data server.
+    var usage: AITokenUsage? = nil
     // Riwayat pesan API mentah (JSON per pesan) supaya tool loop
     // bisa dilanjutkan setelah sesi dibuka lagi.
     var historyJSON: [String] = []
 }
 
+// Angka token HANYA dari field usage resmi respons server.
+// Request yang servernya tidak melaporkan usage dihitung di
+// `unreported` dan tokennya tidak ditebak/diestimasi lokal.
 struct AITokenUsage: Codable, Equatable {
     var total: Int = 0
     var input: Int = 0
@@ -53,8 +59,51 @@ struct AITokenUsage: Codable, Equatable {
     var output: Int = 0
     var requests: Int = 0
     var context: Int = 0
+    var unreported: Int = 0
 
     var totalShort: String { aiShortNumber(total) }
+    // Chip composer: total chat ini; belum ada data server = —.
+    var chipText: String { requests > 0 ? totalShort : "—" }
+
+    mutating func addServerUsage(input: Int, output: Int,
+                                 cached: Int, total: Int) {
+        self.input += input
+        self.output += output
+        self.cached += cached
+        self.total += total
+        requests += 1
+        context = input
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case total, input, cached, output, requests, context
+        case unreported
+    }
+}
+
+extension AITokenUsage {
+    // Data lama (sebelum ada unreported) tetap terbaca.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        total = try c.decodeIfPresent(Int.self, forKey: .total) ?? 0
+        input = try c.decodeIfPresent(Int.self, forKey: .input) ?? 0
+        cached = try c.decodeIfPresent(Int.self, forKey: .cached) ?? 0
+        output = try c.decodeIfPresent(Int.self, forKey: .output) ?? 0
+        requests = try c.decodeIfPresent(Int.self,
+                                         forKey: .requests) ?? 0
+        context = try c.decodeIfPresent(Int.self, forKey: .context) ?? 0
+        unreported = try c.decodeIfPresent(Int.self,
+                                           forKey: .unreported) ?? 0
+    }
+}
+
+// Angka persis dengan pemisah ribuan untuk sheet Token Usage.
+func aiFullNumber(_ n: Int) -> String {
+    let f = NumberFormatter()
+    f.numberStyle = .decimal
+    f.groupingSeparator = "."
+    f.usesGroupingSeparator = true
+    return f.string(from: NSNumber(value: n)) ?? "\(n)"
 }
 
 func aiShortNumber(_ n: Int) -> String {
@@ -312,12 +361,29 @@ func aiMessageContentText(_ message: [String: Any]) -> String {
     return text.trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
+func aiUsageInt(_ u: [String: Any], _ key: String) -> Int? {
+    if let v = u[key] as? Int { return v }
+    if let v = u[key] as? Double { return Int(v) }
+    return nil
+}
+
+// Usage dianggap data server hanya bila ada field token resmi
+// (OpenAI-compatible / Anthropic ternormalisasi / Gemini
+// usageMetadata). Objek usage kosong bukan data.
+func aiUsageHasServerData(_ u: [String: Any]) -> Bool {
+    ["prompt_tokens", "completion_tokens", "total_tokens",
+     "promptTokenCount", "candidatesTokenCount", "totalTokenCount"]
+        .contains { aiUsageInt(u, $0) != nil }
+}
+
 @MainActor
 final class AIChatEngine: ObservableObject {
     @Published var session: AISession
     @Published var thinking = false
     @Published var planMode = false
-    @Published var usage: AITokenUsage = AIStore.usage
+    // Token chat ini (dari sesi) dan total semua chat (global).
+    var usage: AITokenUsage { session.usage ?? AITokenUsage() }
+    var allUsage: AITokenUsage { AIStore.usage }
     @Published var pendingApproval: AIPendingApproval?
     // Kartu alat yang sedang waiting/running (belum masuk session).
     @Published var liveTool: AIItem?
@@ -635,20 +701,34 @@ final class AIChatEngine: ObservableObject {
             onText: { [weak self] text in
                 Task { @MainActor in self?.streamingText = text }
             })
-        if let u = reply.usage {
-            let input = (u["prompt_tokens"] as? Int) ?? 0
-            let output = (u["completion_tokens"] as? Int) ?? 0
-            let cached = ((u["prompt_tokens_details"] as? [String: Any])?[
-                "cached_tokens"] as? Int)
-                ?? (u["cached_tokens"] as? Int) ?? 0
-            usage.input += input
-            usage.output += output
-            usage.cached += cached
-            usage.total += (u["total_tokens"] as? Int) ?? (input + output)
-            usage.requests += 1
-            usage.context = input
-            AIStore.usage = usage
+        // Hanya angka usage resmi server. Tidak ada usage =
+        // request dicatat tidak dilaporkan, token tidak ditebak.
+        var sessionUsage = session.usage ?? AITokenUsage()
+        var globalUsage = AIStore.usage
+        if let u = reply.usage, aiUsageHasServerData(u) {
+            let input = aiUsageInt(u, "prompt_tokens")
+                ?? aiUsageInt(u, "promptTokenCount") ?? 0
+            let output = aiUsageInt(u, "completion_tokens")
+                ?? aiUsageInt(u, "candidatesTokenCount") ?? 0
+            let cached = ((u["prompt_tokens_details"]
+                as? [String: Any]).flatMap {
+                    aiUsageInt($0, "cached_tokens") })
+                ?? aiUsageInt(u, "cached_tokens")
+                ?? aiUsageInt(u, "cachedContentTokenCount") ?? 0
+            let total = aiUsageInt(u, "total_tokens")
+                ?? aiUsageInt(u, "totalTokenCount")
+                ?? (input + output)
+            sessionUsage.addServerUsage(input: input, output: output,
+                                        cached: cached, total: total)
+            globalUsage.addServerUsage(input: input, output: output,
+                                       cached: cached, total: total)
+        } else {
+            sessionUsage.unreported += 1
+            globalUsage.unreported += 1
         }
+        session.usage = sessionUsage
+        AIStore.usage = globalUsage
+        persist()
         return ["choices": [["message": reply.message]]]
     }
 
@@ -1340,7 +1420,7 @@ struct AIChatView: View {
                 onActiveChange: { engine.setSkillIds($0) })
         }
         .sheet(isPresented: $showUsage) {
-            AIUsageView(usage: engine.usage)
+            AIUsageView(usage: engine.usage, all: engine.allUsage)
                 .presentationDetents([.medium])
         }
         .confirmationDialog(
@@ -1458,7 +1538,8 @@ struct AIChatView: View {
                 }
                 Divider()
                 Button { showUsage = true } label: {
-                    Label("Token Usage: \(engine.usage.totalShort)",
+                    Label("Token Usage chat ini: "
+                        + engine.usage.chipText,
                           systemImage: "gauge")
                 }
             } label: {
@@ -1649,7 +1730,7 @@ struct AIChatView: View {
                             .fill(Color.teal.opacity(0.18)))
                     }
                     Button { showUsage = true } label: {
-                        chipLabel(engine.usage.totalShort, icon: "gauge")
+                        chipLabel(engine.usage.chipText, icon: "gauge")
                     }
                     if engine.isRunning {
                         Button { engine.stop() } label: {
@@ -2529,7 +2610,8 @@ struct AIChatSettingsView: View {
                     Button(role: .destructive) {
                         AIStore.usage = AITokenUsage()
                     } label: {
-                        Label("Reset Token Usage", systemImage: "trash")
+                        Label("Reset Total Token Semua Chat",
+                              systemImage: "trash")
                     }
                 }
             }
@@ -2699,16 +2781,33 @@ struct AISkillEditorView: View {
 struct AIUsageView: View {
     @Environment(\.dismiss) var dismiss
     let usage: AITokenUsage
+    let all: AITokenUsage
 
     var body: some View {
         NavigationStack {
             List {
-                row("Total", aiShortNumber(usage.total))
-                row("Input", aiShortNumber(usage.input))
-                row("Cached Input", aiShortNumber(usage.cached))
-                row("Output", aiShortNumber(usage.output))
-                row("Requests", "\(usage.requests)")
-                row("Current Context", aiShortNumber(usage.context))
+                Section("Chat ini") {
+                    if usage.requests == 0 && usage.unreported == 0 {
+                        Text("Belum ada data usage dari server untuk "
+                            + "chat ini (sesi lama atau belum ada "
+                            + "request).")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        rows(usage)
+                    }
+                }
+                Section("Semua chat") {
+                    rows(all)
+                }
+                Section {
+                    Text("Angka hanya dari field usage resmi server "
+                        + "per request, diakumulasi per chat. Request "
+                        + "yang tidak dilaporkan server tokennya "
+                        + "tidak dihitung dan tidak diestimasi lokal.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
             }
             .navigationTitle("Token Usage")
             .navigationBarTitleDisplayMode(.inline)
@@ -2720,11 +2819,25 @@ struct AIUsageView: View {
         }
     }
 
+    @ViewBuilder
+    private func rows(_ u: AITokenUsage) -> some View {
+        row("Total", aiFullNumber(u.total))
+        row("Input", aiFullNumber(u.input))
+        row("Cached Input", aiFullNumber(u.cached))
+        row("Output", aiFullNumber(u.output))
+        row("Requests", "\(u.requests)")
+        row("Konteks terakhir", aiFullNumber(u.context))
+        if u.unreported > 0 {
+            row("Tidak dilaporkan server", "\(u.unreported) request")
+        }
+    }
+
     private func row(_ label: String, _ value: String) -> some View {
         HStack {
             Text(label)
             Spacer()
             Text(value).foregroundStyle(.secondary)
+                .monospacedDigit()
         }
     }
 }

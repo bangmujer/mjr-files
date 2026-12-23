@@ -167,6 +167,23 @@ suspend fun aiCallProvider(
     }
 }
 
+// Gemini native melaporkan usageMetadata; normalisasi ke bentuk
+// usage OpenAI-compatible. Tanpa field itu = null (tidak ditebak).
+private fun aiNormalizedUsage(json: JSONObject): JSONObject? {
+    json.optJSONObject("usage")?.let {
+        if (it.length() > 0) return it
+    }
+    val m = json.optJSONObject("usageMetadata") ?: return null
+    val input = m.optLong("promptTokenCount")
+    val output = m.optLong("candidatesTokenCount")
+    return JSONObject().put("prompt_tokens", input)
+        .put("completion_tokens", output)
+        .put("cached_tokens", m.optLong("cachedContentTokenCount"))
+        .put("total_tokens",
+            if (m.has("totalTokenCount")) m.optLong("totalTokenCount")
+            else input + output)
+}
+
 private suspend fun aiCallOpenAICompatible(
     settings: AISettings, system: String, history: List<JSONObject>,
     tools: JSONArray?, key: String, onText: (String) -> Unit
@@ -196,7 +213,7 @@ private suspend fun aiCallOpenAICompatible(
         if (payload == "[DONE]" || payload.isEmpty()) return@aiStreamPost
         val chunk = try { JSONObject(payload) }
             catch (e: Exception) { return@aiStreamPost }
-        chunk.optJSONObject("usage")?.let { usage = it }
+        aiNormalizedUsage(chunk)?.let { usage = it }
         val choice = chunk.optJSONArray("choices")?.optJSONObject(0)
             ?: return@aiStreamPost
         val delta = choice.optJSONObject("delta")
@@ -258,6 +275,7 @@ private suspend fun aiCallOpenAICompatible(
                 "tidak bisa dibaca. Cek Base URL dan nama model di " +
                 "Model Settings.")
         }
+        aiNormalizedUsage(json)?.let { json.put("usage", it) }
         if (json.optJSONArray("choices")?.optJSONObject(0)
                 ?.optJSONObject("message") == null) {
             throw RemoteException("Respons ${aiPreset(settings).name} " +
@@ -441,6 +459,7 @@ private suspend fun aiCallClaude(
     var inputTokens = 0
     var outputTokens = 0
     var cachedTokens = 0
+    var sawUsage = false
     val raw = aiStreamPost(
         settings, aiClaudeURL(settings, "/messages"),
         mapOf("x-api-key" to key, "anthropic-version" to "2023-06-01"),
@@ -453,6 +472,7 @@ private suspend fun aiCallClaude(
                 val u = event.optJSONObject("message")
                     ?.optJSONObject("usage")
                 if (u != null) {
+                    sawUsage = true
                     cachedTokens = u.optInt("cache_read_input_tokens")
                     inputTokens = u.optInt("input_tokens") + cachedTokens +
                         u.optInt("cache_creation_input_tokens")
@@ -490,6 +510,7 @@ private suspend fun aiCallClaude(
             "message_delta" -> {
                 val u = event.optJSONObject("usage")
                 if (u != null) {
+                    sawUsage = true
                     outputTokens = u.optInt("output_tokens", outputTokens)
                 }
             }
@@ -526,7 +547,13 @@ private suspend fun aiCallClaude(
         message.put("content", text)
         if (calls.length() > 0) message.put("tool_calls", calls)
         val u = json.optJSONObject("usage")
-        val inp = (u?.optInt("input_tokens") ?: 0) +
+        if (u == null || u.length() == 0) {
+            // Tidak dilaporkan server, jangan klaim 0 token.
+            return JSONObject()
+                .put("choices", JSONArray().put(
+                    JSONObject().put("message", message)))
+        }
+        val inp = (u.optInt("input_tokens")) +
             (u?.optInt("cache_read_input_tokens") ?: 0) +
             (u?.optInt("cache_creation_input_tokens") ?: 0)
         val out = u?.optInt("output_tokens") ?: 0
@@ -536,7 +563,7 @@ private suspend fun aiCallClaude(
             .put("usage", JSONObject().put("prompt_tokens", inp)
                 .put("completion_tokens", out)
                 .put("cached_tokens",
-                    u?.optInt("cache_read_input_tokens") ?: 0)
+                    u.optInt("cache_read_input_tokens"))
                 .put("total_tokens", inp + out))
     }
     message.put("content", content)
@@ -553,13 +580,18 @@ private suspend fun aiCallClaude(
         }
         message.put("tool_calls", calls)
     }
-    return JSONObject()
+    val reply = JSONObject()
         .put("choices", JSONArray().put(
             JSONObject().put("message", message)))
-        .put("usage", JSONObject().put("prompt_tokens", inputTokens)
+    // Tanpa event usage Anthropic = tidak dilaporkan server.
+    if (sawUsage) {
+        reply.put("usage", JSONObject()
+            .put("prompt_tokens", inputTokens)
             .put("completion_tokens", outputTokens)
             .put("cached_tokens", cachedTokens)
             .put("total_tokens", inputTokens + outputTokens))
+    }
+    return reply
 }
 
 // Daftar model dari API provider bila mendukung; gagal/kosong =

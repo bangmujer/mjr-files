@@ -257,6 +257,26 @@ func aiCallProvider(system: String, history: [[String: Any]],
         onText: onText)
 }
 
+// Gemini native melaporkan usageMetadata; normalisasi ke bentuk
+// usage OpenAI-compatible. Tanpa field itu = nil (tidak ditebak).
+func aiNormalizedUsage(_ json: [String: Any]) -> [String: Any]? {
+    if let u = json["usage"] as? [String: Any], !u.isEmpty {
+        return u
+    }
+    guard let m = json["usageMetadata"] as? [String: Any] else {
+        return nil
+    }
+    let input = (m["promptTokenCount"] as? Int) ?? 0
+    let output = (m["candidatesTokenCount"] as? Int) ?? 0
+    return [
+        "prompt_tokens": input,
+        "completion_tokens": output,
+        "cached_tokens": (m["cachedContentTokenCount"] as? Int) ?? 0,
+        "total_tokens": (m["totalTokenCount"] as? Int)
+            ?? (input + output),
+    ]
+}
+
 // MARK: OpenAI-compatible (ArxPays/OpenAI/Gemini/Custom)
 
 private func aiCallOpenAICompatible(
@@ -300,7 +320,7 @@ private func aiCallOpenAICompatible(
         if payload == "[DONE]" || payload.isEmpty { return }
         guard let chunk = try? JSONSerialization.jsonObject(
             with: Data(payload.utf8)) as? [String: Any] else { return }
-        if let u = chunk["usage"] as? [String: Any] { usage = u }
+        if let u = aiNormalizedUsage(chunk) { usage = u }
         guard let choice = (chunk["choices"] as? [[String: Any]])?.first
         else { return }
         let delta = (choice["delta"] as? [String: Any])
@@ -355,7 +375,7 @@ private func aiCallOpenAICompatible(
                 + "Cek Base URL dan nama model di Model Settings.")
         }
         return AIReply(message: message,
-                       usage: json["usage"] as? [String: Any])
+                       usage: aiNormalizedUsage(json))
     }
     var message: [String: Any] = ["role": "assistant",
                                   "content": content]
@@ -534,6 +554,7 @@ private func aiCallClaude(
     var inputTokens = 0
     var outputTokens = 0
     var cachedTokens = 0
+    var sawUsage = false
     let raw = try await aiStreamLines(request) { line in
         guard line.hasPrefix("data:") else { return }
         let payload = String(line.dropFirst(5))
@@ -544,6 +565,7 @@ private func aiCallClaude(
         case "message_start":
             let u = ((event["message"] as? [String: Any])?["usage"]
                 as? [String: Any]) ?? [:]
+            if !u.isEmpty { sawUsage = true }
             inputTokens = (u["input_tokens"] as? Int) ?? 0
             cachedTokens = (u["cache_read_input_tokens"] as? Int) ?? 0
             inputTokens += cachedTokens
@@ -573,6 +595,7 @@ private func aiCallClaude(
             }
         case "message_delta":
             let u = (event["usage"] as? [String: Any]) ?? [:]
+            if !u.isEmpty { sawUsage = true }
             outputTokens = (u["output_tokens"] as? Int) ?? outputTokens
         case "error":
             let msg = ((event["error"] as? [String: Any])?["message"]
@@ -614,7 +637,10 @@ private func aiCallClaude(
         }
         message["content"] = text
         if !calls.isEmpty { message["tool_calls"] = calls }
-        let u = (json["usage"] as? [String: Any]) ?? [:]
+        guard let u = json["usage"] as? [String: Any],
+              !u.isEmpty else {
+            return AIReply(message: message, usage: nil)
+        }
         let inp = ((u["input_tokens"] as? Int) ?? 0)
             + ((u["cache_read_input_tokens"] as? Int) ?? 0)
             + ((u["cache_creation_input_tokens"] as? Int) ?? 0)
@@ -638,12 +664,13 @@ private func aiCallClaude(
         ]
     }
     if !calls.isEmpty { message["tool_calls"] = calls }
-    return AIReply(message: message, usage: [
+    // Tanpa event usage dari Anthropic = tidak dilaporkan server.
+    return AIReply(message: message, usage: sawUsage ? [
         "prompt_tokens": inputTokens,
         "completion_tokens": outputTokens,
         "cached_tokens": cachedTokens,
         "total_tokens": inputTokens + outputTokens,
-    ])
+    ] : nil)
 }
 
 // Daftar model dari API provider bila mendukung; gagal/kosong =
