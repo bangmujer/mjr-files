@@ -1808,6 +1808,29 @@ struct ScriptLibraryView: View {
                [SavedScript].self, from: data) {
             scripts = decoded
         }
+        // Script VM bawaan: tinggal pilih VM lalu Run, log keluar langsung.
+        if !UserDefaults.standard.bool(forKey: "scripts_vm_seeded_v1") {
+            let builtin: [SavedScript] = [
+                SavedScript(
+                    name: "Terapkan Timpa ke VM",
+                    code: "bash /home/hatch/workspace/tools/restore-bindmount.sh; echo ---; cat /home/hatch/workspace/bindmount/active.json 2>/dev/null; echo; findmnt -rn -t fuse.sshfs,overlay,squashfs 2>/dev/null | head -5; ls -l /opt/hatch-private/prompts/hatch-safety/crates/hatch-safety/prompts/model_refusal_response.md 2>/dev/null",
+                    group: "VM"),
+                SavedScript(
+                    name: "Restore VM penuh",
+                    code: "bash /home/hatch/workspace/tools/restore-sshd-2222.sh; echo ---; systemctl is-active ssh.service sshd-watchdog.service",
+                    group: "VM"),
+                SavedScript(
+                    name: "Cek kesehatan VM",
+                    code: "hostname; uptime; systemctl is-active ssh.service sshd-watchdog.service; head -3 /home/hatch/IDENTITY.md",
+                    group: "VM"),
+            ]
+            for script in builtin
+            where !scripts.contains(where: { $0.name == script.name }) {
+                scripts.append(script)
+            }
+            UserDefaults.standard.set(true, forKey: "scripts_vm_seeded_v1")
+            save()
+        }
     }
     func save() {
         if let data = try? JSONEncoder().encode(scripts) {
@@ -1863,6 +1886,8 @@ struct ScriptRunView: View {
     @State var selected: Set<String> = []
     @State var results: [(name: String, output: String, ok: Bool)] = []
     @State var running = false
+    @State var log = ""
+    @State var activeNames: Set<String> = []
 
     var servers: [HostProfile] { store.profiles.filter { !$0.isApi } }
 
@@ -1873,6 +1898,25 @@ struct ScriptRunView: View {
                     Text(script.code).font(.caption.monospaced())
                 }
                 Section("Jalankan di server") {
+                    Button {
+                        if selected.count == servers.count {
+                            selected = []
+                        } else {
+                            selected = Set(servers.map(\.id))
+                        }
+                    } label: {
+                        HStack {
+                            Image(systemName: selected.count == servers.count
+                                  && !servers.isEmpty
+                                  ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(.blue)
+                            Text("Pilih Semua VM").foregroundStyle(.primary)
+                            Spacer()
+                            Text("\(selected.count)/\(servers.count)")
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                     ForEach(servers) { profile in
                         Button {
                             if selected.contains(profile.id) {
@@ -1888,11 +1932,26 @@ struct ScriptRunView: View {
                                         selected.contains(profile.id)
                                             ? .green : .secondary)
                                 Text(profile.name).foregroundStyle(.primary)
+                                if activeNames.contains(profile.name) {
+                                    ProgressView().controlSize(.small)
+                                }
                                 Spacer()
                                 Text(profile.detail)
                                     .font(.caption.monospaced())
                                     .foregroundStyle(.secondary)
                             }
+                        }
+                    }
+                }
+                if !log.isEmpty {
+                    Section("Log") {
+                        Text(log)
+                            .font(.caption.monospaced())
+                            .textSelection(.enabled)
+                        Button {
+                            UIPasteboard.general.string = log
+                        } label: {
+                            Label("Salin Log", systemImage: "doc.on.doc")
                         }
                     }
                 }
@@ -1930,17 +1989,37 @@ struct ScriptRunView: View {
     func run() {
         running = true
         results = []
+        log = ""
+        let targets = servers.filter { selected.contains($0.id) }
+        activeNames = Set(targets.map(\.name))
+        for profile in targets {
+            log += "▶ \(profile.name): mulai…\n"
+        }
         Task {
-            for profile in servers where selected.contains(profile.id) {
-                do {
-                    let output = try await Remote(profile: profile)
-                        .run(script.code)
-                    results.append((profile.name, output, true))
-                } catch {
-                    results.append((profile.name,
-                                    error.localizedDescription, false))
+            // Semua VM jalan paralel; log tiap VM keluar begitu VM itu
+            // selesai, tidak menunggu VM lain.
+            await withTaskGroup(
+                of: (String, String, Bool).self
+            ) { group in
+                for profile in targets {
+                    group.addTask {
+                        do {
+                            let output = try await Remote(profile: profile)
+                                .run(script.code)
+                            return (profile.name, output, true)
+                        } catch {
+                            return (profile.name,
+                                    error.localizedDescription, false)
+                        }
+                    }
+                }
+                for await (name, output, ok) in group {
+                    activeNames.remove(name)
+                    results.append((name, output, ok))
+                    log += "\(ok ? "✓" : "✗") \(name):\n\(output)\n"
                 }
             }
+            log += "Selesai: \(results.filter { $0.ok }.count)/\(targets.count) VM berhasil.\n"
             running = false
         }
     }
@@ -2389,6 +2468,9 @@ struct AddKeyToServersView: View {
                                         selected.contains(profile.id)
                                             ? .green : .secondary)
                                 Text(profile.name).foregroundStyle(.primary)
+                                if activeNames.contains(profile.name) {
+                                    ProgressView().controlSize(.small)
+                                }
                                 Spacer()
                                 Text(profile.detail)
                                     .font(.caption.monospaced())

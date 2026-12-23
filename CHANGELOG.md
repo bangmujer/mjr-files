@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.3.17 — 2026-12-23
+
+- Menu Script sekarang berisi script VM bawaan (group VM):
+  Terapkan Timpa ke VM, Restore VM penuh, Cek kesehatan VM.
+  Tinggal tap play, pilih VM-nya (ada Pilih Semua VM), Run.
+- Run script ke banyak VM sekarang paralel dan lognya keluar
+  langsung per VM begitu VM itu selesai, lengkap dengan tombol
+  Salin Log; tidak lagi menunggu semua VM berurutan.
+
 ## v0.3.16 — 2026-12-23
 
 - Bookmark sekarang global: tampil di semua akun, tidak perlu
