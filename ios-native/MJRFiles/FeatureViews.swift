@@ -5,6 +5,7 @@ import Citadel
 import NIOSSH
 import NIOCore
 import SwiftTerm
+import Network
 
 // SwiftTerm juga punya struct Color; kunci ke SwiftUI.Color di file ini.
 typealias Color = SwiftUI.Color
@@ -368,14 +369,33 @@ struct EmptyAccountsView: View {
 final class TerminalSessionRegistry: ObservableObject {
     static let shared = TerminalSessionRegistry()
     @Published var activeCounts: [String: Int] = [:]
+    // Handler disconnect nyata per sesi hidup, diisi TerminalView
+    // saat SSH tersambung. Close dari daftar memanggil handler ini.
+    private var handlers: [String: [UUID: () -> Void]] = [:]
 
-    func register(_ profileId: String) {
-        activeCounts[profileId, default: 0] += 1
+    func register(_ profileId: String, token: UUID,
+                  disconnect: @escaping () -> Void) {
+        handlers[profileId, default: [:]][token] = disconnect
+        activeCounts[profileId] = handlers[profileId]?.count ?? 0
     }
-    func unregister(_ profileId: String) {
-        let next = (activeCounts[profileId] ?? 1) - 1
-        if next <= 0 { activeCounts.removeValue(forKey: profileId) }
-        else { activeCounts[profileId] = next }
+    func unregister(_ profileId: String, token: UUID) {
+        handlers[profileId]?.removeValue(forKey: token)
+        let count = handlers[profileId]?.count ?? 0
+        if count <= 0 {
+            handlers.removeValue(forKey: profileId)
+            activeCounts.removeValue(forKey: profileId)
+        } else { activeCounts[profileId] = count }
+    }
+    // Tutup semua sesi server ini. Mengembalikan true bila ada handler
+    // disconnect nyata yang terpanggil; false bila registry hanya
+    // dibersihkan (sesi sudah tidak terjangkau).
+    @discardableResult
+    func closeAll(_ profileId: String) -> Bool {
+        let live = handlers[profileId] ?? [:]
+        handlers.removeValue(forKey: profileId)
+        activeCounts.removeValue(forKey: profileId)
+        for handler in live.values { handler() }
+        return !live.isEmpty
     }
 }
 
@@ -383,6 +403,7 @@ struct TerminalListView: View {
     @EnvironmentObject var store: Store
     @ObservedObject var registry = TerminalSessionRegistry.shared
     @State var search = ""
+    @State var closeMessage = ""
 
     var servers: [HostProfile] {
         store.profiles.filter { !$0.isApi }.filter {
@@ -407,6 +428,10 @@ struct TerminalListView: View {
                                 Text("Belum ada sesi aktif")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
+                            if !closeMessage.isEmpty {
+                                Text(closeMessage)
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
                             ForEach(activeServers) { profile in
                                 NavigationLink {
                                     TerminalSessionsView(profile: profile)
@@ -414,6 +439,20 @@ struct TerminalListView: View {
                                     serverRow(profile, active: true)
                                 }
                                 .renameAccount(profile)
+                                .swipeActions(edge: .trailing,
+                                              allowsFullSwipe: true) {
+                                    Button(role: .destructive) {
+                                        let nyata = TerminalSessionRegistry
+                                            .shared.closeAll(profile.id)
+                                        closeMessage = nyata
+                                            ? "Sesi \(profile.name) ditutup."
+                                            : "Sesi \(profile.name) sudah tidak terjangkau; daftar sesi aktif dibersihkan."
+                                    } label: {
+                                        Label("Close",
+                                              systemImage: "xmark.circle.fill")
+                                    }
+                                    .tint(.red)
+                                }
                             }
                         } header: {
                             HStack(spacing: 6) {
@@ -526,7 +565,7 @@ struct TerminalSessionsView: View {
             // output hilang dan PTY lama tertinggal detached.
             ZStack {
                 ForEach(sessions, id: \.self) { id in
-                    TerminalView(profile: profile)
+                    TerminalView(profile: profile, sessionId: id)
                         .opacity(active == id ? 1 : 0)
                         .allowsHitTesting(active == id)
                 }
@@ -541,6 +580,20 @@ final class TerminalSessionController: NSObject, ObservableObject,
     var writer: TTYStdinWriter?
     var cols = 80
     var rows = 24
+    var client: SSHClient?
+    var task: Task<Void, Never>?
+    @Published var externallyClosed = false
+
+    // Disconnect nyata: batalkan task koneksi + tutup SSHClient.
+    func disconnect() {
+        externallyClosed = true
+        task?.cancel()
+        task = nil
+        writer = nil
+        let closing = client
+        client = nil
+        Task.detached { try? await closing?.close() }
+    }
 
     func feed(_ bytes: [UInt8]) {
         view?.feed(byteArray: ArraySlice(bytes))
@@ -597,73 +650,336 @@ struct SwiftTermRepresentable: UIViewRepresentable {
     func updateUIView(_ uiView: SwiftTerm.TerminalView, context: Context) {}
 }
 
+// Continuation hanya boleh resume sekali (state NWConnection bisa
+// memanggil handler berkali-kali + timeout balapan).
+final class ResumeOnce {
+    private var cont: CheckedContinuation<Void, Error>?
+    private let lock = NSLock()
+    init(_ cont: CheckedContinuation<Void, Error>) { self.cont = cont }
+    func resume(_ result: Result<Void, Error>) {
+        lock.lock()
+        let pending = cont
+        cont = nil
+        lock.unlock()
+        pending?.resume(with: result)
+    }
+}
+
 struct TerminalView: View {
     let profile: HostProfile
+    var sessionId = 1
+    @Environment(\.dismiss) var dismiss
     @StateObject var controller = TerminalSessionController()
     @State var running = false
-    @State var loginState = "checking"
+    @State var loginState = "checking"   // checking | ok | failed | closed
     @State var loginError = ""
+    @State var stage = 0                 // 0 Network 1 Auth 2 Shell 3 Initialize 4 siap
+    @State var failedStage = -1
+    @State var logs: [String] = []
+    @State var logsExpanded = true
+    @State var elapsed = 0.0
+    @State var registered = false
+    @State var token = UUID()
+
+    var authLabel: String {
+        profile.privateKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            .isEmpty ? "Password" : "Key"
+    }
+    var stageRows: [(String, String)] {
+        [("Network", "\(profile.host):\(profile.port)"),
+         ("Auth", authLabel),
+         ("Shell", "PTY"),
+         ("Initialize", "Ready")]
+    }
 
     var body: some View {
-        Group {
-            if loginState == "checking" {
-                VStack(spacing: 14) {
-                    ProgressView()
-                    Text("Memeriksa login…")
-                        .font(.headline)
-                    Text(profile.detail)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
-                    Text("Menghubungi server dan memeriksa auth public key/password.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                }
-                .padding(24)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if loginState == "failed" {
-                VStack(spacing: 14) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.largeTitle)
-                        .foregroundStyle(.red)
-                    Text("Login gagal")
-                        .font(.headline)
-                    Text(profile.detail)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
-                    Text(loginError)
-                        .font(.caption.monospaced())
-                        .textSelection(.enabled)
-                        .multilineTextAlignment(.center)
-                    Button("Coba lagi") { startSession() }
-                        .buttonStyle(.borderedProminent)
-                }
-                .padding(24)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
+        ZStack {
+            if loginState == "ok" || stage >= 2 {
                 terminalBody
+            } else {
+                Color(red: 0.03, green: 0.04, blue: 0.06)
+                    .ignoresSafeArea()
+            }
+            if controller.externallyClosed || loginState == "closed" {
+                closedCard
+            } else if loginState == "checking" || loginState == "failed" {
+                openingShellCard
             }
         }
         .navigationTitle("Terminal · \(profile.name)")
         .navigationBarTitleDisplayMode(.inline)
-        .task { startSession() }
+        .task { if loginState == "checking" && controller.task == nil {
+            startSession()
+        } }
+    }
+
+    func log(_ text: String) { logs.append(text) }
+
+    var openingShellCard: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 12) {
+                    Image(systemName: "terminal.fill")
+                        .font(.title2).foregroundStyle(.white)
+                        .frame(width: 52, height: 52)
+                        .background(Color.blue,
+                                    in: RoundedRectangle(cornerRadius: 14))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(profile.name):\(sessionId)")
+                            .font(.headline)
+                        Text(profile.detail)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(loginState == "failed" ? Color.red : Color.blue)
+                            .frame(width: 8, height: 8)
+                        Text(loginState == "failed" ? "Failed" : "Connecting")
+                            .font(.caption.bold())
+                            .foregroundStyle(loginState == "failed"
+                                             ? Color.red : Color.blue)
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .background((loginState == "failed"
+                                 ? Color.red : Color.blue).opacity(0.15),
+                                in: Capsule())
+                }
+
+                HStack {
+                    Text("Opening Shell").font(.title2.bold())
+                    Spacer()
+                    Text(String(format: "%.1fs", elapsed))
+                        .font(.callout.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(stageRows.enumerated()), id: \.offset) { pair in
+                        let index = pair.offset
+                        let row = pair.element
+                        HStack(alignment: .top, spacing: 12) {
+                            VStack(spacing: 0) {
+                                stageIcon(index)
+                                if index < stageRows.count - 1 {
+                                    Rectangle()
+                                        .fill(stage > index
+                                              ? Color.green.opacity(0.6)
+                                              : Color.secondary.opacity(0.3))
+                                        .frame(width: 2, height: 26)
+                                }
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(row.0).font(.headline)
+                                Text(row.1)
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(index == stage
+                                                     && loginState == "checking"
+                                                     ? Color.blue : .secondary)
+                            }
+                            .padding(.bottom, 14)
+                            Spacer()
+                        }
+                    }
+                }
+
+                if loginState == "failed" {
+                    Text(loginError)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.red)
+                        .textSelection(.enabled)
+                }
+
+                DisclosureGroup(isExpanded: $logsExpanded) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(Array(logs.enumerated()), id: \.offset) { pair in
+                            let line = pair.element
+                            HStack(spacing: 8) {
+                                Circle().fill(Color.cyan)
+                                    .frame(width: 6, height: 6)
+                                Text(line)
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 6)
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "list.bullet")
+                        Text("Connection Logs").font(.headline)
+                        Text("\(logs.count)")
+                            .font(.caption.bold())
+                            .padding(.horizontal, 7).padding(.vertical, 2)
+                            .background(Color.secondary.opacity(0.2),
+                                        in: Capsule())
+                    }
+                }
+                .padding(12)
+                .background(Color.secondary.opacity(0.12),
+                            in: RoundedRectangle(cornerRadius: 14))
+
+                if loginState == "failed" {
+                    HStack(spacing: 12) {
+                        Button { dismiss() } label: {
+                            Text("Tutup").frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        Button { startSession() } label: {
+                            Text("Coba lagi").frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                } else {
+                    Button(role: .destructive) { cancelConnect() } label: {
+                        Label("Cancel", systemImage: "xmark")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+            .padding(20)
+            .background(Color(.secondarySystemBackground),
+                        in: RoundedRectangle(cornerRadius: 24))
+            .overlay(RoundedRectangle(cornerRadius: 24)
+                .stroke(Color.blue.opacity(0.45), lineWidth: 1))
+            .padding(16)
+        }
+        .background(Color.black.opacity(0.55).ignoresSafeArea())
+    }
+
+    @ViewBuilder
+    func stageIcon(_ index: Int) -> some View {
+        if failedStage == index {
+            Image(systemName: "xmark.circle.fill")
+                .font(.title3).foregroundStyle(.red)
+                .frame(width: 28, height: 28)
+        } else if stage > index {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.title3).foregroundStyle(.green)
+                .frame(width: 28, height: 28)
+        } else if stage == index && loginState == "checking" {
+            ProgressView()
+                .frame(width: 28, height: 28)
+        } else {
+            Image(systemName: "circle.dotted")
+                .font(.title3).foregroundStyle(.secondary)
+                .frame(width: 28, height: 28)
+        }
+    }
+
+    var closedCard: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "xmark.circle.fill")
+                .font(.largeTitle).foregroundStyle(.red)
+            Text("Sesi ditutup").font(.headline)
+            Text("Sesi \(profile.name):\(sessionId) ditutup dari daftar Terminal.")
+                .font(.caption).foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            HStack(spacing: 12) {
+                Button("Tutup") { dismiss() }
+                    .buttonStyle(.bordered)
+                Button("Coba lagi") { startSession() }
+                    .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(24)
+        .background(Color(.secondarySystemBackground),
+                    in: RoundedRectangle(cornerRadius: 24))
+        .padding(16)
+    }
+
+    func cancelConnect() {
+        controller.disconnect()
+        if registered {
+            TerminalSessionRegistry.shared.unregister(profile.id, token: token)
+            registered = false
+        }
+        dismiss()
+    }
+
+    // Cek TCP mentah supaya tahap Network nyata, terpisah dari Auth.
+    func checkNetwork() async throws {
+        guard let port = NWEndpoint.Port(rawValue: UInt16(profile.port))
+        else { throw RemoteError.message("Port tidak valid: \(profile.port)") }
+        let connection = NWConnection(
+            host: NWEndpoint.Host(profile.host), port: port, using: .tcp)
+        defer { connection.cancel() }
+        try await withCheckedThrowingContinuation {
+            (cont: CheckedContinuation<Void, Error>) in
+            let box = ResumeOnce(cont)
+            connection.stateUpdateHandler = { state in
+                switch state {
+                case .ready: box.resume(.success(()))
+                case .failed(let error): box.resume(.failure(error))
+                case .waiting(let error): box.resume(.failure(error))
+                default: break
+                }
+            }
+            connection.start(queue: .global())
+            DispatchQueue.global().asyncAfter(deadline: .now() + 10) {
+                box.resume(.failure(RemoteError.message(
+                    "Network timeout: \(profile.host):\(profile.port) tidak terjangkau")))
+            }
+        }
     }
 
     func startSession() {
+        controller.externallyClosed = false
         loginState = "checking"
         loginError = ""
-        Task.detached {
+        stage = 0
+        failedStage = -1
+        logs = []
+        elapsed = 0
+        let started = Date()
+        controller.task?.cancel()
+        controller.task = Task.detached {
+            let ticker = Task.detached {
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(100))
+                    await MainActor.run {
+                        if loginState == "checking" {
+                            elapsed = Date().timeIntervalSince(started)
+                        }
+                    }
+                }
+            }
+            defer { ticker.cancel() }
             do {
-                let client = try await Remote(profile: profile).connectSSH()
                 await MainActor.run {
-                    loginState = "ok"
-                    TerminalSessionRegistry.shared.register(profile.id)
+                    log("Connecting to \(profile.host):\(profile.port)")
+                }
+                try await checkNetwork()
+                try Task.checkCancellation()
+                await MainActor.run {
+                    stage = 1
+                    log("Network reachable")
+                    log("Authenticating (\(authLabel))")
+                }
+                let client = try await Remote(profile: profile).connectSSH()
+                try Task.checkCancellation()
+                await MainActor.run {
+                    controller.client = client
+                    stage = 2
+                    log("Authenticated")
+                    if !registered {
+                        registered = true
+                        TerminalSessionRegistry.shared.register(
+                            profile.id, token: token) { [controller] in
+                            controller.disconnect()
+                        }
+                    }
+                    log("Opening shell channel")
                 }
                 // Tunggu SwiftTerm melaporkan ukuran grid sebenarnya
                 // supaya PTY dibuka dengan cols/rows yang pas.
                 try? await Task.sleep(for: .milliseconds(400))
                 let cols = await MainActor.run { controller.cols }
                 let rows = await MainActor.run { controller.rows }
+                var sawOutput = false
                 try await client.withPTY(
                     SSHChannelRequestEvent.PseudoTerminalRequest(
                         wantReply: true, term: "xterm-256color",
@@ -671,7 +987,12 @@ struct TerminalView: View {
                         terminalPixelWidth: 0, terminalPixelHeight: 0,
                         terminalModes: .init([.ECHO: 1]))
                 ) { inbound, outbound in
-                    await MainActor.run { controller.writer = outbound }
+                    await MainActor.run {
+                        controller.writer = outbound
+                        stage = 3
+                        log("Shell PTY open (\(cols)x\(rows))")
+                        log("Initializing shell")
+                    }
                     var boot = ByteBufferAllocator().buffer(capacity: 64)
                     boot.writeString(
                         "clear; command -v zsh >/dev/null 2>&1 && exec zsh -l\n")
@@ -682,25 +1003,58 @@ struct TerminalView: View {
                         case .stdout(let b), .stderr(let b): buffer = b
                         }
                         let bytes = [UInt8](buffer.readableBytesView)
+                        let first = !sawOutput
+                        sawOutput = true
                         await MainActor.run {
                             controller.feed(bytes)
                             running = false
+                            if first && loginState == "checking" {
+                                stage = 4
+                                elapsed = Date().timeIntervalSince(started)
+                                log("Shell ready")
+                                loginState = "ok"
+                                _ = controller.view?.becomeFirstResponder()
+                            }
                         }
                     }
                 }
                 await MainActor.run {
-                    controller.feed(Array("\r\n[sesi terminal berakhir]\r\n".utf8))
+                    if !controller.externallyClosed {
+                        controller.feed(
+                            Array("\r\n[sesi terminal berakhir]\r\n".utf8))
+                    }
                     controller.writer = nil
-                    TerminalSessionRegistry.shared.unregister(profile.id)
+                    controller.client = nil
+                    if registered {
+                        TerminalSessionRegistry.shared
+                            .unregister(profile.id, token: token)
+                        registered = false
+                    }
+                    if loginState == "checking" {
+                        failedStage = stage
+                        loginError = "Shell tertutup sebelum siap."
+                        loginState = "failed"
+                    }
                 }
             } catch {
+                if error is CancellationError { return }
                 await MainActor.run {
-                    if loginState == "checking" {
+                    if controller.externallyClosed {
+                        loginState = "closed"
+                    } else if loginState == "checking" {
+                        failedStage = stage
                         loginError = error.localizedDescription
+                        log("Failed: \(error.localizedDescription)")
                         loginState = "failed"
                     } else {
                         controller.feed(
-                            Array(("\r\n" + error.localizedDescription + "\r\n").utf8))
+                            Array(("\r\n" + error.localizedDescription
+                                   + "\r\n").utf8))
+                    }
+                    if registered {
+                        TerminalSessionRegistry.shared
+                            .unregister(profile.id, token: token)
+                        registered = false
                     }
                 }
             }

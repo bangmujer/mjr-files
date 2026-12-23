@@ -91,6 +91,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -137,15 +140,29 @@ import kotlinx.coroutines.withContext
 // daftar Terminal seperti NeoServer. Diisi TerminalSessionScreen.
 object TerminalRegistry {
     val activeCounts = mutableStateMapOf<String, Int>()
+    // Handler disconnect nyata per sesi hidup, diisi TerminalSessionScreen.
+    private val handlers = mutableMapOf<String, MutableMap<String, () -> Unit>>()
 
-    fun register(profileId: String) {
-        activeCounts[profileId] = (activeCounts[profileId] ?: 0) + 1
+    fun register(profileId: String, token: String, disconnect: () -> Unit) {
+        handlers.getOrPut(profileId) { mutableMapOf() }[token] = disconnect
+        activeCounts[profileId] = handlers[profileId]?.size ?: 0
     }
 
-    fun unregister(profileId: String) {
-        val next = (activeCounts[profileId] ?: 1) - 1
-        if (next <= 0) activeCounts.remove(profileId)
-        else activeCounts[profileId] = next
+    fun unregister(profileId: String, token: String) {
+        handlers[profileId]?.remove(token)
+        val count = handlers[profileId]?.size ?: 0
+        if (count <= 0) {
+            handlers.remove(profileId)
+            activeCounts.remove(profileId)
+        } else activeCounts[profileId] = count
+    }
+
+    // Tutup semua sesi server ini; true bila handler nyata terpanggil.
+    fun closeAll(profileId: String): Boolean {
+        val live = handlers.remove(profileId)?.values?.toList() ?: emptyList()
+        activeCounts.remove(profileId)
+        live.forEach { it() }
+        return live.isNotEmpty()
     }
 }
 
@@ -1398,6 +1415,7 @@ private fun StatRow(label: String, value: String) {
 @Composable
 fun TerminalScreen(store: AppStore, openSession: (HostProfile) -> Unit) {
     var search by remember { mutableStateOf("") }
+    var closeMessage by remember { mutableStateOf("") }
     val allServers = store.profiles.filter { !it.isApi }
     val servers = allServers.filter {
         search.isEmpty() ||
@@ -1442,6 +1460,15 @@ fun TerminalScreen(store: AppStore, openSession: (HostProfile) -> Unit) {
                     CountBadge(activeServers.size, Color(0xFF43A047))
                 }
             }
+            if (closeMessage.isNotEmpty()) {
+                item {
+                    Text(
+                        closeMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
             if (activeServers.isEmpty()) {
                 item {
                     Text(
@@ -1452,7 +1479,54 @@ fun TerminalScreen(store: AppStore, openSession: (HostProfile) -> Unit) {
                 }
             }
             items(activeServers, key = { "active-${it.id}" }) { profile ->
-                TerminalServerRow(store, profile, active = true) { openSession(profile) }
+                // Geser kiri: tombol Close merah besar; geser jauh
+                // (full swipe) langsung menutup sesi.
+                val dismissState = rememberSwipeToDismissBoxState(
+                    confirmValueChange = { value ->
+                        if (value == SwipeToDismissBoxValue.EndToStart) {
+                            val nyata = TerminalRegistry.closeAll(profile.id)
+                            closeMessage = if (nyata) {
+                                "Sesi ${profile.name} ditutup."
+                            } else {
+                                "Sesi ${profile.name} sudah tidak terjangkau; " +
+                                    "daftar sesi aktif dibersihkan."
+                            }
+                            true
+                        } else false
+                    },
+                    positionalThreshold = { it * 0.45f }
+                )
+                SwipeToDismissBox(
+                    state = dismissState,
+                    enableDismissFromStartToEnd = false,
+                    backgroundContent = {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color(0xFFE53935))
+                                .padding(horizontal = 20.dp),
+                            contentAlignment = Alignment.CenterEnd
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(
+                                    Icons.Filled.Close,
+                                    contentDescription = "Close",
+                                    tint = Color.White
+                                )
+                                Text(
+                                    "Close",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
+                        }
+                    }
+                ) {
+                    TerminalServerRow(store, profile, active = true) {
+                        openSession(profile)
+                    }
+                }
             }
             item {
                 Row(

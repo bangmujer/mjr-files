@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.3.30
+
+- Daftar Terminal: kartu Active Session bisa digeser ke kiri memunculkan tombol Close merah besar gaya NeoServer; full swipe langsung menutup sesi (disconnect SSH nyata lewat handler per sesi di registry, kartu hilang). Bila sesi sudah tidak terjangkau, registry dibersihkan dan statusnya ditampilkan jujur (iOS + Android).
+- Masuk terminal: layar Opening Shell gaya NeoServer — kartu "Nama:1", user@host:port, badge Connecting, timer detik berjalan, langkah Network (cek TCP nyata) → Auth (Key/Password) → Shell (PTY) → Initialize (Ready) dengan centang hijau sesuai tahap koneksi sebenarnya, Connection Logs bisa dilipat, tombol Cancel membatalkan koneksi dan kembali; gagal tampil tahap gagal + pesan error + Coba lagi/Tutup. Setelah shell siap kartu hilang masuk terminal seperti biasa (iOS + Android).
+
 ## v0.3.29
 
 - Fix compile run #269: Android Remote.kt script decompress/Lihat Isi Arsip di raw string Kotlin memakai `\$` yang tidak valid — diganti `${'$'}` (40 error Unresolved SRC/BASE/ext/PARENT/STEM/DEST/LOWER); iOS MJRFilesApp.swift `sed "s/\$ext\$//I"` invalid escape di literal Swift non-raw — diganti `s/$ext\\$//I`. Audit semua string shell v0.3.23–27 kedua platform, tidak ada sisa sejenis; script decompress hasil akhir teruji lokal (arsip .TAR.GZ uppercase).

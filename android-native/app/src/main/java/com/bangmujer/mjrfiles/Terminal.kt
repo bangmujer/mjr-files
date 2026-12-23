@@ -1,6 +1,7 @@
 package com.bangmujer.mjrfiles
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
@@ -25,7 +26,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material3.Button
@@ -34,6 +39,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -43,6 +49,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -487,6 +494,18 @@ fun TerminalSessionScreen(
     var status by remember(profile.id, sessionTick) { mutableStateOf("Menghubungkan…") }
     var connected by remember(profile.id, sessionTick) { mutableStateOf(false) }
     var error by remember(profile.id, sessionTick) { mutableStateOf<String?>(null) }
+    var stage by remember(profile.id, sessionTick) { mutableIntStateOf(0) }
+    var failedStage by remember(profile.id, sessionTick) { mutableIntStateOf(-1) }
+    var elapsed by remember(profile.id, sessionTick) { mutableStateOf(0.0) }
+    var closedExternally by remember(profile.id, sessionTick) {
+        mutableStateOf(false)
+    }
+    val connLogs = remember(profile.id, sessionTick) {
+        mutableStateListOf<String>()
+    }
+    val sessionToken = remember(profile.id, sessionTick) {
+        java.util.UUID.randomUUID().toString()
+    }
     val registration = remember(profile.id, sessionTick) { SessionRegistration() }
     var cols by remember(profile.id) { mutableIntStateOf(80) }
     var rows by remember(profile.id) { mutableIntStateOf(24) }
@@ -502,7 +521,14 @@ fun TerminalSessionScreen(
             status = "Terhubung"
             synchronized(registration) {
                 if (!registration.registered) {
-                    TerminalRegistry.register(profile.id)
+                    TerminalRegistry.register(profile.id, sessionToken) {
+                        closedExternally = true
+                        connected = false
+                        status = "Sesi ditutup"
+                        CoroutineScope(Dispatchers.IO).launch {
+                            try { shell.close() } catch (e: Exception) {}
+                        }
+                    }
                     registration.registered = true
                 }
             }
@@ -531,27 +557,66 @@ fun TerminalSessionScreen(
     }
 
     LaunchedEffect(profile.id, sessionTick) {
+        val startedAt = System.currentTimeMillis()
+        while (!connected && error == null && !closedExternally) {
+            elapsed = (System.currentTimeMillis() - startedAt) / 1000.0
+            delay(100)
+        }
+    }
+
+    LaunchedEffect(profile.id, sessionTick) {
         status = "Menghubungkan…"
         error = null
         connected = false
+        stage = 0
+        failedStage = -1
+        connLogs.clear()
         // Tunggu ukuran grid sebenarnya terukur supaya PTY pas.
         delay(350)
         try {
-            shell.connect(cols, rows) { data ->
+            shell.connect(
+                cols, rows,
+                onStage = { nextStage, message ->
+                    scope.launch {
+                        stage = nextStage
+                        connLogs.add(message)
+                    }
+                }
+            ) { data ->
                 val text = decoder.decode(data)
                 if (text.isNotEmpty()) {
                     terminal.feed(text)
                     screenText = terminal.snapshot()
                 }
+                if (!connected) {
+                    scope.launch {
+                        stage = 4
+                        connLogs.add("Shell ready")
+                    }
+                }
                 markConnected()
             }
-            markConnected()
+            // Channel terbuka; prompt pertama menandai siap. Bila server
+            // diam, anggap siap setelah jeda singkat supaya tidak macet
+            // di kartu Opening Shell.
+            scope.launch {
+                delay(1500)
+                if (!connected && error == null && !closedExternally) {
+                    stage = 4
+                    connLogs.add("Shell ready")
+                    markConnected()
+                }
+            }
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             connected = false
-            status = "Gagal terhubung"
-            error = e.message ?: "Login gagal."
-            feedLocal("\r\n[login gagal] ${error}\r\n")
+            if (!closedExternally) {
+                failedStage = stage
+                status = "Gagal terhubung"
+                error = e.message ?: "Login gagal."
+                connLogs.add("Failed: ${error}")
+                feedLocal("\r\n[login gagal] ${error}\r\n")
+            }
         }
     }
 
@@ -568,7 +633,7 @@ fun TerminalSessionScreen(
     DisposableEffect(profile.id, sessionTick) {
         onDispose {
             if (registration.registered) {
-                TerminalRegistry.unregister(profile.id)
+                TerminalRegistry.unregister(profile.id, sessionToken)
                 registration.registered = false
             }
             // Scope komposisi sudah dibatalkan saat dispose; pakai scope
@@ -614,10 +679,14 @@ fun TerminalSessionScreen(
             )
         }
     ) { padding ->
-        Column(
+        Box(
             Modifier
                 .fillMaxSize()
                 .padding(padding)
+        ) {
+        Column(
+            Modifier
+                .fillMaxSize()
                 .background(TERM_BG)
         ) {
             Row(
@@ -867,6 +936,333 @@ fun TerminalSessionScreen(
                 }
             }
             Spacer(Modifier.height(2.dp))
+        }
+        if (closedExternally) {
+            OpeningShellCard(
+                profile = profile,
+                stage = stage,
+                failedStage = -1,
+                elapsed = elapsed,
+                logs = connLogs,
+                error = "Sesi ditutup dari daftar Terminal.",
+                closed = true,
+                onCancel = onBack,
+                onRetry = { sessionTick++ }
+            )
+        } else if (!connected) {
+            OpeningShellCard(
+                profile = profile,
+                stage = stage,
+                failedStage = failedStage,
+                elapsed = elapsed,
+                logs = connLogs,
+                error = error,
+                closed = false,
+                onCancel = {
+                    closedExternally = true
+                    CoroutineScope(Dispatchers.IO).launch {
+                        try { shell.close() } catch (e: Exception) {}
+                    }
+                    onBack()
+                },
+                onRetry = { sessionTick++ }
+            )
+        }
+        }
+    }
+}
+
+@Composable
+private fun OpeningShellCard(
+    profile: HostProfile,
+    stage: Int,
+    failedStage: Int,
+    elapsed: Double,
+    logs: List<String>,
+    error: String?,
+    closed: Boolean,
+    onCancel: () -> Unit,
+    onRetry: () -> Unit
+) {
+    var logsExpanded by remember { mutableStateOf(true) }
+    val authLabel = if (profile.privateKey.trim().isEmpty()) "Password" else "Key"
+    val rows = listOf(
+        "Network" to "${profile.host}:${profile.port}",
+        "Auth" to authLabel,
+        "Shell" to "PTY",
+        "Initialize" to "Ready"
+    )
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.55f))
+            .padding(16.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(24.dp))
+                .background(MaterialTheme.colorScheme.surface)
+                .border(
+                    1.dp,
+                    Color(0xFF2E7CD6).copy(alpha = 0.45f),
+                    RoundedCornerShape(24.dp)
+                )
+                .verticalScroll(rememberScrollState())
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    Modifier
+                        .size(52.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFF2E7CD6)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Filled.Terminal,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "${profile.name}:1",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        profile.detail,
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                val badgeColor = if (error != null) {
+                    Color(0xFFE53935)
+                } else {
+                    Color(0xFF2E7CD6)
+                }
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(badgeColor.copy(alpha = 0.15f))
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(badgeColor)
+                    )
+                    Text(
+                        when {
+                            closed -> "Closed"
+                            error != null -> "Failed"
+                            else -> "Connecting"
+                        },
+                        color = badgeColor,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Opening Shell",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    String.format("%.1fs", elapsed),
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Column {
+                rows.forEachIndexed { index, row ->
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            when {
+                                failedStage == index -> Icon(
+                                    Icons.Filled.Close,
+                                    contentDescription = "Gagal",
+                                    tint = Color(0xFFE53935),
+                                    modifier = Modifier.size(28.dp)
+                                )
+                                stage > index -> Icon(
+                                    Icons.Filled.CheckCircle,
+                                    contentDescription = "Selesai",
+                                    tint = Color(0xFF43A047),
+                                    modifier = Modifier.size(28.dp)
+                                )
+                                stage == index && error == null ->
+                                    CircularProgressIndicator(
+                                        Modifier.size(26.dp),
+                                        strokeWidth = 3.dp
+                                    )
+                                else -> Box(
+                                    Modifier
+                                        .size(26.dp)
+                                        .border(
+                                            2.dp,
+                                            MaterialTheme.colorScheme
+                                                .onSurfaceVariant
+                                                .copy(alpha = 0.4f),
+                                            CircleShape
+                                        )
+                                )
+                            }
+                            if (index < rows.lastIndex) {
+                                Box(
+                                    Modifier
+                                        .width(2.dp)
+                                        .height(26.dp)
+                                        .background(
+                                            if (stage > index) {
+                                                Color(0xFF43A047)
+                                                    .copy(alpha = 0.6f)
+                                            } else {
+                                                MaterialTheme.colorScheme
+                                                    .onSurfaceVariant
+                                                    .copy(alpha = 0.3f)
+                                            }
+                                        )
+                                )
+                            }
+                        }
+                        Column(Modifier.padding(bottom = 14.dp)) {
+                            Text(
+                                row.first,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                row.second,
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (index == stage && error == null) {
+                                    Color(0xFF2E7CD6)
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+            if (error != null) {
+                Text(
+                    error,
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFFE53935)
+                )
+            }
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(
+                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                    )
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickableNoRipple { logsExpanded = !logsExpanded },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        "Connection Logs",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        logs.size.toString(),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(
+                                MaterialTheme.colorScheme.onSurface
+                                    .copy(alpha = 0.15f)
+                            )
+                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Icon(
+                        if (logsExpanded) {
+                            Icons.Filled.KeyboardArrowUp
+                        } else {
+                            Icons.Filled.KeyboardArrowDown
+                        },
+                        contentDescription = "Lipat log"
+                    )
+                }
+                if (logsExpanded) {
+                    logs.forEach { line ->
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF26C6DA))
+                            )
+                            Text(
+                                line,
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+            if (error != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedButton(
+                        onClick = onCancel,
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Tutup") }
+                    Button(
+                        onClick = onRetry,
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Coba lagi") }
+                }
+            } else {
+                OutlinedButton(
+                    onClick = onCancel,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        Icons.Filled.Close,
+                        contentDescription = null,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Cancel")
+                }
+            }
         }
     }
 }

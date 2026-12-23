@@ -936,10 +936,31 @@ systemctl is-enabled ${shellQuote(serviceName)}
 class SshShell(private val profile: HostProfile, private val store: AppStore? = null) {
     private val remote = Remote(profile, store)
     private var channel: ChannelShell? = null
+    private var session: com.jcraft.jsch.Session? = null
     @Volatile private var closed = false
 
-    suspend fun connect(cols: Int, rows: Int, onData: (ByteArray) -> Unit) {
+    // onStage: 0 Network, 1 Auth, 2 Shell, 3 Initialize (prompt pertama
+    // ditandai pemanggil saat data pertama tiba).
+    suspend fun connect(
+        cols: Int,
+        rows: Int,
+        onStage: (Int, String) -> Unit = { _, _ -> },
+        onData: (ByteArray) -> Unit
+    ) {
         withContext(Dispatchers.IO) {
+            onStage(0, "Connecting to ${profile.host}:${profile.port}")
+            // Cek TCP mentah supaya tahap Network nyata, terpisah dari Auth.
+            java.net.Socket().use { socket ->
+                socket.connect(
+                    java.net.InetSocketAddress(profile.host, profile.port), 10000
+                )
+            }
+            onStage(1, "Network reachable")
+            onStage(1, if (profile.privateKey.trim().isEmpty()) {
+                "Authenticating (Password)"
+            } else {
+                "Authenticating (Key)"
+            })
             // Pakai session Remote lewat refleksi internal: buat session sendiri
             // dengan kredensial sama supaya channel shell terpisah.
             val jsch = JSch()
@@ -972,12 +993,17 @@ class SshShell(private val profile: HostProfile, private val store: AppStore? = 
             session.setConfig("StrictHostKeyChecking", "yes")
             session.timeout = 30000
             session.connect(30000)
+            this.session = session
+            onStage(2, "Authenticated")
+            onStage(2, "Opening shell channel")
             val ch = session.openChannel("shell") as ChannelShell
             ch.setPtyType("xterm-256color")
             ch.setPtySize(cols, rows, cols * 8, rows * 16)
             val input = ch.inputStream
             ch.connect(30000)
             channel = ch
+            onStage(3, "Shell PTY open (${cols}x${rows})")
+            onStage(3, "Initializing shell")
             Thread {
                 val buf = ByteArray(8192)
                 try {
@@ -1007,5 +1033,7 @@ class SshShell(private val profile: HostProfile, private val store: AppStore? = 
         closed = true
         try { channel?.disconnect() } catch (e: Exception) {}
         channel = null
+        try { session?.disconnect() } catch (e: Exception) {}
+        session = null
     }
 }
