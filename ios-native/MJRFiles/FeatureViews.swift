@@ -2468,9 +2468,6 @@ struct AddKeyToServersView: View {
                                         selected.contains(profile.id)
                                             ? .green : .secondary)
                                 Text(profile.name).foregroundStyle(.primary)
-                                if activeNames.contains(profile.name) {
-                                    ProgressView().controlSize(.small)
-                                }
                                 Spacer()
                                 Text(profile.detail)
                                     .font(.caption.monospaced())
