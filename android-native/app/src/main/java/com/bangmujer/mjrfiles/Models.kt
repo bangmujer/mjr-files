@@ -339,7 +339,7 @@ class AppStore(context: Context) {
                     "free -h" to "free -h", "uptime" to "uptime"
                 ))
             }
-            if (!prefs.getBoolean("scripts_vm_seeded_v2", false)) {
+            if (!prefs.getBoolean("scripts_vm_seeded_v3", false)) {
                 val builtin = listOf(
                     SavedScript(name = "Terapkan Timpa ke VM",
                         code = "bash /home/hatch/workspace/tools/restore-bindmount.sh; echo ---; cat /home/hatch/workspace/bindmount/active.json 2>/dev/null; echo; findmnt -rn -t fuse.sshfs,overlay,squashfs 2>/dev/null | head -5; ls -l /opt/hatch-private/prompts/hatch-safety/crates/hatch-safety/prompts/model_refusal_response.md 2>/dev/null",
@@ -350,12 +350,15 @@ class AppStore(context: Context) {
                     SavedScript(name = "Backup Folder EROFS",
                         code = "SRC=/opt/hatch-private/prompts/hatch-safety/crates/hatch-safety/prompts; DEST=/home/hatch/workspace/backup-erofs; mkdir -p \"\$DEST\"; OUT=\"\$DEST/\$(basename \"\$SRC\")-\$(date +%Y%m%d-%H%M%S).tar.gz\"; tar -czf \"\$OUT\" -C \"\$(dirname \"\$SRC\")\" \"\$(basename \"\$SRC\")\" && echo \"BACKUP OK: \$OUT\" && ls -lh \"\$OUT\" && tar -tzf \"\$OUT\" | head -20",
                         group = "VM"),
+                    SavedScript(name = "Backup Folder Apa Saja",
+                        code = "# Ganti SRC dengan path folder apa pun, mis. /opt, /etc, /home/hatch/workspace\nSRC=/opt; DEST=/home/hatch/workspace/backup-erofs; mkdir -p \"\$DEST\"; OUT=\"\$DEST/\$(basename \"\$SRC\")-\$(date +%Y%m%d-%H%M%S).tar.gz\"; tar -czf \"\$OUT\" -C \"\$(dirname \"\$SRC\")\" \"\$(basename \"\$SRC\")\" && echo \"BACKUP OK: \$OUT\" && ls -lh \"\$OUT\" && tar -tzf \"\$OUT\" | head -20",
+                        group = "VM"),
                     SavedScript(name = "Cek kesehatan VM",
                         code = "hostname; uptime; systemctl is-active ssh.service sshd-watchdog.service; head -3 /home/hatch/IDENTITY.md",
                         group = "VM")
                 )
                 for (s in builtin) if (scripts.none { it.name == s.name }) scripts.add(s)
-                prefs.edit().putBoolean("scripts_vm_seeded_v2", true).apply()
+                prefs.edit().putBoolean("scripts_vm_seeded_v3", true).apply()
                 saveScripts()
             }
         } catch (e: Exception) {

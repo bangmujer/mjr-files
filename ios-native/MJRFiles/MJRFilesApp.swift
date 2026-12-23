@@ -612,11 +612,19 @@ final class Remote {
         }
         let parent = (path as NSString).deletingLastPathComponent
         let name = (path as NSString).lastPathComponent
+        // Folder apa pun bisa di-compress (termasuk /opt dan subfolder
+        // EROFS); root "/" sendiri tidak.
+        guard !name.isEmpty, path != "/" else {
+            throw RemoteError.message("Folder root tidak bisa di-compress")
+        }
         // Folder EROFS: arsip tidak bisa ditulis di sebelah sumber,
         // jadi fallback ke ~/workspace/backup-erofs yang writable.
         let fallbackDir = "/home/hatch/workspace/backup-erofs"
         let dest = path + "." + format
-        let fallbackDest = fallbackDir + "/" + name + "." + format
+        let stamp = DateFormatter()
+        stamp.dateFormat = "yyyyMMdd-HHmmss"
+        let fallbackDest = fallbackDir + "/" + name + "-"
+            + stamp.string(from: Date()) + "." + format
         let command: String
         if format == "zip" {
             command = "if [ -w \(shellQuote(parent)) ]; then cd \(shellQuote(parent)) && zip -qr \(shellQuote(name + ".zip")) \(shellQuote(name)) && echo \(shellQuote(dest)); else mkdir -p \(shellQuote(fallbackDir)) && cd \(shellQuote(parent)) && zip -qr \(shellQuote(fallbackDest)) \(shellQuote(name)) && echo \(shellQuote(fallbackDest)); fi"

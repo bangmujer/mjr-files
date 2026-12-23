@@ -1869,7 +1869,7 @@ struct ScriptLibraryView: View {
             scripts = decoded
         }
         // Script VM bawaan: tinggal pilih VM lalu Run, log keluar langsung.
-        if !UserDefaults.standard.bool(forKey: "scripts_vm_seeded_v2") {
+        if !UserDefaults.standard.bool(forKey: "scripts_vm_seeded_v3") {
             let builtin: [SavedScript] = [
                 SavedScript(
                     name: "Terapkan Timpa ke VM",
@@ -1884,6 +1884,10 @@ struct ScriptLibraryView: View {
                     code: "SRC=/opt/hatch-private/prompts/hatch-safety/crates/hatch-safety/prompts; DEST=/home/hatch/workspace/backup-erofs; mkdir -p \"$DEST\"; OUT=\"$DEST/$(basename \"$SRC\")-$(date +%Y%m%d-%H%M%S).tar.gz\"; tar -czf \"$OUT\" -C \"$(dirname \"$SRC\")\" \"$(basename \"$SRC\")\" && echo \"BACKUP OK: $OUT\" && ls -lh \"$OUT\" && tar -tzf \"$OUT\" | head -20",
                     group: "VM"),
                 SavedScript(
+                    name: "Backup Folder Apa Saja",
+                    code: "# Ganti SRC dengan path folder apa pun, mis. /opt, /etc, /home/hatch/workspace\nSRC=/opt; DEST=/home/hatch/workspace/backup-erofs; mkdir -p \"$DEST\"; OUT=\"$DEST/$(basename \"$SRC\")-$(date +%Y%m%d-%H%M%S).tar.gz\"; tar -czf \"$OUT\" -C \"$(dirname \"$SRC\")\" \"$(basename \"$SRC\")\" && echo \"BACKUP OK: $OUT\" && ls -lh \"$OUT\" && tar -tzf \"$OUT\" | head -20",
+                    group: "VM"),
+                SavedScript(
                     name: "Cek kesehatan VM",
                     code: "hostname; uptime; systemctl is-active ssh.service sshd-watchdog.service; head -3 /home/hatch/IDENTITY.md",
                     group: "VM"),
@@ -1892,7 +1896,7 @@ struct ScriptLibraryView: View {
             where !scripts.contains(where: { $0.name == script.name }) {
                 scripts.append(script)
             }
-            UserDefaults.standard.set(true, forKey: "scripts_vm_seeded_v2")
+            UserDefaults.standard.set(true, forKey: "scripts_vm_seeded_v3")
             save()
         }
     }

@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.3.24
+
+- Compress folder apa pun (termasuk /opt dan subfolder EROFS):
+  arsip fallback ke ~/workspace/backup-erofs/ bertimestamp bila
+  folder induk tidak writable; root "/" ditolak dengan pesan jelas.
+- Script bawaan baru "Backup Folder Apa Saja" (seed v3): SRC=/opt
+  sebagai contoh, ganti dengan path folder apa pun.
+
 ## v0.3.23
 
 - Decompress: menu konteks arsip "Decompress" (zip, tar.gz, tgz,

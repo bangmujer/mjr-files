@@ -316,6 +316,10 @@ class Remote(val profile: HostProfile, val store: AppStore? = null) {
         } else {
             val parent = parentOf(path)
             val base = baseOf(path)
+            // Folder apa pun bisa di-compress (termasuk /opt dan
+            // subfolder EROFS); root "/" sendiri tidak.
+            if (base.isEmpty() || path == "/")
+                throw RemoteException("Folder root tidak bisa di-compress")
             val ext = if (format == "zip") "zip" else "tar.gz"
             // Folder EROFS: arsip di sebelah sumber gagal ditulis,
             // fallback ke ~/workspace/backup-erofs yang writable.
