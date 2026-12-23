@@ -414,37 +414,37 @@ class Remote(val profile: HostProfile, val store: AppStore? = null) {
         } else {
             val script = """
                 SRC=${shellQuote(path)}
-                PARENT=\$(dirname "\$SRC"); BASE=\$(basename "\$SRC")
-                STEM="\$BASE"
+                PARENT=${'$'}(dirname "${'$'}SRC"); BASE=${'$'}(basename "${'$'}SRC")
+                STEM="${'$'}BASE"
                 for ext in .tar.gz .tar.xz .tar.bz2 .tgz .zip .tar .gz .7z .rar; do
-                  case "\$(printf %s "\$BASE" | tr '[:upper:]' '[:lower:]')" in
-                    *\$ext) STEM=\$(printf %s "\$BASE" | sed "s/\\\$ext\$//I"); break;;
+                  case "${'$'}(printf %s "${'$'}BASE" | tr '[:upper:]' '[:lower:]')" in
+                    *${'$'}ext) STEM=${'$'}(printf %s "${'$'}BASE" | sed "s/${'$'}ext\${'$'}//I"); break;;
                   esac
                 done
-                DEST="\$PARENT/\$STEM"
-                if [ ! -w "\$PARENT" ]; then DEST="/home/hatch/workspace/decompress/\$STEM"; fi
-                mkdir -p "\$DEST" || exit 1
-                LOWER=\$(printf %s "\$BASE" | tr '[:upper:]' '[:lower:]')
-                case "\$LOWER" in
+                DEST="${'$'}PARENT/${'$'}STEM"
+                if [ ! -w "${'$'}PARENT" ]; then DEST="/home/hatch/workspace/decompress/${'$'}STEM"; fi
+                mkdir -p "${'$'}DEST" || exit 1
+                LOWER=${'$'}(printf %s "${'$'}BASE" | tr '[:upper:]' '[:lower:]')
+                case "${'$'}LOWER" in
                   *.zip)
                     command -v unzip >/dev/null || { echo "Tool unzip tidak ada di server" >&2; exit 1; }
-                    unzip -oq "\$SRC" -d "\$DEST" ;;
+                    unzip -oq "${'$'}SRC" -d "${'$'}DEST" ;;
                   *.tar.gz|*.tgz|*.tar.xz|*.tar.bz2|*.tar)
-                    tar -xf "\$SRC" -C "\$DEST" ;;
+                    tar -xf "${'$'}SRC" -C "${'$'}DEST" ;;
                   *.gz)
                     command -v gzip >/dev/null || { echo "Tool gzip tidak ada di server" >&2; exit 1; }
-                    gzip -dc "\$SRC" > "\$DEST/\$STEM" ;;
+                    gzip -dc "${'$'}SRC" > "${'$'}DEST/${'$'}STEM" ;;
                   *.7z)
-                    if command -v 7z >/dev/null; then 7z x -y -o"\$DEST" "\$SRC" >/dev/null
-                    elif command -v 7za >/dev/null; then 7za x -y -o"\$DEST" "\$SRC" >/dev/null
+                    if command -v 7z >/dev/null; then 7z x -y -o"${'$'}DEST" "${'$'}SRC" >/dev/null
+                    elif command -v 7za >/dev/null; then 7za x -y -o"${'$'}DEST" "${'$'}SRC" >/dev/null
                     else echo "Tool 7z tidak ada di server" >&2; exit 1; fi ;;
                   *.rar)
-                    if command -v unrar >/dev/null; then unrar x -o+ "\$SRC" "\$DEST/" >/dev/null
-                    elif command -v 7z >/dev/null; then 7z x -y -o"\$DEST" "\$SRC" >/dev/null
+                    if command -v unrar >/dev/null; then unrar x -o+ "${'$'}SRC" "${'$'}DEST/" >/dev/null
+                    elif command -v 7z >/dev/null; then 7z x -y -o"${'$'}DEST" "${'$'}SRC" >/dev/null
                     else echo "Tool unrar/7z tidak ada di server" >&2; exit 1; fi ;;
-                  *) echo "Format arsip tidak dikenal: \$BASE" >&2; exit 1 ;;
+                  *) echo "Format arsip tidak dikenal: ${'$'}BASE" >&2; exit 1 ;;
                 esac || exit 1
-                echo "\$DEST"
+                echo "${'$'}DEST"
             """.trimIndent()
             val b64 = Base64.encodeToString(script.toByteArray(), Base64.NO_WRAP)
             val out = execRaw("{ echo $b64 | base64 -d | /bin/sh; } 2>&1; echo \"[exit \$?]\"")
@@ -490,23 +490,23 @@ class Remote(val profile: HostProfile, val store: AppStore? = null) {
         }
         val script = """
             SRC=${shellQuote(path)}
-            LOWER=\$(printf %s "\$SRC" | tr '[:upper:]' '[:lower:]')
-            case "\$LOWER" in
+            LOWER=${'$'}(printf %s "${'$'}SRC" | tr '[:upper:]' '[:lower:]')
+            case "${'$'}LOWER" in
               *.zip)
                 command -v unzip >/dev/null || { echo "Tool unzip tidak ada di server" >&2; exit 1; }
-                unzip -l "\$SRC" ;;
+                unzip -l "${'$'}SRC" ;;
               *.tar.gz|*.tgz|*.tar.xz|*.tar.bz2|*.tar)
-                tar -tvf "\$SRC" ;;
+                tar -tvf "${'$'}SRC" ;;
               *.gz)
                 command -v gzip >/dev/null || { echo "Tool gzip tidak ada di server" >&2; exit 1; }
-                gzip -lv "\$SRC" ;;
+                gzip -lv "${'$'}SRC" ;;
               *.7z)
-                if command -v 7z >/dev/null; then 7z l "\$SRC"
-                elif command -v 7za >/dev/null; then 7za l "\$SRC"
+                if command -v 7z >/dev/null; then 7z l "${'$'}SRC"
+                elif command -v 7za >/dev/null; then 7za l "${'$'}SRC"
                 else echo "Tool 7z tidak ada di server" >&2; exit 1; fi ;;
               *.rar)
-                if command -v unrar >/dev/null; then unrar l "\$SRC"
-                elif command -v 7z >/dev/null; then 7z l "\$SRC"
+                if command -v unrar >/dev/null; then unrar l "${'$'}SRC"
+                elif command -v 7z >/dev/null; then 7z l "${'$'}SRC"
                 else echo "Tool unrar/7z tidak ada di server" >&2; exit 1; fi ;;
               *) echo "Format arsip tidak dikenal" >&2; exit 1 ;;
             esac

@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.3.29
+
+- Fix compile run #269: Android Remote.kt script decompress/Lihat Isi Arsip di raw string Kotlin memakai `\$` yang tidak valid — diganti `${'$'}` (40 error Unresolved SRC/BASE/ext/PARENT/STEM/DEST/LOWER); iOS MJRFilesApp.swift `sed "s/\$ext\$//I"` invalid escape di literal Swift non-raw — diganti `s/$ext\\$//I`. Audit semua string shell v0.3.23–27 kedua platform, tidak ada sisa sejenis; script decompress hasil akhir teruji lokal (arsip .TAR.GZ uppercase).
+
 ## v0.3.28
 
 - Fix compile Android: import `androidx.compose.foundation.layout.widthIn` yang hilang di FeatureScreens.kt (run #262 gagal Unresolved reference 'widthIn'); audit import layout semua file Kotlin, tidak ada yang hilang lain.

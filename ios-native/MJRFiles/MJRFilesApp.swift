@@ -690,7 +690,7 @@ final class Remote {
         STEM="$BASE"
         for ext in .tar.gz .tar.xz .tar.bz2 .tgz .zip .tar .gz .7z .rar; do
           case "$(printf %s "$BASE" | tr '[:upper:]' '[:lower:]')" in
-            *$ext) STEM=$(printf %s "$BASE" | sed "s/\$ext\$//I"); break;;
+            *$ext) STEM=$(printf %s "$BASE" | sed "s/$ext\\$//I"); break;;
           esac
         done
         DEST="$PARENT/$STEM"
