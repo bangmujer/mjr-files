@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.3.35
+
+- Fix compile iOS run #275: `FeatureViews.swift:2523 cannot use mutating member on immutable value` — `Section(prompt)` di ScriptEditor memakai `prompt` yang hanya terdefinisi di ScriptRunView (pop-up Run). Judul section editor file Timpa sekarang literal "File Timpa"; binding lain diaudit, tidak ada pola serupa.
+
 ## v0.3.34
 
 - Browser SFTP: nama folder diturunkan dari baris toolbar ke bawahnya, tepat di bawah tombol kembali, sebagai judul besar rata kiri — nama folder panjang tidak lagi ketimpa menu ikon (bookmark/terminal/shield/…) di atas, terpotong rapi. Judul tetap bisa diketuk membuka menu breadcrumb/Copy Path/Bookmarks & Recent; toolbar atas tinggal tombol kembali + ikon (iOS + Android).

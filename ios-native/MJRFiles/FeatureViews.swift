@@ -2520,7 +2520,7 @@ struct ScriptEditor: View {
                         }
                     }
                 } else if script.isFileScript {
-                    Section(prompt) {
+                    Section("File Timpa") {
                         LabeledContent("File", value: script.fileName)
                         LabeledContent(
                             "Copy di VM",
