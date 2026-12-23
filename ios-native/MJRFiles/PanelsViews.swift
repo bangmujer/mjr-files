@@ -362,9 +362,11 @@ struct PleskClient {
                     body = rest
                 }
             } else if !rest.isEmpty {
-                let query = rest.sorted { $0.key < $1.key }.map {
-                    "\($0.key)=\($0.value.addingPercentEncoding(
-                        withAllowedCharacters: .urlQueryAllowed) ?? $0.value)"
+                let query = rest.sorted { $0.key < $1.key }.map { pair in
+                    let encoded = pair.value.addingPercentEncoding(
+                        withAllowedCharacters: .urlQueryAllowed)
+                        ?? pair.value
+                    return "\(pair.key)=\(encoded)"
                 }.joined(separator: "&")
                 path += (path.contains("?") ? "&" : "?") + query
             }
@@ -501,11 +503,14 @@ struct CloudflareClient {
             let method = module.uppercased()
             if method == "GET" {
                 if !rest.isEmpty {
-                    let query = rest.sorted { $0.key < $1.key }.map {
-                        "\($0.key)=\($0.value.addingPercentEncoding(
-                            withAllowedCharacters: .urlQueryAllowed)
-                            ?? $0.value)"
-                    }.joined(separator: "&")
+                    let query = rest.sorted { $0.key < $1.key }
+                        .map { pair in
+                            let encoded = pair.value
+                                .addingPercentEncoding(
+                                    withAllowedCharacters:
+                                        .urlQueryAllowed) ?? pair.value
+                            return "\(pair.key)=\(encoded)"
+                        }.joined(separator: "&")
                     path += (path.contains("?") ? "&" : "?") + query
                 }
                 return try await call(method: method, path: path)
@@ -1530,13 +1535,15 @@ struct S3Client {
                     + "abcdefghijklmnopqrstuvwxyz0123456789-_.~"))
                 ?? String($0)
         }.joined(separator: "/")
-        let queryString = query.sorted { $0.key < $1.key }.map {
-            "\($0.key)=\($0.value.addingPercentEncoding(
-                withAllowedCharacters: CharacterSet(
+        let queryString = query.sorted { $0.key < $1.key }
+            .map { pair in
+                let allowed = CharacterSet(
                     charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-                    + "abcdefghijklmnopqrstuvwxyz0123456789-_.~/"))
-                ?? $0.value)"
-        }.joined(separator: "&")
+                        + "abcdefghijklmnopqrstuvwxyz0123456789-_.~/")
+                let encoded = pair.value.addingPercentEncoding(
+                    withAllowedCharacters: allowed) ?? pair.value
+                return "\(pair.key)=\(encoded)"
+            }.joined(separator: "&")
         let urlText = endpoint + (path.isEmpty ? "/" : encodedPath)
             + (queryString.isEmpty ? "" : "?" + queryString)
         guard let url = URL(string: urlText), let host = url.host else {

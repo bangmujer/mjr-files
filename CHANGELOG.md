@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.3.47
+
+- Fix compile run #288 dua platform, tanpa ubah fitur. Android: `activeSkills` di AI Chat tadinya `val` lokal bergustom getter (properti lokal Kotlin tidak boleh punya getter, memicu Unresolved get/return prohibited/must be initialized) diganti fungsi `activeSkills()`; definisi tool `browser_action` kurang satu kurung tutup sehingga `.put(panelToolDef(...))` menempel ke JSONObject (no candidate put + syntax error) ditambah kurungnya. iOS: interpolasi string multi-baris di PanelsViews (query cPanel/Cloudflare + S3) diekstrak jadi variabel `encoded` sebelum string-nya; operator range `..<` di awal baris lanjutan di AIMarkdown/AIProviders (spasi operator tidak konsisten, Expected ',' separator) ditulis sebaris dengan operand-nya. Pola sama diaudit di semua file Swift/Kotlin terkait dan bersih (iOS + Android).
+
 ## v0.3.46
 
 - Tekan area kosong menurunkan keyboard: di AI Chat, tap area kosong/daftar pesan menutup keyboard dan scroll pesan menurunkannya secara interaktif (iOS `scrollDismissesKeyboard(.interactively)` di root semua tab + tap gesture simultan di area pesan yang tidak menghalangi tap kartu/link/tombol maupun scroll; Android tap area kosong = clear focus + hide IME lewat clickable tanpa indikasi di kontainer, jadi tap kolom teks/kartu/tombol dikonsumsi anaknya dan tidak ikut menutup). Pola sama diterapkan di layar yang masuk akal: tambah/edit profil semua panel, dashboard + dialog aksi panel (cPanel/DirectAdmin/Plesk/Cloudflare), editor script, dan pencarian server — di iOS lewat scroll interaktif root yang mencakup form/pencarian/editor script. Composer dan kolom tetap bisa diketuk lagi buat menaikkan keyboard (iOS + Android).

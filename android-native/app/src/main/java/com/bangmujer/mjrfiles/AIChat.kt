@@ -938,14 +938,15 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
     var thinking by remember { mutableStateOf(false) }
     var streamingText by remember { mutableStateOf("") }
     var skillsVersion by remember { mutableStateOf(0) }
-    val activeSkills: List<AISkill>
-        get() {
-            skillsVersion // baca supaya recompose sesudah dialog
-            val all = settings.skills()
-            val ids = session.skillIds
-            return if (ids != null) all.filter { it.id in ids }
-                else all.filter { it.enabled }
-        }
+    // Fungsi, bukan val berg getter: properti lokal Kotlin tidak
+    // boleh punya custom getter.
+    fun activeSkills(): List<AISkill> {
+        skillsVersion // baca supaya recompose sesudah dialog
+        val all = settings.skills()
+        val ids = session.skillIds
+        return if (ids != null) all.filter { it.id in ids }
+            else all.filter { it.enabled }
+    }
     var planMode by remember { mutableStateOf(false) }
     var liveTool by remember { mutableStateOf<AIItem?>(null) }
     var liveState by remember { mutableStateOf("") }
@@ -1114,7 +1115,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
             "/home/hatch/workspace/ai-workdir/ (AI workdir), baca lewat " +
             "run_script bila perlu. Jawab dalam bahasa yang dipakai user, " +
             "ringkas dan jelas."
-        val active = activeSkills
+        val active = activeSkills()
         if (active.isNotEmpty()) {
             text += "\n\nSkills aktif:\n" + active.joinToString("\n") {
                 "- ${it.name}: ${it.instruction}"
@@ -1319,7 +1320,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                                             .put("amount", JSONObject()
                                                 .put("type", "integer")))
                                         .put("required",
-                                            JSONArray().put("action"))))
+                                            JSONArray().put("action")))))
                             .put(panelToolDef("cpanel_action",
                                 "Panggil cPanel UAPI di profil cPanel " +
                                 "target: module+function+params. Contoh " +
@@ -1756,10 +1757,10 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                         planMode = !planMode
                     }
                     AIChip(
-                        if (activeSkills.isEmpty()) "Skills"
-                        else "Skills ${activeSkills.size}: " +
-                            activeSkills.joinToString(", ") { it.name },
-                        active = activeSkills.isNotEmpty()) {
+                        if (activeSkills().isEmpty()) "Skills"
+                        else "Skills ${activeSkills().size}: " +
+                            activeSkills().joinToString(", ") { it.name },
+                        active = activeSkills().isNotEmpty()) {
                         dialog = "skills"
                     }
                     Box {

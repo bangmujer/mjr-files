@@ -160,8 +160,8 @@ func aiMDParse(_ text: String) -> [AIMDBlock] {
 func aiMDImageOnly(_ line: String) -> (String, String)? {
     guard line.hasPrefix("!["), line.hasSuffix(")"),
           let mid = line.range(of: "](") else { return nil }
-    let alt = String(line[line.index(line.startIndex, offsetBy: 2)
-                            ..<mid.lowerBound])
+    let altStart = line.index(line.startIndex, offsetBy: 2)
+    let alt = String(line[altStart..<mid.lowerBound])
     let url = String(line[mid.upperBound..<line.index(before: line.endIndex)])
         .trimmingCharacters(in: .whitespaces)
     guard !url.isEmpty, !url.contains(" ") else { return nil }
@@ -287,10 +287,10 @@ struct AIParagraphView: View {
         var out: [Segment] = []
         var rest = Substring(text)
         while let start = rest.range(of: "!["),
-              let mid = rest.range(of: "](", range: start.upperBound
-                                    ..<rest.endIndex),
-              let end = rest.range(of: ")", range: mid.upperBound
-                                    ..<rest.endIndex) {
+              let mid = rest.range(
+                of: "](", range: start.upperBound..<rest.endIndex),
+              let end = rest.range(
+                of: ")", range: mid.upperBound..<rest.endIndex) {
             let url = String(rest[mid.upperBound..<end.lowerBound])
                 .trimmingCharacters(in: .whitespaces)
             if url.isEmpty || url.contains(" ") { break }

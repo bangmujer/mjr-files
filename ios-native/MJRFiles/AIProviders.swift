@@ -482,9 +482,9 @@ private func aiClaudeMessages(
                               let url = img["url"] as? String {
                         if url.hasPrefix("data:"),
                            let comma = url.firstIndex(of: ",") {
-                            let header = String(
-                                url[url.index(url.startIndex, offsetBy: 5)
-                                    ..<comma])
+                            let dataStart = url.index(
+                                url.startIndex, offsetBy: 5)
+                            let header = String(url[dataStart..<comma])
                             let mime = header
                                 .components(separatedBy: ";").first
                                 ?? "image/jpeg"
