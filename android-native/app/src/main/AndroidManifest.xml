@@ -1,12 +1,30 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
-    <application android:label="MJR Files" android:theme="@android:style/Theme.Material.NoActionBar">
+    <!-- Forward tunnel: foreground service penopang listener/sesi SSH
+         saat app background. targetSdk 35 mewajibkan
+         foregroundServiceType + permission per-type (dataSync);
+         POST_NOTIFICATIONS diminta saat pertama start (Android 13+). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Pasang APK pembaruan yang diunduh dari GitHub Releases
+         (More > Pembaruan); user tetap harus mengizinkan install
+         dari app ini di pengaturan Android. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <application android:label="MJR Files"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:theme="@android:style/Theme.Material.NoActionBar">
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <service
+            android:name=".ForwardService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="com.bangmujer.mjr_files.fileprovider"

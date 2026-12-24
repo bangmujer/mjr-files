@@ -305,9 +305,9 @@ struct AIAttachment: Identifiable, Equatable {
     }
     var icon: String {
         switch kind {
-        case "photo": return "photo.fill"
-        case "video": return "video.fill"
-        default: return "doc.fill"
+        case "photo": return "photo"
+        case "video": return "video"
+        default: return "doc"
         }
     }
 }
@@ -1738,12 +1738,16 @@ struct AIChatView: View {
                     .frame(width: 40, height: 40)
                     .background(Circle().fill(Color(.secondarySystemBackground).opacity(0.9)))
             }
+            .accessibilityLabel("Kembali")
             Button { showHistory = true } label: {
                 Image(systemName: "clock.arrow.circlepath")
                     .font(.title3)
                     .frame(width: 40, height: 40)
                     .background(Circle().fill(Color(.secondarySystemBackground).opacity(0.9)))
             }
+            .accessibilityLabel("Riwayat chat")
+            MJRProviderTile(providerId: AIStore.provider,
+                            providerName: AIStore.preset.name, size: 36)
             Button { showModelPopup = true } label: {
                 VStack(spacing: 1) {
                     Text(modelName)
@@ -1751,6 +1755,8 @@ struct AIChatView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                     HStack(spacing: 4) {
+                        MJRPlainIcon(systemName: "server.rack",
+                                     accent: MJRAccent.teal, size: 11)
                         Circle().fill(Color.green)
                             .frame(width: 7, height: 7)
                         Text(server?.name ?? "Belum ada server")
@@ -1764,8 +1770,9 @@ struct AIChatView: View {
             Spacer()
             Button { newChat() } label: {
                 Image(systemName: "square.and.pencil").font(.title3)
-                    .foregroundStyle(Color.blue)
+                    .foregroundStyle(Color.primary)
             }
+            .accessibilityLabel("Chat baru")
             Menu {
                 Button { newChat() } label: {
                     Label("New Chat", systemImage: "plus.message")
@@ -1781,7 +1788,8 @@ struct AIChatView: View {
                 }
                 Divider()
                 Button { showModelSettings = true } label: {
-                    Label("Model Settings", systemImage: "m.square.fill")
+                    Label("Model Settings",
+                              systemImage: "cpu")
                 }
                 Button { showChatSettings = true } label: {
                     Label("Chat Settings", systemImage: "slider.horizontal.3")
@@ -1797,8 +1805,9 @@ struct AIChatView: View {
                 }
             } label: {
                 Image(systemName: "ellipsis.circle").font(.title3)
-                    .foregroundStyle(Color.blue)
+                    .foregroundStyle(Color.primary)
             }
+            .accessibilityLabel("Menu AI Chat")
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
@@ -1883,12 +1892,14 @@ struct AIChatView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     if engine.session.items.isEmpty && !engine.isRunning {
-                        Text("Tanya apa saja tentang \(server?.name ?? "server")"
-                             + " — AI bisa menjalankan perintah lewat SFTP/Backend "
-                             + "dengan persetujuanmu.")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .padding(.top, 24)
+                        MJREmptyState(
+                            title: "Mulai chat",
+                            systemName: "sparkles",
+                            accent: MJRAccent.purple,
+                            message: "Tanya apa saja tentang "
+                                + "\(server?.name ?? "server") — AI bisa "
+                                + "menjalankan perintah lewat "
+                                + "SFTP/Backend dengan persetujuanmu.")
                     }
                     ForEach(Array(engine.session.items.enumerated()),
                             id: \.element.id) { pair in
@@ -1910,8 +1921,12 @@ struct AIChatView: View {
                         && engine.streamingText.isEmpty
                         && engine.streamingReasoning.isEmpty {
                         HStack(spacing: 6) {
+                            MJRPlainIcon(systemName: "sparkles",
+                                         accent: MJRAccent.purple,
+                                         size: 14)
                             ForEach(0..<3, id: \.self) { _ in
-                                Circle().fill(Color.blue)
+                                Circle()
+                                    .fill(Color.primary.opacity(0.55))
                                     .frame(width: 7, height: 7)
                             }
                             Text("Thinking...")
@@ -1947,8 +1962,14 @@ struct AIChatView: View {
                     HStack(spacing: 8) {
                         ForEach(attachments) { att in
                             HStack(spacing: 6) {
-                                Image(systemName: att.icon)
-                                    .foregroundStyle(Color.teal)
+                                MJRPlainIcon(
+                                    systemName: att.icon,
+                                    accent: att.icon == "photo"
+                                        ? MJRAccent.green
+                                        : att.icon == "video"
+                                            ? MJRAccent.purple
+                                            : MJRAccent.blue,
+                                    size: 15)
                                 VStack(alignment: .leading, spacing: 0) {
                                     Text(att.name)
                                         .font(.caption.bold())
@@ -1960,17 +1981,23 @@ struct AIChatView: View {
                                 Button {
                                     attachments.removeAll { $0.id == att.id }
                                 } label: {
-                                    Image(systemName: "xmark.circle.fill")
+                                    Image(systemName: "xmark.circle")
                                         .foregroundStyle(.secondary)
                                 }
                             }
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
                             .background(Capsule().fill(
-                                Color.teal.opacity(0.15)))
+                                Color.primary.opacity(0.06)))
+                            .overlay(Capsule().stroke(
+                                Color.primary.opacity(0.18),
+                                lineWidth: 1))
                         }
                         if uploading {
                             ProgressView().controlSize(.small)
+                            MJRPlainIcon(systemName: "arrow.up.circle",
+                                         accent: MJRAccent.blue,
+                                         size: 14)
                             Text("Mengupload ke AI workdir…")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -1992,20 +2019,30 @@ struct AIChatView: View {
                         .background(Circle().fill(
                             Color(.secondarySystemBackground).opacity(0.95)))
                 }
+                .accessibilityLabel("Lampiran")
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                     Menu {
-                        Button("/new — chat baru") { newChat() }
-                        Button("/plan — mode rencana") {
-                            engine.planMode.toggle()
+                        Button { newChat() } label: {
+                            Label("/new — chat baru",
+                                  systemImage: "plus.message")
                         }
-                        Button("/model — pilih model") {
-                            showModelPopup = true
+                        Button { engine.planMode.toggle() } label: {
+                            Label("/plan — mode rencana",
+                                  systemImage: "list.bullet.indent")
                         }
-                        Button("/skills — kelola skills") {
-                            showSkills = true
+                        Button { showModelPopup = true } label: {
+                            Label("/model — pilih model",
+                                  systemImage: "cpu")
                         }
-                        Button("/usage — token usage") { showUsage = true }
+                        Button { showSkills = true } label: {
+                            Label("/skills — kelola skills",
+                                  systemImage: "wand.and.stars")
+                        }
+                        Button { showUsage = true } label: {
+                            Label("/usage — token usage",
+                                  systemImage: "gauge")
+                        }
                     } label: {
                         chipLabel("/")
                     }
@@ -2029,12 +2066,12 @@ struct AIChatView: View {
                             Button {
                                 serverId = profile.id
                             } label: {
-                                if profile.id == server?.id {
-                                    Label(profile.name,
-                                          systemImage: "checkmark")
-                                } else {
-                                    Text(profile.name)
-                                }
+                                Label(
+                                    profile.name,
+                                    systemImage: profile.id == server?.id
+                                        ? "checkmark"
+                                        : mjrProfileIconSpec(profile.type)
+                                            .symbol)
                             }
                         }
                         if store.profiles.isEmpty {
@@ -2049,11 +2086,13 @@ struct AIChatView: View {
                                 .font(.caption2)
                         }
                         .font(.subheadline.bold())
-                        .foregroundStyle(Color.teal)
+                        .foregroundStyle(Color.primary)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
                         .background(Capsule()
-                            .fill(Color.teal.opacity(0.18)))
+                            .fill(Color.primary.opacity(0.06)))
+                        .overlay(Capsule().stroke(
+                            Color.primary.opacity(0.18), lineWidth: 1))
                     }
                     Button { showUsage = true } label: {
                         chipLabel(engine.usage.chipText, icon: "gauge")
@@ -2073,19 +2112,33 @@ struct AIChatView: View {
                 if engine.isRunning {
                         Button { engine.stop() } label: {
                             Image(systemName: "stop.fill")
-                                .foregroundStyle(.white)
+                                .foregroundStyle(Color.primary)
                                 .frame(width: 38, height: 38)
-                                .background(Circle().fill(Color.blue))
+                                .overlay(Circle().stroke(
+                                    Color.primary.opacity(0.45),
+                                    lineWidth: 1))
                         }
+                        .accessibilityLabel("Berhenti")
                     } else {
                         Button { submit() } label: {
-                            Image(systemName: "arrow.up")
-                                .bold()
-                                .foregroundStyle(.white)
-                                .frame(width: 38, height: 38)
-                                .background(Circle().fill(
-                                    canSend ? Color.blue : Color.gray))
+                            ZStack(alignment: .bottomTrailing) {
+                                Image(systemName: "arrow.up")
+                                    .bold()
+                                    .foregroundStyle(
+                                        canSend ? Color.primary
+                                            : Color.secondary)
+                                    .frame(width: 38, height: 38)
+                                    .overlay(Circle().stroke(
+                                        Color.primary.opacity(
+                                            canSend ? 0.45 : 0.15),
+                                        lineWidth: 1))
+                                if canSend {
+                                    Circle().fill(MJRAccent.purple)
+                                        .frame(width: 7, height: 7)
+                                }
+                            }
                         }
+                        .accessibilityLabel("Kirim")
                         .disabled(!canSend)
                     }
             }
@@ -2104,15 +2157,28 @@ struct AIChatView: View {
     private func chipLabel(_ text: String, icon: String? = nil,
                            active: Bool = false) -> some View {
         HStack(spacing: 5) {
-            if let icon { Image(systemName: icon) }
+            if let icon {
+                MJRPlainIcon(
+                    systemName: icon,
+                    accent: icon == "wand.and.stars"
+                        ? MJRAccent.purple
+                        : icon == "gauge"
+                            ? MJRAccent.purple
+                            : MJRAccent.indigo,
+                    size: 14)
+            }
             Text(text)
         }
         .font(.subheadline)
-        .foregroundStyle(active ? Color.white : Color.primary)
+        .foregroundStyle(Color.primary)
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(Capsule().fill(
-            active ? Color.blue : Color(.secondarySystemBackground)))
+            active ? Color.primary.opacity(0.12)
+                : Color(.secondarySystemBackground)))
+        .overlay(Capsule().stroke(
+            Color.primary.opacity(active ? 0.45 : 0.12),
+            lineWidth: 1))
     }
 
     private var canSend: Bool {
@@ -2254,22 +2320,22 @@ struct AIChatView: View {
 
     private var attachSheet: some View {
         VStack(spacing: 4) {
-            attachRow(icon: "doc.fill", color: .blue, title: "File",
+            attachRow(icon: "doc", color: MJRAccent.blue, title: "File",
                       subtitle: "Copy a file into the AI workdir") {
                 showAttachSheet = false
                 pickFiles()
             }
-            attachRow(icon: "photo.fill", color: .green, title: "Photo",
+            attachRow(icon: "photo", color: MJRAccent.green, title: "Photo",
                       subtitle: "Choose an image from Photos") {
                 showAttachSheet = false
                 showPhotoPicker = true
             }
-            attachRow(icon: "video.fill", color: .purple, title: "Video",
+            attachRow(icon: "video", color: MJRAccent.purple, title: "Video",
                       subtitle: "Choose a video from Photos") {
                 showAttachSheet = false
                 showVideoPicker = true
             }
-            attachRow(icon: "camera.fill", color: .orange, title: "Camera",
+            attachRow(icon: "camera", color: MJRAccent.orange, title: "Camera",
                       subtitle: "Take a photo or record a video") {
                 showAttachSheet = false
                 if UIImagePickerController.isSourceTypeAvailable(.camera) {
@@ -2279,7 +2345,7 @@ struct AIChatView: View {
                 }
             }
             Divider().padding(.vertical, 6)
-            attachRow(icon: "text.bubble.fill", color: .teal,
+            attachRow(icon: "text.bubble", color: MJRAccent.teal,
                       title: "Sent Messages",
                       subtitle: "Reuse a message you sent before") {
                 showAttachSheet = false
@@ -2296,11 +2362,8 @@ struct AIChatView: View {
                            action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 14) {
-                Image(systemName: icon)
-                    .foregroundStyle(color)
-                    .frame(width: 44, height: 44)
-                    .background(RoundedRectangle(cornerRadius: 12)
-                        .fill(color.opacity(0.18)))
+                MJRIconTile(systemName: icon, accent: color,
+                            size: 44)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).bold().foregroundStyle(.primary)
                     Text(subtitle).font(.subheadline)
@@ -2317,21 +2380,39 @@ struct AIChatView: View {
     private var modelPopup: some View {
         NavigationStack {
             List {
-                Section("\(AIStore.preset.name) · \(AIStore.providerHost)") {
+                Section {
+                    HStack(spacing: 12) {
+                        MJRProviderTile(
+                            providerId: AIStore.provider,
+                            providerName: AIStore.preset.name,
+                            size: 40)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(AIStore.preset.name).bold()
+                            Text(AIStore.providerHost)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                Section(header: MJRSectionHeader(title: "Model", systemName: "cpu", accent: MJRAccent.purple)) {
                     ForEach(AIStore.models, id: \.self) { name in
                         Button {
                             AIStore.model = name
                             modelName = name
                             showModelPopup = false
                         } label: {
-                            HStack {
+                            HStack(spacing: 10) {
+                                MJRPlainIcon(
+                                    systemName: "cpu",
+                                    accent: MJRAccent.purple,
+                                    size: 20)
+                                Text(name).foregroundStyle(.primary)
+                                Spacer()
                                 if name == modelName {
                                     Image(systemName: "checkmark")
                                         .foregroundStyle(Color.blue)
-                                } else {
-                                    Color.clear.frame(width: 18)
+                                        .accessibilityLabel("Model aktif")
                                 }
-                                Text(name).foregroundStyle(.primary)
                             }
                         }
                     }
@@ -2339,7 +2420,13 @@ struct AIChatView: View {
                 Section {
                     Menu {
                         ForEach(store.profiles) { profile in
-                            Button(profile.name) { serverId = profile.id }
+                            Button { serverId = profile.id } label: {
+                                Label(
+                                    profile.name,
+                                    systemImage:
+                                        mjrProfileIconSpec(profile.type)
+                                            .symbol)
+                            }
                         }
                     } label: {
                         Label("Target Server: \(server?.name ?? "-")",
@@ -2915,7 +3002,7 @@ struct AIAssistantActionBar: View {
                     Label("Ekspor .md", systemImage: "doc.text")
                 }
             } label: {
-                Image(systemName: "ellipsis")
+                Image(systemName: "ellipsis.circle")
                     .font(.subheadline)
                     .foregroundStyle(Color.secondary)
                     .frame(width: 32, height: 28)
@@ -3038,15 +3125,7 @@ struct AIToolCard: View {
         }
     }
     private var toolIcon: String {
-        switch toolName {
-        case "web_search": return "magnifyingglass"
-        case "web_fetch": return "globe"
-        case "browser_action": return "safari"
-        case "cpanel_action", "directadmin_action", "plesk_action":
-            return "server.rack"
-        case "cloudflare_action": return "cloud.fill"
-        default: return "terminal.fill"
-        }
+        mjrToolIconSpec(toolName).symbol
     }
     private var detailLabel: String {
         switch toolName {
@@ -3243,19 +3322,28 @@ struct AIHistoryView: View {
         NavigationStack {
             List {
                 if sessions.isEmpty {
-                    Text("Belum ada chat tersimpan.")
-                        .foregroundStyle(.secondary)
+                    MJREmptyState(
+                        title: "Belum ada chat tersimpan",
+                        systemName: "clock.arrow.circlepath",
+                        accent: MJRAccent.purple,
+                        message: "Chat yang kamu mulai akan "
+                            + "muncul di sini.")
                 }
                 ForEach(sessions) { session in
                     Button { onPick(session) } label: {
-                        VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 12) {
+                            MJRIconTile(
+                                systemName: "text.bubble",
+                                accent: MJRAccent.purple, size: 38)
+                            VStack(alignment: .leading, spacing: 2) {
                             Text(session.title)
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
-                            Text("\(session.serverName) · \(session.model)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                                Text("\(session.serverName) · \(session.model)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
                         }
                     }
                 }
@@ -3288,20 +3376,29 @@ struct AISentView: View {
         NavigationStack {
             List {
                 if sent.isEmpty {
-                    Text("Belum ada pesan terkirim.")
-                        .foregroundStyle(.secondary)
+                    MJREmptyState(
+                        title: "Belum ada pesan terkirim",
+                        systemName: "text.bubble",
+                        accent: MJRAccent.teal,
+                        message: "Pesan yang pernah kamu kirim "
+                            + "bisa dipakai ulang dari sini.")
                 }
                 ForEach(Array(sent.enumerated()), id: \.offset) { pair in
                     Button {
                         if let onPick { onPick(pair.element.1) }
                     } label: {
-                        VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 12) {
+                            MJRIconTile(
+                                systemName: "arrow.up.message",
+                                accent: MJRAccent.teal, size: 38)
+                            VStack(alignment: .leading, spacing: 2) {
                             Text(pair.element.1)
                                 .foregroundStyle(.primary)
                                 .multilineTextAlignment(.leading)
                             Text(pair.element.0)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }
@@ -3349,29 +3446,48 @@ struct AIModelSettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Provider") {
+                Section {
                     Picker("Provider", selection: Binding(
                         get: { provider },
                         set: { switchProvider($0) })) {
                         ForEach(AIStore.providers) { preset in
-                            Text(preset.name).tag(preset.id)
+                            HStack(spacing: 10) {
+                                MJRProviderTile(
+                                    providerId: preset.id,
+                                    providerName: preset.name,
+                                    size: 30)
+                                Text(preset.name)
+                            }
+                            .tag(preset.id)
                         }
                     }
                     Text(AIStore.preset.note)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+                } header: {
+                    MJRSectionHeader(title: "Provider",
+                                     systemName: "sparkles",
+                                     accent: MJRAccent.purple)
                 }
-                Section("Koneksi \(AIStore.preset.name)") {
-                    TextField("Base URL", text: $baseURL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .font(.footnote.monospaced())
-                    SecureField(hasKey
-                                ? "API Key (tersimpan, isi untuk ganti)"
-                                : "API Key",
-                                text: $apiKey)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+                Section {
+                    HStack(spacing: 10) {
+                        MJRPlainIcon(systemName: "link",
+                                     accent: MJRAccent.blue, size: 20)
+                        TextField("Base URL", text: $baseURL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .font(.footnote.monospaced())
+                    }
+                    HStack(spacing: 10) {
+                        MJRPlainIcon(systemName: "key",
+                                     accent: MJRAccent.teal, size: 20)
+                        SecureField(hasKey
+                                    ? "API Key (tersimpan, isi untuk ganti)"
+                                    : "API Key",
+                                    text: $apiKey)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
                     Button {
                         AIStore.baseURL = baseURL
                             .trimmingCharacters(in: .whitespaces)
@@ -3400,19 +3516,30 @@ struct AIModelSettingsView: View {
                         Text(status).font(.footnote)
                             .foregroundStyle(.secondary)
                     }
+                } header: {
+                    MJRSectionHeader(
+                        title: "Koneksi \(AIStore.preset.name)",
+                        systemName: "link",
+                        accent: MJRAccent.blue)
                 }
-                Section("Model aktif") {
+                Section {
+
                     ForEach(models, id: \.self) { name in
                         Button {
                             AIStore.model = name
                             modelName = name
                         } label: {
-                            HStack {
+                            HStack(spacing: 10) {
+                                MJRPlainIcon(
+                                    systemName: "cpu",
+                                    accent: MJRAccent.purple,
+                                    size: 20)
                                 Text(name).foregroundStyle(.primary)
                                 Spacer()
                                 if name == modelName {
                                     Image(systemName: "checkmark")
                                         .foregroundStyle(Color.blue)
+                                        .accessibilityLabel("Model aktif")
                                 }
                             }
                         }
@@ -3421,11 +3548,13 @@ struct AIModelSettingsView: View {
                         models.remove(atOffsets: offsets)
                         AIStore.models = models
                     }
-                    HStack {
+                    HStack(spacing: 10) {
+                        MJRPlainIcon(systemName: "plus.circle",
+                                     accent: MJRAccent.green, size: 20)
                         TextField("Tambah model manual", text: $newModel)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
-                        Button("Tambah") {
+                        Button {
                             let name = newModel
                                 .trimmingCharacters(in: .whitespaces)
                             guard !name.isEmpty,
@@ -3433,8 +3562,14 @@ struct AIModelSettingsView: View {
                             models.append(name)
                             AIStore.models = models
                             newModel = ""
+                        } label: {
+                            Label("Tambah", systemImage: "plus")
                         }
                     }
+                } header: {
+                    MJRSectionHeader(title: "Model aktif",
+                                     systemName: "cpu",
+                                     accent: MJRAccent.purple)
                 }
             }
             .navigationTitle("Model Settings")
@@ -3480,7 +3615,7 @@ struct AIChatSettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Persetujuan perintah") {
+                Section(header: MJRSectionHeader(title: "Persetujuan perintah", systemName: "checkmark.shield", accent: MJRAccent.green)) {
                     Picker("Mode", selection: $approvalMode) {
                         Text("Tanya dulu").tag("ask")
                         Text("Gas sendiri").tag("auto")
@@ -3502,7 +3637,7 @@ struct AIChatSettingsView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
-                Section("Tool selalu diizinkan") {
+                Section(header: MJRSectionHeader(title: "Tool selalu diizinkan", systemName: "wrench.and.screwdriver", accent: MJRAccent.gray)) {
                     if alwaysAllowed.isEmpty {
                         Text("Belum ada. Semua tool ditanya setiap kali.")
                             .font(.footnote)
@@ -3565,7 +3700,8 @@ struct AISkillsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Skill aktif di chat ini") {
+                Section {
+
                     if skills.isEmpty {
                         Text("Belum ada skill. Tambah di bawah, mis. "
                              + "\"Jawab singkat\" atau \"Selalu cek "
@@ -3575,7 +3711,12 @@ struct AISkillsView: View {
                     }
                     ForEach(skills) { skill in
                         VStack(alignment: .leading, spacing: 4) {
-                            Toggle(skill.name, isOn: Binding(
+                            HStack(spacing: 10) {
+                                MJRIconTile(
+                                    systemName: "wand.and.stars",
+                                    accent: MJRAccent.purple,
+                                    size: 36)
+                                Toggle(skill.name, isOn: Binding(
                                 get: { activeIds.contains(skill.id) },
                                 set: { on in
                                     if on {
@@ -3589,18 +3730,25 @@ struct AISkillsView: View {
                                     }
                                     onActiveChange(activeIds)
                                 }))
+                            }
                             Text(skill.instruction)
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                             HStack {
-                                Button("Edit") { editing = skill }
-                                    .font(.footnote)
+                                Button { editing = skill } label: {
+                                    Label("Edit",
+                                          systemImage: "pencil")
+                                }
+                                .font(.footnote)
                                 Spacer()
-                                Button("Hapus", role: .destructive) {
+                                Button(role: .destructive) {
                                     skills.removeAll { $0.id == skill.id }
                                     activeIds.removeAll { $0 == skill.id }
                                     save()
                                     onActiveChange(activeIds)
+                                } label: {
+                                    Label("Hapus",
+                                          systemImage: "trash")
                                 }
                                 .font(.footnote)
                             }
@@ -3612,13 +3760,28 @@ struct AISkillsView: View {
                          + "mengikuti skill yang enabled global.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+                } header: {
+                    MJRSectionHeader(
+                        title: "Skill aktif di chat ini",
+                        systemName: "wand.and.stars",
+                        accent: MJRAccent.purple)
                 }
-                Section("Tambah skill custom") {
-                    TextField("Nama", text: $name)
-                    TextField("Instruksi", text: $instruction,
-                              axis: .vertical)
-                        .lineLimit(2...5)
-                    Button("Tambah") {
+                Section {
+                    HStack(spacing: 10) {
+                        MJRPlainIcon(systemName: "tag",
+                                     accent: MJRAccent.purple,
+                                     size: 20)
+                        TextField("Nama", text: $name)
+                    }
+                    HStack(alignment: .top, spacing: 10) {
+                        MJRPlainIcon(systemName: "text.alignleft",
+                                     accent: MJRAccent.indigo,
+                                     size: 20)
+                        TextField("Instruksi", text: $instruction,
+                                  axis: .vertical)
+                            .lineLimit(2...5)
+                    }
+                    Button {
                         let n = name.trimmingCharacters(in: .whitespaces)
                         let i = instruction
                             .trimmingCharacters(in: .whitespaces)
@@ -3630,7 +3793,14 @@ struct AISkillsView: View {
                         instruction = ""
                         save()
                         onActiveChange(activeIds)
+                    } label: {
+                        Label("Tambah", systemImage: "plus.circle")
                     }
+                } header: {
+                    MJRSectionHeader(
+                        title: "Tambah skill custom",
+                        systemName: "plus.circle",
+                        accent: MJRAccent.green)
                 }
             }
             .navigationTitle("Skills")
@@ -3663,10 +3833,10 @@ struct AISkillEditorView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Nama") {
+                Section(header: MJRSectionHeader(title: "Nama", systemName: "tag", accent: MJRAccent.teal)) {
                     TextField("Nama skill", text: $skill.name)
                 }
-                Section("Instruksi") {
+                Section(header: MJRSectionHeader(title: "Instruksi", systemName: "text.alignleft", accent: MJRAccent.indigo)) {
                     TextField("Instruksi", text: $skill.instruction,
                               axis: .vertical)
                         .lineLimit(3...10)
@@ -3707,7 +3877,7 @@ struct AIUsageView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("Chat ini") {
+                Section(header: MJRSectionHeader(title: "Chat ini", systemName: "text.bubble", accent: MJRAccent.purple)) {
                     if usage.requests == 0 && usage.unreported == 0 {
                         Text("Belum ada data usage dari server untuk "
                             + "chat ini (sesi lama atau belum ada "
@@ -3718,7 +3888,7 @@ struct AIUsageView: View {
                         rows(usage)
                     }
                 }
-                Section("Semua chat") {
+                Section(header: MJRSectionHeader(title: "Semua chat", systemName: "tray.full", accent: MJRAccent.indigo)) {
                     rows(all)
                 }
                 Section {
@@ -3753,8 +3923,22 @@ struct AIUsageView: View {
         }
     }
 
+    private func usageIcon(_ label: String) -> String {
+        switch label {
+        case "Total": return "sum"
+        case "Input": return "arrow.down.circle"
+        case "Cached Input": return "internaldrive"
+        case "Output": return "arrow.up.circle"
+        case "Requests": return "arrow.left.arrow.right"
+        case "Konteks terakhir": return "text.alignleft"
+        default: return "questionmark.circle"
+        }
+    }
+
     private func row(_ label: String, _ value: String) -> some View {
-        HStack {
+        HStack(spacing: 10) {
+            MJRPlainIcon(systemName: usageIcon(label),
+                         accent: MJRAccent.purple, size: 20)
             Text(label)
             Spacer()
             Text(value).foregroundStyle(.secondary)

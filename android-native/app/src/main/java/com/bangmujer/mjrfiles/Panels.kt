@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -43,7 +44,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.File
-import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.Socket
@@ -56,7 +56,15 @@ import java.util.Locale
 import java.util.TimeZone
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
-import javax.net.ssl.SSLSocketFactory
+import java.io.InputStreamReader
+import java.net.InetSocketAddress
+import java.security.KeyStore
+import java.security.cert.CertificateException
+import java.security.cert.X509Certificate
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
 
 // Panel satu tempat: cPanel, DirectAdmin, Plesk, Cloudflare,
 // FTP/FTPS, WebDAV, S3-compatible. Kredensial di
@@ -640,6 +648,26 @@ class CloudflareClient(val profile: HostProfile) {
         }
     }
 
+    /** Account ID Cloudflare dari API (untuk endpoint R2 S3);
+     *  null bila token tidak mengizinkan membaca akun/zona. */
+    suspend fun accountId(): String? {
+        try {
+            val rows = cpRows(call("GET", "/accounts?per_page=5"))
+            rows.firstOrNull()?.let { row ->
+                cpString(row["id"])?.let { return it }
+            }
+        } catch (_: Exception) {
+        }
+        return try {
+            val rows = cpRows(call("GET", "/zones?per_page=1"))
+            val account = rows.firstOrNull()?.get("account")
+                as? Map<*, *>
+            cpString(account?.get("id"))
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     suspend fun testConnection(): String {
         val rows = cpRows(call("GET", "/zones?per_page=5"))
         val names = rows.mapNotNull { cpString(it["name"]) }
@@ -664,7 +692,7 @@ fun cpanelModules(mainDomain: String): List<CPModule> {
             fields: List<CPField> = emptyList()) =
         CPAction(title, module, function, fields)
     return listOf(
-        CPModule("database", "Database MySQL", Icons.Filled.Storage,
+        CPModule("database", "Database MySQL", Icons.Outlined.Storage,
             Color(0xFF8E24AA), listOf(
             sec("Database", "Mysql", "list_databases",
                 actions = listOf(act("Buat Database", "Mysql",
@@ -691,7 +719,7 @@ fun cpanelModules(mainDomain: String): List<CPModule> {
                 rowActions = listOf(CPRowAction("Hapus Host", "Mysql",
                     "delete_host", mapOf("host" to "host"), true)))
         )),
-        CPModule("domain", "Domain", Icons.Filled.Language,
+        CPModule("domain", "Domain", Icons.Outlined.Language,
             Color(0xFF00897B), listOf(
             sec("Semua Domain", "DomainInfo", "list_domains"),
             sec("Subdomain", "DomainInfo", "list_domains",
@@ -733,7 +761,7 @@ fun cpanelModules(mainDomain: String): List<CPModule> {
                     "delete_redirect",
                     mapOf("domain" to "domain", "src" to "src"), true)))
         )),
-        CPModule("dns", "DNS Zone Editor", Icons.Filled.List,
+        CPModule("dns", "DNS Zone Editor", Icons.Outlined.List,
             Color(0xFF3949AB), listOf(
             sec("Record DNS", "ZoneEdit", "fetch_zone_records",
                 paramField = cpf("domain", "Domain", mainDomain),
@@ -750,7 +778,7 @@ fun cpanelModules(mainDomain: String): List<CPModule> {
                     mapOf("domain" to "=" + mainDomain, "line" to "line"),
                     true)))
         )),
-        CPModule("ssl", "SSL / TLS", Icons.Filled.Lock,
+        CPModule("ssl", "SSL / TLS", Icons.Outlined.Lock,
             Color(0xFF43A047), listOf(
             sec("Sertifikat Terpasang", "SSL", "installed_hosts"),
             sec("Semua Sertifikat", "SSL", "list_certs",
@@ -762,7 +790,7 @@ fun cpanelModules(mainDomain: String): List<CPModule> {
                             cpf("enable", "1 nyala / 0 mati", "1"))))),
             sec("Masalah AutoSSL", "SSL", "get_autossl_problems")
         )),
-        CPModule("email", "Email", Icons.Filled.Email,
+        CPModule("email", "Email", Icons.Outlined.Email,
             Color(0xFFFB8C00), listOf(
             sec("Akun Email", "Email", "list_pops",
                 actions = listOf(
@@ -813,7 +841,7 @@ fun cpanelModules(mainDomain: String): List<CPModule> {
                     "delete_filter", mapOf("filtername" to "filtername"),
                     true)))
         )),
-        CPModule("ftp", "Akun FTP", Icons.Filled.SwapVert,
+        CPModule("ftp", "Akun FTP", Icons.Outlined.SwapVert,
             Color(0xFF1E88E5), listOf(
             sec("Akun FTP", "Ftp", "list_ftp",
                 actions = listOf(
@@ -829,7 +857,7 @@ fun cpanelModules(mainDomain: String): List<CPModule> {
                     "delete_ftp",
                     mapOf("user" to "user", "destroy" to "=0"), true)))
         )),
-        CPModule("cron", "Cron Job", Icons.Filled.Schedule,
+        CPModule("cron", "Cron Job", Icons.Outlined.Schedule,
             Color(0xFFD81B60), listOf(
             sec("Jadwal Cron", "Cron", "list_cron",
                 actions = listOf(act("Tambah Cron", "Cron", "add_line",
@@ -843,7 +871,7 @@ fun cpanelModules(mainDomain: String): List<CPModule> {
                 rowActions = listOf(CPRowAction("Hapus Cron", "Cron",
                     "remove_line", mapOf("linekey" to "linekey"), true)))
         )),
-        CPModule("backup", "Backup", Icons.Filled.Backup,
+        CPModule("backup", "Backup", Icons.Outlined.Backup,
             Color(0xFF6D4C41), listOf(
             sec("Backup Penuh", "Backup", "list_full_backups",
                 actions = listOf(
@@ -861,7 +889,7 @@ fun cpanelModules(mainDomain: String): List<CPModule> {
                 actions = listOf(act("Info Backup", "Backup",
                     "get_backup_info")))
         )),
-        CPModule("php", "PHP", Icons.Filled.Code,
+        CPModule("php", "PHP", Icons.Outlined.Code,
             Color(0xFF5E35B1), listOf(
             sec("Versi PHP per Domain", "LangPHP",
                 "php_get_vhost_versions",
@@ -874,7 +902,7 @@ fun cpanelModules(mainDomain: String): List<CPModule> {
             sec("Ekstensi / Info PHP", "LangPHP",
                 "php_get_installed_versions")
         )),
-        CPModule("logs", "Logs & Statistik", Icons.Filled.BarChart,
+        CPModule("logs", "Logs & Statistik", Icons.Outlined.BarChart,
             Color(0xFF00ACC1), listOf(
             sec("Error Log Terakhir", "LogManager",
                 "get_last_error_logs",
@@ -885,7 +913,7 @@ fun cpanelModules(mainDomain: String): List<CPModule> {
                 params = mapOf("grouping" to "domain")),
             sec("Kuota Akun", "Quota", "get_quota_info")
         )),
-        CPModule("security", "Keamanan", Icons.Filled.Shield,
+        CPModule("security", "Keamanan", Icons.Outlined.Shield,
             Color(0xFFE53935), listOf(
             sec("IP Blocker", "IPBlock", "list",
                 actions = listOf(act("Blokir IP", "IPBlock", "add",
@@ -919,7 +947,7 @@ fun cpanelModules(mainDomain: String): List<CPModule> {
                     CPRowAction("Hapus Key", "SSH", "delete_key",
                         mapOf("name" to "name"), true)))
         )),
-        CPModule("apps", "WordPress / Installer", Icons.Filled.Apps,
+        CPModule("apps", "WordPress / Installer", Icons.Outlined.Apps,
             Color(0xFF3949AB), listOf(
             sec("Instalasi WordPress", "WordPressInstanceManager",
                 "get_instances"),
@@ -940,7 +968,7 @@ fun directAdminModules(domain: String): List<CPModule> {
             fields: List<CPField> = emptyList()) =
         CPAction(title, command, "", fields)
     return listOf(
-        CPModule("da-domain", "Domain", Icons.Filled.Language,
+        CPModule("da-domain", "Domain", Icons.Outlined.Language,
             Color(0xFF00897B), listOf(
             sec("Domain", "CMD_API_SHOW_DOMAINS",
                 actions = listOf(act("Tambah Domain", "CMD_API_DOMAIN",
@@ -981,7 +1009,7 @@ fun directAdminModules(domain: String): List<CPModule> {
                         cpf("name", "Nama", "www"),
                         cpf("value", "Nilai")))))
         )),
-        CPModule("da-db", "Database", Icons.Filled.Storage,
+        CPModule("da-db", "Database", Icons.Outlined.Storage,
             Color(0xFF8E24AA), listOf(
             sec("Database MySQL", "CMD_API_DATABASES",
                 actions = listOf(act("Buat Database", "CMD_API_DATABASES",
@@ -995,7 +1023,7 @@ fun directAdminModules(domain: String): List<CPModule> {
                     mapOf("action" to "=delete", "select0" to "nilai"),
                     true)))
         )),
-        CPModule("da-email", "Email", Icons.Filled.Email,
+        CPModule("da-email", "Email", Icons.Outlined.Email,
             Color(0xFFFB8C00), listOf(
             sec("Akun Email", "CMD_API_EMAIL_POP",
                 params = mapOf("action" to "list"),
@@ -1035,7 +1063,7 @@ fun directAdminModules(domain: String): List<CPModule> {
                         cpf("subject", "Subjek"),
                         cpf("message", "Isi balasan")))))
         )),
-        CPModule("da-system", "Sistem & Kuota", Icons.Filled.Speed,
+        CPModule("da-system", "Sistem & Kuota", Icons.Outlined.Speed,
             Color(0xFF1E88E5), listOf(
             sec("Pemakaian / Kuota", "CMD_API_SHOW_USER_USAGE"),
             sec("Cron Job", "CMD_API_CRON_JOBS",
@@ -1093,7 +1121,7 @@ fun pleskModules(): List<CPModule> {
             fields: List<CPField>) = CPAction(title, method, path, fields)
     return listOf(
         CPModule("plesk-domain", "Domain & Hosting",
-            Icons.Filled.Language, Color(0xFF00897B), listOf(
+            Icons.Outlined.Language, Color(0xFF00897B), listOf(
             sec("Domain", "/domains",
                 actions = listOf(act("Buat Domain", "POST", "/domains",
                     listOf(cpf("_json", "Body JSON",
@@ -1105,7 +1133,7 @@ fun pleskModules(): List<CPModule> {
             sec("Klien / Customer", "/clients"),
             sec("Service Plan", "/service-plans")
         )),
-        CPModule("plesk-db", "Database", Icons.Filled.Storage,
+        CPModule("plesk-db", "Database", Icons.Outlined.Storage,
             Color(0xFF8E24AA), listOf(
             sec("Database per Domain", "/domains/{domain_id}/databases",
                 paramField = cpf("domain_id", "ID domain", "1"),
@@ -1116,7 +1144,7 @@ fun pleskModules(): List<CPModule> {
                             "{\"name\":\"db_baru\",\"type\":\"mysql\"}"))))),
             sec("Server Database", "/dbservers")
         )),
-        CPModule("plesk-mail", "Email", Icons.Filled.Email,
+        CPModule("plesk-mail", "Email", Icons.Outlined.Email,
             Color(0xFFFB8C00), listOf(
             sec("Akun Email per Domain", "/domains/{domain_id}/mail",
                 paramField = cpf("domain_id", "ID domain", "1"),
@@ -1127,7 +1155,7 @@ fun pleskModules(): List<CPModule> {
                             "{\"name\":\"nama\",\"password\":\"ganti\","
                                 + "\"quota\":-1}")))))
         )),
-        CPModule("plesk-file", "File & Ekstensi", Icons.Filled.Folder,
+        CPModule("plesk-file", "File & Ekstensi", Icons.Outlined.Folder,
             Color(0xFF1E88E5), listOf(
             sec("File Domain (API)", "/domains/{domain_id}/files",
                 paramField = cpf("domain_id", "ID domain", "1")),
@@ -1153,7 +1181,7 @@ fun cloudflareModules(): List<CPModule> {
         act(title, "PATCH", "/zones/{zone_id}/settings/" + name,
             listOf(zone, cpf("value", "Nilai", hint)))
     return listOf(
-        CPModule("cf-zona", "Zona & Domain", Icons.Filled.Language,
+        CPModule("cf-zona", "Zona & Domain", Icons.Outlined.Language,
             Color(0xFFFB8C00), listOf(
             sec("Zona (status + plan)", "/zones",
                 params = mapOf("per_page" to "50"),
@@ -1181,7 +1209,7 @@ fun cloudflareModules(): List<CPModule> {
                 "/zones/{zone_id}/analytics/dashboard",
                 paramField = zone, params = mapOf("since" to "-1440"))
         )),
-        CPModule("cf-dns", "DNS Records", Icons.Filled.List,
+        CPModule("cf-dns", "DNS Records", Icons.Outlined.List,
             Color(0xFF3949AB), listOf(
             sec("DNS Record", "/zones/{zone_id}/dns_records",
                 paramField = zone, params = mapOf("per_page" to "100"),
@@ -1208,7 +1236,7 @@ fun cloudflareModules(): List<CPModule> {
                     "/zones/{zone_id}/dns_records/{id}",
                     mapOf("zone_id" to "zone_id", "id" to "id"), true)))
         )),
-        CPModule("cf-cache", "Cache & Mode", Icons.Filled.Bolt,
+        CPModule("cf-cache", "Cache & Mode", Icons.Outlined.Bolt,
             Color(0xFFF9A825), listOf(
             sec("Pengaturan Zona", "/zones/{zone_id}/settings",
                 paramField = zone,
@@ -1232,7 +1260,7 @@ fun cloudflareModules(): List<CPModule> {
                         "browser_cache_ttl", "14400"),
                     setting("Always Online", "always_online", "on/off")))
         )),
-        CPModule("cf-ssl", "SSL / TLS", Icons.Filled.Lock,
+        CPModule("cf-ssl", "SSL / TLS", Icons.Outlined.Lock,
             Color(0xFF43A047), listOf(
             sec("Pengaturan SSL", "/zones/{zone_id}/settings/ssl",
                 paramField = zone,
@@ -1256,7 +1284,7 @@ fun cloudflareModules(): List<CPModule> {
                 "/zones/{zone_id}/ssl/certificate_packs",
                 paramField = zone)
         )),
-        CPModule("cf-speed", "Speed", Icons.Filled.Speed,
+        CPModule("cf-speed", "Speed", Icons.Outlined.Speed,
             Color(0xFF00ACC1), listOf(
             sec("Pengaturan Speed", "/zones/{zone_id}/settings/brotli",
                 paramField = zone,
@@ -1275,7 +1303,7 @@ fun cloudflareModules(): List<CPModule> {
                         "off/lossless/lossy"),
                     setting("Early Hints", "early_hints", "on/off")))
         )),
-        CPModule("cf-rules", "Rules & Firewall", Icons.Filled.Shield,
+        CPModule("cf-rules", "Rules & Firewall", Icons.Outlined.Shield,
             Color(0xFFE53935), listOf(
             sec("Page Rules", "/zones/{zone_id}/pagerules",
                 paramField = zone,
@@ -1332,7 +1360,7 @@ fun cloudflareModules(): List<CPModule> {
                     "/zones/{zone_id}/firewall/access_rules/rules/{id}",
                     mapOf("zone_id" to "zone_id", "id" to "id"), true)))
         )),
-        CPModule("cf-email", "Email Routing", Icons.Filled.Email,
+        CPModule("cf-email", "Email Routing", Icons.Outlined.Email,
             Color(0xFFFB8C00), listOf(
             sec("Status Email Routing", "/zones/{zone_id}/email/routing",
                 paramField = zone,
@@ -1369,7 +1397,7 @@ fun cloudflareModules(): List<CPModule> {
                     "/zones/{zone_id}/email/routing/rules/{id}",
                     mapOf("zone_id" to "zone_id", "id" to "id"), true)))
         )),
-        CPModule("cf-workers", "Workers, R2, KV", Icons.Filled.Apps,
+        CPModule("cf-workers", "Workers, R2, KV", Icons.Outlined.Apps,
             Color(0xFF8E24AA), listOf(
             sec("Workers Scripts",
                 "/accounts/{account_id}/workers/scripts",
@@ -1449,31 +1477,113 @@ data class PanelConfig(
 fun panelConfig(profile: HostProfile): PanelConfig = when (profile.type) {
     "cpanel" -> {
         val client = CPanelClient(profile)
-        PanelConfig("cPanel", Icons.Filled.Dns, Color(0xFF00897B),
+        PanelConfig("cPanel", Icons.Outlined.Dashboard, MJRAccent.Teal,
             cpanelModules(client.host), client.panelCall,
             { client.testConnection() }, client.host)
     }
     "directadmin" -> {
         val client = DirectAdminClient(profile)
-        PanelConfig("DirectAdmin", Icons.Filled.Dns, Color(0xFF1E88E5),
+        PanelConfig("DirectAdmin", Icons.Outlined.Tune, MJRAccent.Blue,
             directAdminModules(client.host), client.panelCall,
             { client.testConnection() }, client.host)
     }
     "plesk" -> {
         val client = PleskClient(profile)
-        PanelConfig("Plesk", Icons.Filled.Dns, Color(0xFF8E24AA),
+        PanelConfig("Plesk", Icons.Outlined.Apps, MJRAccent.Purple,
             pleskModules(), client.panelCall, { client.testConnection() })
     }
     else -> {
         val client = CloudflareClient(profile)
-        PanelConfig("Cloudflare", Icons.Filled.Cloud, Color(0xFFFB8C00),
+        PanelConfig("Cloudflare", Icons.Outlined.Cloud, MJRAccent.Orange,
             cloudflareModules(), client.panelCall,
             { client.testConnection() })
     }
 }
 
+private fun panelSectionIcon(title: String): ImageVector {
+    val t = title.lowercase()
+    return when {
+        "database" in t || "mysql" in t -> Icons.Outlined.Storage
+        "domain" in t || "dns" in t -> Icons.Outlined.Language
+        "email" in t || "mail" in t -> Icons.Outlined.Mail
+        "ssl" in t || "sertifikat" in t || "certificate" in t ->
+            Icons.Outlined.VerifiedUser
+        "ftp" in t -> Icons.Outlined.SwapVert
+        "cron" in t || "jadwal" in t -> Icons.Outlined.Schedule
+        "backup" in t -> Icons.Outlined.Archive
+        "php" in t -> Icons.Outlined.Code
+        "log" in t -> Icons.Outlined.Article
+        "bandwidth" in t || "statistik" in t || "stats" in t ->
+            Icons.Outlined.BarChart
+        "kuota" in t || "quota" in t || "usage" in t ||
+            "pemakaian" in t -> Icons.Outlined.Speed
+        "ip" in t || "block" in t || "firewall" in t ->
+            Icons.Outlined.Block
+        "ssh" in t || "key" in t -> Icons.Outlined.VpnKey
+        "wordpress" in t || "softaculous" in t ||
+            "instalasi" in t -> Icons.Outlined.Apps
+        "zone" in t || "record" in t -> Icons.Outlined.Language
+        "worker" in t -> Icons.Outlined.Code
+        "r2" in t || "bucket" in t || "storage" in t ->
+            Icons.Outlined.Storage
+        "kv" in t -> Icons.Outlined.Storage
+        "cache" in t -> Icons.Outlined.Cached
+        "redirect" in t -> Icons.Outlined.AltRoute
+        "user" in t || "akun" in t -> Icons.Outlined.Person
+        else -> Icons.Outlined.Dashboard
+    }
+}
+
+private fun panelActionIcon(title: String): Pair<ImageVector, Color> {
+    val t = title.lowercase()
+    return when {
+        "hapus" in t || "delete" in t || "remove" in t ->
+            Icons.Outlined.Delete to MJRAccent.Red
+        "tambah" in t || "buat" in t || "add" in t ||
+            "create" in t -> Icons.Outlined.Add to MJRAccent.Green
+        "edit" in t || "ubah" in t || "ganti" in t ->
+            Icons.Outlined.Edit to MJRAccent.Blue
+        "download" in t || "unduh" in t ->
+            Icons.Outlined.Download to MJRAccent.Blue
+        "upload" in t || "unggah" in t ->
+            Icons.Outlined.Upload to MJRAccent.Teal
+        "backup" in t -> Icons.Outlined.Archive to MJRAccent.Brown
+        "restore" in t -> Icons.Outlined.Unarchive to MJRAccent.Indigo
+        "purge" in t || "cache" in t ->
+            Icons.Outlined.Cached to MJRAccent.Cyan
+        "restart" in t -> Icons.Outlined.RestartAlt to MJRAccent.Orange
+        "kuota" in t || "quota" in t ->
+            Icons.Outlined.Speed to MJRAccent.Teal
+        "password" in t || "key" in t || "token" in t ->
+            Icons.Outlined.VpnKey to MJRAccent.Amber
+        else -> Icons.Outlined.Settings to MJRAccent.Gray
+    }
+}
+
+private fun panelQuotaIcon(title: String): ImageVector {
+    val t = title.lowercase()
+    return when {
+        "disk" in t || "storage" in t || "space" in t ->
+            Icons.Outlined.Storage
+        "bandwidth" in t || "transfer" in t ->
+            Icons.Outlined.SwapVert
+        "email" in t || "mail" in t -> Icons.Outlined.Mail
+        "database" in t || "mysql" in t -> Icons.Outlined.Storage
+        "domain" in t -> Icons.Outlined.Language
+        "inode" in t || "file" in t -> Icons.Outlined.Description
+        "cpu" in t -> Icons.Outlined.Memory
+        "memory" in t || "ram" in t -> Icons.Outlined.Memory
+        else -> Icons.Outlined.Speed
+    }
+}
+
 @Composable
-fun PanelDashboardScreen(profile: HostProfile, onBack: () -> Unit) {
+fun PanelDashboardScreen(
+    store: AppStore,
+    profile: HostProfile,
+    onBack: () -> Unit,
+    openBrowser: (HostProfile, String?) -> Unit = { _, _ -> }
+) {
     val config = remember(profile.id) { panelConfig(profile) }
     var status by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -1482,6 +1592,9 @@ fun PanelDashboardScreen(profile: HostProfile, onBack: () -> Unit) {
     }
     var openModule by remember { mutableStateOf<CPModule?>(null) }
     var openFiles by remember { mutableStateOf(false) }
+    var r2Prompt by remember { mutableStateOf<String?>(null) }
+    var r2Busy by remember { mutableStateOf(false) }
+    var creatingS3 by remember { mutableStateOf<HostProfile?>(null) }
     val scope = rememberCoroutineScope()
 
     fun load() {
@@ -1512,9 +1625,15 @@ fun PanelDashboardScreen(profile: HostProfile, onBack: () -> Unit) {
     }
     LaunchedEffect(profile.id) { load() }
 
+    creatingS3?.let { draft ->
+        ProfileEditorScreen(store, draft) { creatingS3 = null }
+        return
+    }
     val module = openModule
     if (openFiles) {
-        CPanelFileManagerScreen(profile) { openFiles = false }
+        CPanelFileManagerScreen(store, profile, openBrowser) {
+            openFiles = false
+        }
         return
     }
     if (module != null) {
@@ -1528,12 +1647,12 @@ fun PanelDashboardScreen(profile: HostProfile, onBack: () -> Unit) {
                 title = { Text(profile.name) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.Filled.ArrowBack, contentDescription = "Kembali")
+                        Icon(Icons.Outlined.ArrowBack, contentDescription = "Kembali")
                     }
                 },
                 actions = {
                     IconButton(onClick = { load() }) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "Muat ulang")
+                        Icon(Icons.Outlined.Refresh, contentDescription = "Muat ulang")
                     }
                 })
         }
@@ -1547,15 +1666,9 @@ fun PanelDashboardScreen(profile: HostProfile, onBack: () -> Unit) {
                 item {
                     GlassCard(modifier = Modifier.fillMaxWidth()) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier.size(52.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(config.color),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(config.icon, contentDescription = null,
-                                    tint = Color.White)
-                            }
+                            MJRIconTile(
+                                config.icon, config.color, size = 52
+                            )
                             Spacer(Modifier.width(12.dp))
                             Column {
                                 Text(
@@ -1583,8 +1696,19 @@ fun PanelDashboardScreen(profile: HostProfile, onBack: () -> Unit) {
                 if (profile.type == "cpanel") {
                     item {
                         GlassCard(modifier = Modifier.fillMaxWidth()) {
-                            Text("Kuota Hosting",
-                                fontWeight = FontWeight.Bold)
+                            Row(
+                                verticalAlignment =
+                                    Alignment.CenterVertically,
+                                horizontalArrangement =
+                                    Arrangement.spacedBy(8.dp)
+                            ) {
+                                MJRPlainIcon(
+                                    Icons.Outlined.Speed,
+                                    MJRAccent.Teal
+                                )
+                                Text("Kuota Hosting",
+                                    fontWeight = FontWeight.Bold)
+                            }
                             Spacer(Modifier.height(8.dp))
                             if (quotaRows.isEmpty()) {
                                 Text(
@@ -1593,13 +1717,29 @@ fun PanelDashboardScreen(profile: HostProfile, onBack: () -> Unit) {
                                     fontSize = 13.sp, color = Color.Gray)
                             } else {
                                 for (row in quotaRows.take(6)) {
-                                    Text(cpRowTitle(row),
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 14.sp)
-                                    val sub = cpRowSubtitle(row)
-                                    if (sub.isNotEmpty()) {
-                                        Text(sub, fontSize = 12.sp,
-                                            color = Color.Gray)
+                                    Row(
+                                        horizontalArrangement =
+                                            Arrangement.spacedBy(10.dp),
+                                        verticalAlignment =
+                                            Alignment.CenterVertically
+                                    ) {
+                                        MJRPlainIcon(
+                                            panelQuotaIcon(
+                                                cpRowTitle(row)
+                                            ),
+                                            MJRAccent.Teal, size = 18
+                                        )
+                                        Column {
+                                            Text(cpRowTitle(row),
+                                                fontWeight =
+                                                    FontWeight.SemiBold,
+                                                fontSize = 14.sp)
+                                            val sub = cpRowSubtitle(row)
+                                            if (sub.isNotEmpty()) {
+                                                Text(sub, fontSize = 12.sp,
+                                                    color = Color.Gray)
+                                            }
+                                        }
                                     }
                                     Spacer(Modifier.height(6.dp))
                                 }
@@ -1609,19 +1749,68 @@ fun PanelDashboardScreen(profile: HostProfile, onBack: () -> Unit) {
                 }
                 if (profile.type == "cloudflare") {
                     item {
-                        Text(
-                            "Objek R2 dikelola lewat profil S3 " +
-                                "(endpoint R2 + access key). Menu yang " +
-                                "izin tokennya kurang menampilkan error " +
-                                "Cloudflare asli.",
-                            fontSize = 12.sp, color = Color.Gray)
+                        GlassCard(modifier = Modifier.fillMaxWidth()) {
+                            Column(
+                                verticalArrangement =
+                                    Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment =
+                                        Alignment.CenterVertically,
+                                    horizontalArrangement =
+                                        Arrangement.spacedBy(8.dp)
+                                ) {
+                                    MJRPlainIcon(
+                                        Icons.Outlined.Storage,
+                                        MJRAccent.Amber
+                                    )
+                                    Text("Objek R2",
+                                        fontWeight = FontWeight.Bold)
+                                }
+                                Text(
+                                    "Objek R2 dibuka lewat profil S3 " +
+                                        "(endpoint R2 + access key " +
+                                        "R2). Menu yang izin tokennya " +
+                                        "kurang menampilkan error " +
+                                        "Cloudflare asli.",
+                                    fontSize = 12.sp,
+                                    color = Color.Gray)
+                                Button(
+                                    onClick = {
+                                        r2Busy = true
+                                        scope.launch {
+                                            val account =
+                                                CloudflareClient(profile)
+                                                    .accountId()
+                                            r2Busy = false
+                                            r2Prompt = account ?: ""
+                                        }
+                                    },
+                                    enabled = !r2Busy,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.Storage,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        if (r2Busy) {
+                                            "Mengambil account ID…"
+                                        } else {
+                                            "Buka lewat profil S3"
+                                        })
+                                }
+                            }
+                        }
                     }
                 }
                 item {
                     val tiles = buildList {
                         if (profile.type == "cpanel") {
-                            add(Triple("File Manager", Icons.Filled.Folder,
-                                Color(0xFF1E88E5)) to null)
+                            add(Triple("File Manager", Icons.Outlined.Folder,
+                                MJRAccent.Orange) to null)
                         }
                         for (m in config.modules) {
                             add(Triple(m.title, m.icon, m.color) to m)
@@ -1646,16 +1835,10 @@ fun PanelDashboardScreen(profile: HostProfile, onBack: () -> Unit) {
                                         Alignment.CenterHorizontally,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Box(
-                                        modifier = Modifier.size(46.dp)
-                                            .clip(RoundedCornerShape(13.dp))
-                                            .background(tile.third),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(tile.second,
-                                            contentDescription = null,
-                                            tint = Color.White)
-                                    }
+                                    MJRIconTile(
+                                        tile.second, tile.third,
+                                        size = 46
+                                    )
                                     Spacer(Modifier.height(8.dp))
                                     Text(tile.first, fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
@@ -1669,6 +1852,83 @@ fun PanelDashboardScreen(profile: HostProfile, onBack: () -> Unit) {
             }
         }
     }
+    r2Prompt?.let { accountId ->
+        val endpoint = if (accountId.isNotBlank()) {
+            "https://" + accountId + ".r2.cloudflarestorage.com"
+        } else {
+            ""
+        }
+        val s3Profiles = store.profiles.filter { it.type == "s3" }
+            .sortedByDescending {
+                endpoint.isNotBlank() &&
+                    it.host.contains(accountId)
+            }
+        AlertDialog(
+            onDismissRequest = { r2Prompt = null },
+            title = { Text("Objek R2 lewat profil S3") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        if (endpoint.isNotBlank()) {
+                            "Endpoint R2: " + endpoint +
+                                " (region auto). Pilih profil S3 " +
+                                "tersimpan atau buat baru; Access " +
+                                "Key ID + Secret R2 diisi sendiri " +
+                                "di editor, tidak diminta di chat."
+                        } else {
+                            "Account ID tidak terbaca dari token " +
+                                "ini. Buat profil S3 dan isi " +
+                                "endpoint https://<account-id>" +
+                                ".r2.cloudflarestorage.com + access " +
+                                "key R2 sendiri di editor."
+                        },
+                        fontSize = 13.sp)
+                    s3Profiles.forEach { target ->
+                        OutlinedButton(
+                            onClick = {
+                                r2Prompt = null
+                                openBrowser(target, null)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            MJRPlainIcon(
+                                Icons.Outlined.Storage, MJRAccent.Amber
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("Buka " + target.name + " (S3)")
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            r2Prompt = null
+                            creatingS3 = HostProfile(
+                                name = "R2 Cloudflare",
+                                type = "s3",
+                                host = endpoint,
+                                apiBase = "auto",
+                                user = "",
+                                path = "")
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            Icons.Outlined.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Buat profil S3 R2…")
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { r2Prompt = null }) {
+                    Text("Batal")
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -1681,7 +1941,7 @@ fun PanelModuleScreen(
                 title = { Text(module.title) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.Filled.ArrowBack, contentDescription = "Kembali")
+                        Icon(Icons.Outlined.ArrowBack, contentDescription = "Kembali")
                     }
                 })
         }
@@ -1738,24 +1998,47 @@ fun PanelSectionCard(section: CPSection, call: PanelCall) {
 
     GlassCard(modifier = Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(section.title, fontWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                MJRPlainIcon(
+                    panelSectionIcon(section.title), MJRAccent.Teal
+                )
+                Text(section.title, fontWeight = FontWeight.Bold)
+            }
             if (loading) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
             }
             IconButton(onClick = { load() }) {
-                Icon(Icons.Filled.Refresh, contentDescription = "Muat ulang")
+                Icon(Icons.Outlined.Refresh, contentDescription = "Muat ulang")
             }
         }
         section.paramField?.let { field ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
                     value = paramValue, onValueChange = { paramValue = it },
-                    label = { Text(field.label) }, singleLine = true,
+                    label = { Text(field.label) },
+                    leadingIcon = {
+                        MJRPlainIcon(
+                            panelSectionIcon(field.label),
+                            MJRAccent.Teal
+                        )
+                    },
+                    singleLine = true,
                     modifier = Modifier.weight(1f))
                 Spacer(Modifier.width(8.dp))
-                Button(onClick = { load() }) { Text("Muat") }
+                Button(onClick = { load() }) {
+                    Icon(
+                        Icons.Outlined.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Muat")
+                }
             }
             Spacer(Modifier.height(8.dp))
         }
@@ -1764,13 +2047,27 @@ fun PanelSectionCard(section: CPSection, call: PanelCall) {
                 fontSize = 12.sp, color = Color(0xFFEF6C00))
         }
         if (error == null && rows.isEmpty() && !loading) {
-            Text("Kosong.", fontSize = 13.sp, color = Color.Gray)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                MJRPlainIcon(
+                    panelSectionIcon(section.title), MJRAccent.Gray,
+                    size = 18
+                )
+                Text("Kosong.", fontSize = 13.sp, color = Color.Gray)
+            }
         }
         rows.forEachIndexed { index, row ->
             Row(
                 verticalAlignment = Alignment.Top,
                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
             ) {
+                MJRPlainIcon(
+                    panelSectionIcon(section.title), MJRAccent.Teal,
+                    size = 18
+                )
+                Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(cpRowTitle(row), fontWeight = FontWeight.SemiBold,
                         fontSize = 14.sp, maxLines = 1,
@@ -1783,7 +2080,7 @@ fun PanelSectionCard(section: CPSection, call: PanelCall) {
                 }
                 Box {
                     IconButton(onClick = { menuFor = index }) {
-                        Icon(Icons.Filled.MoreVert,
+                        Icon(Icons.Outlined.MoreVert,
                             contentDescription = "Menu baris")
                     }
                     DropdownMenu(
@@ -1791,6 +2088,7 @@ fun PanelSectionCard(section: CPSection, call: PanelCall) {
                         onDismissRequest = { menuFor = null }
                     ) {
                         DropdownMenuItem(
+leadingIcon = { MJRPlainIcon(Icons.Outlined.Info, MJRAccent.Blue) },
                             text = { Text("Lihat Detail") },
                             onClick = {
                                 menuFor = null
@@ -1798,6 +2096,14 @@ fun PanelSectionCard(section: CPSection, call: PanelCall) {
                             })
                         for (action in section.rowActions) {
                             DropdownMenuItem(
+                                leadingIcon = {
+                                    MJRPlainIcon(
+                                        panelActionIcon(action.title)
+                                            .first,
+                                        panelActionIcon(action.title)
+                                            .second
+                                    )
+                                },
                                 text = {
                                     Text(action.title,
                                         color = if (action.destructive)
@@ -1848,6 +2154,12 @@ fun PanelSectionCard(section: CPSection, call: PanelCall) {
             ) {
                 for (action in section.actions) {
                     OutlinedButton(onClick = { activeAction = action }) {
+                        MJRPlainIcon(
+                            panelActionIcon(action.title).first,
+                            panelActionIcon(action.title).second,
+                            size = 16
+                        )
+                        Spacer(Modifier.width(6.dp))
                         Text(action.title, fontSize = 12.sp)
                     }
                 }
@@ -1915,6 +2227,16 @@ fun PanelActionDialog(
                         value = values[field.key] ?: "",
                         onValueChange = { values[field.key] = it },
                         label = { Text(field.label) },
+                        leadingIcon = {
+                            MJRPlainIcon(
+                                if (field.secure) {
+                                    Icons.Outlined.VpnKey
+                                } else {
+                                    panelSectionIcon(field.label)
+                                },
+                                MJRAccent.Teal
+                            )
+                        },
                         singleLine = field.key != "_json",
                         visualTransformation = if (field.secure)
                             PasswordVisualTransformation()
@@ -1953,7 +2275,15 @@ fun PanelActionDialog(
                         busy = false
                     }
                 }
-            ) { Text(if (busy) "Menjalankan…" else "Jalankan") }
+            ) {
+                Icon(
+                    Icons.Outlined.PlayCircle,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(if (busy) "Menjalankan…" else "Jalankan")
+            }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Batal") }
@@ -1962,7 +2292,10 @@ fun PanelActionDialog(
 
 // MARK: File Manager cPanel + browser generik FTP/WebDAV/S3
 
-data class PanelEntry(val name: String, val isDir: Boolean, val size: Long = 0)
+data class PanelEntry(
+    val name: String, val isDir: Boolean, val size: Long = 0,
+    val isSymlink: Boolean = false
+)
 
 class RemoteBackend(
     val list: suspend (String) -> List<PanelEntry>,
@@ -1983,13 +2316,55 @@ fun parentPanelPath(path: String): String {
     return if (idx <= 0) "" else clean.substring(0, idx)
 }
 
+private val panelBinaryExtensions = setOf(
+    "zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "iso",
+    "img", "dmg", "exe", "dll", "so", "dylib", "apk", "ipa", "pdf",
+    "jpg", "jpeg", "png", "gif", "webp", "heic", "mp4", "mov",
+    "mkv", "avi", "mp3", "wav", "flac", "ogg", "bin", "dat", "db",
+    "sqlite", "sqlite3", "keystore", "p12", "der", "docx", "xlsx",
+    "pptx", "odt", "epub", "mobi", "woff", "woff2", "ttf", "otf"
+)
+
+/** File biner atau besar: jangan lewat get_file_content cPanel
+ *  (teks, merusak biner); arahkan ke FTP/SFTP. */
+fun panelIsBinaryOrLarge(name: String, size: Long): Boolean {
+    val ext = name.substringAfterLast('.', "").lowercase()
+    return ext in panelBinaryExtensions || size > 2L * 1024 * 1024
+}
+
+fun panelHostMatches(profileHost: String, targetHost: String): Boolean {
+    val a = panelCleanHost(profileHost).lowercase()
+    val b = panelCleanHost(targetHost).lowercase()
+    if (a.isEmpty() || b.isEmpty()) return false
+    return a == b || a.endsWith("." + b) || b.endsWith("." + a)
+}
+
+/** Petakan folder cPanel (relatif home, mis. public_html/sub) ke
+ *  path awal profile FTP/SFTP tujuan. */
+fun panelMappedPath(target: HostProfile, cpanelDir: String): String {
+    val dir = cpanelDir.trim('/')
+    if (target.type == "ftp") return dir
+    val base = target.path.trim().trimEnd('/')
+    return when {
+        base.isEmpty() || base == "/" -> "/" + dir
+        base.endsWith("/" + dir) || base == dir -> base
+        else -> base + "/" + dir
+    }
+}
+
 @Composable
 fun PanelFileBrowser(
     title: String,
     backend: RemoteBackend,
     startPath: String,
     onBack: () -> Unit,
-    extraActions: (@Composable (PanelEntry, String, () -> Unit) -> Unit)? = null
+    extraActions: (@Composable (PanelEntry, String, () -> Unit) -> Unit)? = null,
+    onCertTofu: ((FtpCertTofuException) -> Unit)? = null,
+    // Guard biner/besar cPanel: return true = aksi ditangani di
+    // luar (dialog jalur FTP/SFTP), jangan download/edit/upload
+    // lewat jalur teks panel.
+    fileGuard: ((PanelEntry, String) -> Boolean)? = null,
+    uploadGuard: ((String, Long, String) -> Boolean)? = null
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -2020,6 +2395,12 @@ fun PanelFileBrowser(
                 if (generation == loadGeneration && targetPath == path) {
                     entries = listed
                 }
+            } catch (e: FtpCertTofuException) {
+                if (generation == loadGeneration && targetPath == path) {
+                    entries = emptyList()
+                    error = e.message
+                    onCertTofu?.invoke(e)
+                }
             } catch (e: Exception) {
                 if (generation == loadGeneration && targetPath == path) {
                     entries = emptyList()
@@ -2043,6 +2424,11 @@ fun PanelFileBrowser(
                         context.contentResolver.openInputStream(uri)
                             ?.readBytes() ?: ByteArray(0)
                     }
+                    if (uploadGuard?.invoke(
+                            name, bytes.size.toLong(), path) == true
+                    ) {
+                        continue
+                    }
                     backend.upload(joinPanelPath(path, name), bytes)
                     message = name + " terupload."
                 } catch (e: Exception) {
@@ -2060,24 +2446,25 @@ fun PanelFileBrowser(
                 title = { Text(title) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.Filled.ArrowBack, contentDescription = "Kembali")
+                        Icon(Icons.Outlined.ArrowBack, contentDescription = "Kembali")
                     }
                 },
                 actions = {
                     IconButton(onClick = {
                         uploadLauncher.launch(arrayOf("*/*"))
                     }) {
-                        Icon(Icons.Filled.Upload, contentDescription = "Upload")
+                        Icon(Icons.Outlined.Upload, contentDescription = "Upload")
                     }
                     var menuOpen by remember { mutableStateOf(false) }
                     Box {
                         IconButton(onClick = { menuOpen = true }) {
-                            Icon(Icons.Filled.MoreVert,
+                            Icon(Icons.Outlined.MoreVert,
                                 contentDescription = "Menu")
                         }
                         DropdownMenu(expanded = menuOpen,
                             onDismissRequest = { menuOpen = false }) {
                             DropdownMenuItem(
+leadingIcon = { MJRPlainIcon(Icons.Outlined.CreateNewFolder, MJRAccent.Orange) },
                                 text = { Text("Folder Baru") },
                                 onClick = {
                                     menuOpen = false
@@ -2085,6 +2472,7 @@ fun PanelFileBrowser(
                                     promptKind = "folder"
                                 })
                             DropdownMenuItem(
+leadingIcon = { MJRPlainIcon(Icons.Outlined.NoteAdd, MJRAccent.Blue) },
                                 text = { Text("File Baru") },
                                 onClick = {
                                     menuOpen = false
@@ -2092,6 +2480,7 @@ fun PanelFileBrowser(
                                     promptKind = "file"
                                 })
                             DropdownMenuItem(
+leadingIcon = { MJRPlainIcon(Icons.Outlined.Refresh, MJRAccent.Gray) },
                                 text = { Text("Muat Ulang") },
                                 onClick = { menuOpen = false; load() })
                         }
@@ -2111,11 +2500,12 @@ fun PanelFileBrowser(
                             onClick = { path = parentPanelPath(path) },
                             enabled = path.isNotEmpty()
                         ) {
-                            Icon(Icons.Filled.KeyboardArrowUp,
+                            Icon(Icons.Outlined.KeyboardArrowUp,
                                 contentDescription = "Naik")
                         }
-                        Icon(Icons.Filled.Folder, contentDescription = null,
-                            tint = Color(0xFF1E88E5))
+                        MJRPlainIcon(
+                            Icons.Outlined.Folder, MJRAccent.Orange
+                        )
                         Spacer(Modifier.width(8.dp))
                         Text(path.ifEmpty { "/" },
                             fontFamily = FontFamily.Monospace,
@@ -2123,7 +2513,7 @@ fun PanelFileBrowser(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f))
                         IconButton(onClick = { load() }) {
-                            Icon(Icons.Filled.Refresh,
+                            Icon(Icons.Outlined.Refresh,
                                 contentDescription = "Muat ulang")
                         }
                     }
@@ -2152,6 +2542,11 @@ fun PanelFileBrowser(
                                         if (entry.isDir) {
                                             path = joinPanelPath(
                                                 path, entry.name)
+                                        } else if (fileGuard?.invoke(
+                                                entry, path) == true
+                                        ) {
+                                            // Dialog jalur FTP/SFTP
+                                            // menangani file ini.
                                         } else {
                                             scope.launch {
                                                 try {
@@ -2180,13 +2575,12 @@ fun PanelFileBrowser(
                                     verticalAlignment =
                                         Alignment.CenterVertically
                                 ) {
-                                    Icon(
-                                        if (entry.isDir) Icons.Filled.Folder
-                                        else Icons.Filled.Description,
-                                        contentDescription = null,
-                                        tint = if (entry.isDir)
-                                            Color(0xFF1E88E5)
-                                        else Color(0xFFFB8C00))
+                                    MJRFileIcon(
+                                        name = entry.name,
+                                        isDir = entry.isDir,
+                                        isSymlink = entry.isSymlink,
+                                        size = 38
+                                    )
                                     Spacer(Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(entry.name,
@@ -2205,7 +2599,7 @@ fun PanelFileBrowser(
                                         IconButton(onClick = {
                                             menuFor = entry.name
                                         }) {
-                                            Icon(Icons.Filled.MoreVert,
+                                            Icon(Icons.Outlined.MoreVert,
                                                 contentDescription = "Menu file")
                                         }
                                         DropdownMenu(
@@ -2216,9 +2610,16 @@ fun PanelFileBrowser(
                                         ) {
                                             if (!entry.isDir) {
                                                 DropdownMenuItem(
+leadingIcon = { MJRPlainIcon(Icons.Outlined.Download, MJRAccent.Blue) },
                                                     text = { Text("Download ke HP") },
                                                     onClick = {
                                                         menuFor = null
+                                                        if (fileGuard?.invoke(
+                                                                entry, path)
+                                                            == true
+                                                        ) {
+                                                            return@DropdownMenuItem
+                                                        }
                                                         scope.launch {
                                                             try {
                                                                 val bytes =
@@ -2247,6 +2648,7 @@ fun PanelFileBrowser(
                                                     })
                                             }
                                             DropdownMenuItem(
+leadingIcon = { MJRPlainIcon(Icons.Outlined.DriveFileRenameOutline, MJRAccent.Blue) },
                                                 text = { Text("Ganti Nama") },
                                                 onClick = {
                                                     menuFor = null
@@ -2257,6 +2659,7 @@ fun PanelFileBrowser(
                                             extraActions?.invoke(
                                                 entry, path) { load() }
                                             DropdownMenuItem(
+leadingIcon = { MJRPlainIcon(Icons.Outlined.Delete, MJRAccent.Red) },
                                                 text = {
                                                     Text("Hapus",
                                                         color = Color(
@@ -2290,8 +2693,14 @@ fun PanelFileBrowser(
                         }
                         if (entries.isEmpty()) {
                             item {
-                                Text("Kosong.", color = Color.Gray,
-                                    modifier = Modifier.padding(24.dp))
+                                MJREmptyState(
+                                    title = "Folder kosong",
+                                    icon = Icons.Outlined.FolderOpen,
+                                    accent = MJRAccent.Orange,
+                                    message = "Upload file atau "
+                                        + "buat folder baru dari "
+                                        + "menu di kanan atas."
+                                )
                             }
                         }
                     }
@@ -2303,7 +2712,15 @@ fun PanelFileBrowser(
                             modifier = Modifier.weight(1f))
                         TextButton(onClick = {
                             uploadLauncher.launch(arrayOf("*/*"))
-                        }) { Text("Upload") }
+                        }) {
+                            Icon(
+                                Icons.Outlined.Upload,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Upload")
+                        }
                     }
                 }
                 message?.let {
@@ -2327,7 +2744,7 @@ fun PanelFileBrowser(
             text = {
                 OutlinedTextField(
                     value = promptText, onValueChange = { promptText = it },
-                    label = { Text("Nama") }, singleLine = true,
+                    label = { Text("Nama") }, leadingIcon = { MJRPlainIcon(Icons.Outlined.Label, MJRAccent.Blue) }, singleLine = true,
                     modifier = Modifier.fillMaxWidth())
             },
             confirmButton = {
@@ -2425,7 +2842,26 @@ fun panelFormatSize(bytes: Long): String {
 }
 
 @Composable
-fun CPanelFileManagerScreen(profile: HostProfile, onBack: () -> Unit) {
+fun CPanelFileManagerScreen(
+    store: AppStore,
+    profile: HostProfile,
+    openBrowser: (HostProfile, String?) -> Unit,
+    onBack: () -> Unit
+) {
+    var binaryPrompt by remember {
+        mutableStateOf<Pair<String, String>?>(null)
+    }
+    var creatingFtp by remember {
+        mutableStateOf<HostProfile?>(null)
+    }
+    val matchingProfiles = store.profiles.filter {
+        (it.type == "ftp" || it.isSSH) &&
+            panelHostMatches(it.host, profile.host)
+    }
+    creatingFtp?.let { draft ->
+        ProfileEditorScreen(store, draft) { creatingFtp = null }
+        return
+    }
     val client = remember(profile.id) { CPanelClient(profile) }
     val scope = rememberCoroutineScope()
     var message by remember { mutableStateOf<String?>(null) }
@@ -2473,8 +2909,27 @@ fun CPanelFileManagerScreen(profile: HostProfile, onBack: () -> Unit) {
         PanelFileBrowser(
             title = "File Manager", backend = backend,
             startPath = "public_html", onBack = onBack,
+            fileGuard = { entry, dir ->
+                if (panelIsBinaryOrLarge(entry.name, entry.size)) {
+                    binaryPrompt = entry.name to dir
+                    true
+                } else {
+                    false
+                }
+            },
+            uploadGuard = { name, size, dir ->
+                if (panelIsBinaryOrLarge(name, size) ||
+                    size > 5L * 1024 * 1024
+                ) {
+                    binaryPrompt = name to dir
+                    true
+                } else {
+                    false
+                }
+            },
             extraActions = { entry, dir, reload ->
                 DropdownMenuItem(
+leadingIcon = { MJRPlainIcon(Icons.Outlined.Archive, MJRAccent.Brown) },
                     text = { Text("Kompres ZIP") },
                     onClick = {
                         scope.launch {
@@ -2494,6 +2949,7 @@ fun CPanelFileManagerScreen(profile: HostProfile, onBack: () -> Unit) {
                     entry.name.endsWith(".tar.gz") ||
                     entry.name.endsWith(".tgz")) {
                     DropdownMenuItem(
+leadingIcon = { MJRPlainIcon(Icons.Outlined.Unarchive, MJRAccent.Brown) },
                         text = { Text("Ekstrak di Sini") },
                         onClick = {
                             scope.launch {
@@ -2511,6 +2967,7 @@ fun CPanelFileManagerScreen(profile: HostProfile, onBack: () -> Unit) {
                         })
                 }
                 DropdownMenuItem(
+leadingIcon = { MJRPlainIcon(Icons.Outlined.Lock, MJRAccent.Amber) },
                     text = { Text("Permission 644") },
                     onClick = {
                         scope.launch {
@@ -2527,6 +2984,7 @@ fun CPanelFileManagerScreen(profile: HostProfile, onBack: () -> Unit) {
                         }
                     })
                 DropdownMenuItem(
+leadingIcon = { MJRPlainIcon(Icons.Outlined.Lock, MJRAccent.Amber) },
                     text = { Text("Permission 755") },
                     onClick = {
                         scope.launch {
@@ -2549,23 +3007,143 @@ fun CPanelFileManagerScreen(profile: HostProfile, onBack: () -> Unit) {
                     .padding(16.dp))
         }
     }
+    binaryPrompt?.let { (fileName, dir) ->
+        AlertDialog(
+            onDismissRequest = { binaryPrompt = null },
+            title = { Text("File biner / besar") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        fileName + " tidak diunduh/diunggah lewat " +
+                            "get_file_content cPanel karena jalur " +
+                            "itu teks dan merusak file biner. " +
+                            "Pakai FTP/SFTP ke folder " + dir + ":")
+                    if (matchingProfiles.isEmpty()) {
+                        Text(
+                            "Belum ada profile FTP/SFTP dengan host " +
+                                "cocok (" + profile.host + "). Buat " +
+                                "profile FTP terisi host cPanel ini; " +
+                                "password FTP diisi sendiri di " +
+                                "editor.",
+                            fontSize = 13.sp)
+                    }
+                    matchingProfiles.forEach { target ->
+                        OutlinedButton(
+                            onClick = {
+                                binaryPrompt = null
+                                openBrowser(
+                                    target,
+                                    panelMappedPath(target, dir))
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            MJRPlainIcon(
+                                mjrProfileIconSpec(target.type).first,
+                                mjrProfileIconSpec(target.type).second
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "Buka " + target.name + " (" +
+                                    if (target.type == "ftp") {
+                                        target.ftpModeLabel
+                                    } else {
+                                        "SFTP"
+                                    } + ") di " + dir)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            binaryPrompt = null
+                            creatingFtp = HostProfile(
+                                name = "FTP " + profile.host,
+                                type = "ftp",
+                                host = panelCleanHost(profile.host),
+                                port = 21,
+                                user = profile.user,
+                                path = dir,
+                                ftpMode = "explicit",
+                                ftpProt = "P")
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        MJRPlainIcon(
+                                Icons.Outlined.SwapVert,
+                                MJRAccent.Indigo
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("Buat profile FTP (FTPS eksplisit)…")
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { binaryPrompt = null }) {
+                    Text("Batal")
+                }
+            }
+        )
+    }
 }
 
 @Composable
-fun RemoteBrowserScreen(profile: HostProfile, onBack: () -> Unit) {
-    val backend = remember(profile.id) { panelBackend(profile) }
-    val title = when (profile.type) {
-        "ftp" -> "FTP"
+fun RemoteBrowserScreen(
+    store: AppStore,
+    profile: HostProfile,
+    onBack: () -> Unit,
+    initialPath: String? = null
+) {
+    var current by remember(profile.id) { mutableStateOf(profile) }
+    var tofuPrompt by remember {
+        mutableStateOf<FtpCertTofuException?>(null)
+    }
+    val backend = remember(current) { panelBackend(current) }
+    val title = when (current.type) {
+        "ftp" -> current.ftpModeLabel
         "webdav" -> "WebDAV"
         "s3" -> "S3"
-        else -> profile.name
+        else -> current.name
     }
-    val start = if (profile.type == "s3") {
-        profile.path.trim('/')
-    } else if (profile.path == "/") "" else profile.path
+    val start = initialPath ?: if (current.type == "s3") {
+        current.path.trim('/')
+    } else if (current.path == "/") "" else current.path
     PanelFileBrowser(
-        title = title + " · " + profile.name, backend = backend,
-        startPath = start, onBack = onBack)
+        title = title + " · " + current.name, backend = backend,
+        startPath = start, onBack = onBack,
+        onCertTofu = { tofuPrompt = it })
+    tofuPrompt?.let { prompt ->
+        AlertDialog(
+            onDismissRequest = { tofuPrompt = null },
+            title = {
+                Text(
+                    if (prompt.pinMismatch) {
+                        "Sertifikat FTPS berubah"
+                    } else {
+                        "Sertifikat FTPS tidak terpercaya"
+                    })
+            },
+            text = {
+                Text(
+                    prompt.reason + "\n\nSubjek: " + prompt.subject +
+                        "\nSHA-256:\n" + prompt.fingerprint +
+                        "\n\nPercaya sertifikat ini dan simpan " +
+                        "pin-nya di profile " + current.name + "?")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val updated = current.copy(
+                        ftpCertPin = prompt.fingerprint)
+                    store.upsertProfile(updated)
+                    current = updated
+                    tofuPrompt = null
+                }) { Text("Percaya & simpan pin") }
+            },
+            dismissButton = {
+                TextButton(onClick = { tofuPrompt = null }) {
+                    Text("Batal")
+                }
+            }
+        )
+    }
 }
 
 fun panelBackend(profile: HostProfile): RemoteBackend = when (profile.type) {
@@ -2580,6 +3158,18 @@ suspend fun panelTestConnection(profile: HostProfile): String =
         "directadmin" -> DirectAdminClient(profile).testConnection()
         "plesk" -> PleskClient(profile).testConnection()
         "cloudflare" -> CloudflareClient(profile).testConnection()
+        "ftp" -> withContext(Dispatchers.IO) {
+            val ftp = FTPConnection(profile)
+            try {
+                ftp.connect()
+                val start = if (profile.path == "/") "" else profile.path
+                val entries = ftp.list(start)
+                "Terhubung. " + ftp.tlsInfo + ". " + entries.size +
+                    " item di " + start.ifEmpty { "root" } + "."
+            } finally {
+                ftp.close()
+            }
+        }
         else -> {
             val start = if (profile.type == "s3") profile.path.trim('/')
             else if (profile.path == "/") "" else profile.path
@@ -2867,51 +3457,332 @@ fun s3Backend(profile: HostProfile): RemoteBackend {
     return backend
 }
 
-// MARK: FTP / FTPS implicit port 990
+// MARK: FTP / FTPS (biasa, eksplisit AUTH TLS, implisit 990)
+//
+// Mode eksplisit nyata: connect polos -> banner -> AUTH TLS ->
+// handshake TLS kontrol (validasi sertifikat + hostname; self-signed
+// hanya lewat pin SHA-256 TOFU yang dikonfirmasi user) -> PBSZ 0 ->
+// PROT P (default) / PROT C (hanya pilihan eksplisit user) -> login
+// sesudah TLS. Data channel EPSV/PASV; PROT P = TLS data dengan
+// SSLContext yang sama dengan kontrol supaya session bisa di-reuse
+// (server require_ssl_reuse). Mode eksplisit TIDAK PERNAH turun
+// diam-diam ke plain: AUTH TLS/PROT P ditolak = error jelas.
+
+/** Sertifikat tidak terpercaya dan belum ada pin yang cocok.
+ *  UI menangkap ini, menampilkan fingerprint untuk konfirmasi
+ *  user, menyimpan pin ke profile, lalu mencoba lagi. */
+class FtpCertTofuException(
+    val fingerprint: String,
+    val subject: String,
+    val reason: String,
+    val pinMismatch: Boolean
+) : Exception(
+    (if (pinMismatch) {
+        "Sertifikat FTPS berubah dari pin yang tersimpan. "
+    } else {
+        "Sertifikat FTPS tidak terpercaya (self-signed / tidak " +
+            "valid untuk host ini). "
+    }) + reason + " Subjek: " + subject +
+        " SHA-256: " + fingerprint +
+        " [FTPS_CERT_TOFU fp=" + fingerprint + "]"
+)
+
+private fun ftpCleanHost(raw: String): String {
+    var h = raw.trim()
+    for (prefix in listOf("ftps://", "ftp://", "https://", "http://")) {
+        if (h.startsWith(prefix)) h = h.removePrefix(prefix)
+    }
+    h = h.substringBefore("/")
+    if (h.startsWith("[") && h.contains("]")) {
+        // Literal IPv6 [::1]:21 -> ::1
+        return h.substring(1, h.indexOf(']'))
+    }
+    // host:port hanya bila satu titik dua (bukan IPv6 telanjang).
+    if (h.count { it == ':' } == 1) h = h.substringBeforeLast(":")
+    return h
+}
+
+private fun certSha256(cert: X509Certificate): String =
+    MessageDigest.getInstance("SHA-256").digest(cert.encoded)
+        .joinToString("") { "%02x".format(it) }
+
+private fun certHostnames(cert: X509Certificate): List<String> {
+    val names = mutableListOf<String>()
+    try {
+        cert.subjectAlternativeNames?.forEach { alt ->
+            // alt[0]: 2 = dNSName, 7 = iPAddress
+            val kind = alt.getOrNull(0) as? Int
+            val value = alt.getOrNull(1) as? String
+            if ((kind == 2 || kind == 7) && !value.isNullOrBlank()) {
+                names.add(value.lowercase())
+            }
+        }
+    } catch (_: Exception) {
+    }
+    if (names.isEmpty()) {
+        // Fallback CN dari subject DN.
+        val dn = cert.subjectX500Principal.name
+        val cn = dn.split(",").map { it.trim() }
+            .firstOrNull { it.startsWith("CN=", true) }
+            ?.substring(3)?.trim()?.lowercase()
+        if (!cn.isNullOrBlank()) names.add(cn)
+    }
+    return names
+}
+
+private fun hostnameMatches(host: String, cert: X509Certificate): Boolean {
+    val h = host.lowercase()
+    return certHostnames(cert).any { pattern ->
+        pattern == h || (pattern.startsWith("*.") &&
+            h.endsWith(pattern.substring(1)) &&
+            h.count { it == '.' } == pattern.count { it == '.' })
+    }
+}
+
+/** Trust manager: validasi rantai bawaan + hostname. Gagal validasi
+ *  hanya lolos bila pin SHA-256 leaf cocok persis dengan pin yang
+ *  pernah dikonfirmasi user; selain itu catat untuk prompt TOFU. */
+private class FtpTrustManager(
+    private val host: String,
+    private val pin: String
+) : X509TrustManager {
+    var untrusted: FtpCertTofuException? = null
+    private val delegate: X509TrustManager = run {
+        val factory = TrustManagerFactory.getInstance(
+            TrustManagerFactory.getDefaultAlgorithm())
+        factory.init(null as KeyStore?)
+        factory.trustManagers.filterIsInstance<X509TrustManager>()
+            .first()
+    }
+
+    override fun checkServerTrusted(
+        chain: Array<out X509Certificate>, authType: String
+    ) {
+        val leaf = chain.firstOrNull()
+            ?: throw CertificateException("Server tidak mengirim " +
+                "sertifikat.")
+        val fingerprint = certSha256(leaf)
+        var reason: String? = null
+        try {
+            delegate.checkServerTrusted(chain, authType)
+        } catch (e: CertificateException) {
+            reason = "Rantai sertifikat tidak terpercaya: " +
+                (e.message ?: "validasi gagal") + "."
+        }
+        if (reason == null && !hostnameMatches(host, leaf)) {
+            reason = "Sertifikat tidak berlaku untuk host " + host +
+                " (nama di sertifikat: " +
+                certHostnames(leaf).joinToString(", ")
+                    .ifBlank { "-" } + ")."
+        }
+        if (reason == null) return
+        val savedPin = pin.trim().lowercase()
+            .replace(":", "").replace(" ", "")
+        if (savedPin.isNotEmpty() && savedPin == fingerprint) return
+        val subject = try {
+            leaf.subjectX500Principal.name
+        } catch (_: Exception) {
+            "-"
+        }
+        untrusted = FtpCertTofuException(
+            fingerprint, subject, reason,
+            pinMismatch = savedPin.isNotEmpty())
+        throw CertificateException(reason)
+    }
+
+    override fun checkClientTrusted(
+        chain: Array<out X509Certificate>, authType: String
+    ) {
+        delegate.checkClientTrusted(chain, authType)
+    }
+
+    override fun getAcceptedIssuers(): Array<X509Certificate> =
+        delegate.acceptedIssuers
+}
 
 class FTPConnection(val profile: HostProfile) {
     private var socket: Socket? = null
     private var reader: BufferedReader? = null
     private var writer: OutputStreamWriter? = null
-    val host: String get() = panelCleanHost(profile.host)
-    val port: Int get() =
-        if (profile.port == 22 || profile.port <= 0) 21 else profile.port
+    private var trustManager: FtpTrustManager? = null
+    private var sslContext: SSLContext? = null
 
-    private fun openSocket(targetHost: String, targetPort: Int): Socket {
-        val sock = if (port == 990) {
-            SSLSocketFactory.getDefault()
-                .createSocket(targetHost, targetPort)
-        } else {
-            Socket(targetHost, targetPort)
+    val host: String get() = ftpCleanHost(profile.host)
+    val port: Int get() = profile.resolvedFtpPort
+    val mode: String get() = profile.resolvedFtpMode
+    val prot: String get() = profile.resolvedFtpProt
+
+    /** Ringkasan mode+TLS untuk Tes Koneksi; terisi sesudah connect. */
+    var tlsInfo: String = ""
+        private set
+
+    private fun context(): SSLContext {
+        sslContext?.let { return it }
+        val tm = FtpTrustManager(host, profile.ftpCertPin)
+        trustManager = tm
+        val ctx = SSLContext.getInstance("TLS")
+        ctx.init(null, arrayOf(tm), null)
+        // Cache sesi yang sama untuk kontrol + data: syarat session
+        // reuse di server require_ssl_reuse (vsftpd/ProFTPD).
+        try {
+            ctx.clientSessionContext.sessionCacheSize = 16
+            ctx.clientSessionContext.sessionTimeout = 600
+        } catch (_: Exception) {
         }
-        sock.soTimeout = 60000
-        return sock
+        sslContext = ctx
+        return ctx
     }
 
-    fun connect() {
-        if (profile.apiBase.lowercase() == "ftps" && port != 990) {
-            throw Exception(
-                "FTPS explicit (AUTH TLS) belum didukung; pakai FTPS " +
-                    "implicit port 990 atau FTP biasa port 21.")
+    private fun wrapTls(
+        plain: Socket, targetHost: String, targetPort: Int,
+        what: String
+    ): SSLSocket {
+        val ssl = context().socketFactory.createSocket(
+            plain, targetHost, targetPort, true) as SSLSocket
+        ssl.soTimeout = 60000
+        try {
+            val params = ssl.sslParameters
+            // SNI hanya untuk nama host, bukan literal IP.
+            if (!targetHost.matches(Regex("[0-9.]+")) &&
+                !targetHost.contains(":")
+            ) {
+                params.serverNames =
+                    listOf(javax.net.ssl.SNIHostName(targetHost))
+            }
+            ssl.sslParameters = params
+            val wanted = listOf("TLSv1.3", "TLSv1.2")
+                .filter { it in ssl.supportedProtocols }
+            if (wanted.isNotEmpty()) {
+                ssl.enabledProtocols = wanted.toTypedArray()
+            }
+        } catch (_: Exception) {
         }
-        val sock = openSocket(host, port)
+        ssl.enableSessionCreation = true
+        try {
+            ssl.startHandshake()
+        } catch (e: Exception) {
+            try { ssl.close() } catch (_: Exception) { }
+            trustManager?.untrusted?.let { throw it }
+            throw Exception(
+                what + " gagal: " + (e.message ?: e.javaClass.simpleName) +
+                    ". Mode " + profile.ftpModeLabel +
+                    " tidak diturunkan ke FTP biasa.")
+        }
+        return ssl
+    }
+
+    private fun bindStreams(sock: Socket) {
         socket = sock
         reader = BufferedReader(
             InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
-        writer = OutputStreamWriter(sock.getOutputStream(), Charsets.UTF_8)
-        readReply()
+        writer = OutputStreamWriter(
+            sock.getOutputStream(), Charsets.UTF_8)
+    }
+
+    fun connect() {
+        if (host.isBlank()) {
+            throw Exception("Host FTP masih kosong.")
+        }
+        val plain = Socket()
+        plain.connect(InetSocketAddress(host, port), 20000)
+        plain.soTimeout = 60000
+        when (mode) {
+            "implicit" -> {
+                val ssl = wrapTls(plain, host, port,
+                    "Handshake TLS implisit")
+                bindStreams(ssl)
+                tlsInfo = profile.ftpModeLabel + " · " +
+                    ssl.session.protocol + " · " +
+                    ssl.session.cipherSuite + " · PROT " + prot
+                readBanner()
+                // Implisit: data selalu TLS; PBSZ/PROT dicoba untuk
+                // server yang memintanya, penolakan tidak fatal di
+                // mode ini (beda dengan eksplisit yang wajib).
+                try {
+                    command("PBSZ 0")
+                    command("PROT " + prot)
+                } catch (_: Exception) {
+                }
+            }
+            "explicit" -> {
+                bindStreams(plain)
+                readBanner()
+                val auth = command("AUTH TLS")
+                if (auth.first != 234) {
+                    close()
+                    throw Exception(
+                        "AUTH TLS ditolak server (" + auth.first +
+                            " " + auth.second.trim() + "). Server " +
+                            "ini mungkin hanya FTP biasa atau FTPS " +
+                            "implisit; mode eksplisit tidak " +
+                            "diturunkan diam-diam ke plain. Ganti " +
+                            "mode di profile bila memang mau plain.")
+                }
+                val ssl = wrapTls(plain, host, port,
+                    "Handshake TLS sesudah AUTH TLS")
+                bindStreams(ssl)
+                tlsInfo = profile.ftpModeLabel + " · " +
+                    ssl.session.protocol + " · " +
+                    ssl.session.cipherSuite + " · PROT " + prot
+                val pbsz = command("PBSZ 0")
+                if (pbsz.first != 200) {
+                    close()
+                    throw Exception(
+                        "PBSZ 0 ditolak server (" + pbsz.first + " " +
+                            pbsz.second.trim() + "); FTPS eksplisit " +
+                            "tidak dilanjutkan tanpa PBSZ/PROT.")
+                }
+                val protReply = command("PROT " + prot)
+                if (protReply.first != 200) {
+                    close()
+                    throw Exception(
+                        if (prot == "P") {
+                            "PROT P ditolak server (" +
+                                protReply.first + " " +
+                                protReply.second.trim() + "); data " +
+                                "channel terenkripsi tidak tersedia " +
+                                "dan tidak diturunkan ke PROT C " +
+                                "diam-diam. Pilih PROT C eksplisit " +
+                                "di profile hanya bila data polos " +
+                                "memang diterima."
+                        } else {
+                            "PROT C ditolak server (" +
+                                protReply.first + " " +
+                                protReply.second.trim() + ")."
+                        })
+                }
+            }
+            else -> {
+                bindStreams(plain)
+                tlsInfo = "FTP biasa (tanpa TLS)"
+                readBanner()
+            }
+        }
+        // Login SELALU sesudah TLS pada mode FTPS.
         var reply = command("USER " + profile.user)
         if (reply.first == 331) {
             reply = command("PASS " + profile.password)
         }
         if (reply.first != 230) {
             throw Exception(
-                "Login FTP gagal: " + reply.first + " " + reply.second)
+                "Login " + profile.ftpModeLabel + " gagal: " +
+                    reply.first + " " + reply.second.trim())
         }
+        try { command("OPTS UTF8 ON") } catch (_: Exception) { }
         command("TYPE I")
     }
 
+    private fun readBanner() {
+        val banner = readReply()
+        if (banner.first != 220) {
+            throw Exception(
+                "Banner FTP tidak siap (" + banner.first + " " +
+                    banner.second.trim() + ").")
+        }
+    }
+
     fun close() {
+        try { command("QUIT") } catch (_: Exception) { }
         try { socket?.close() } catch (_: Exception) { }
         socket = null
     }
@@ -2927,6 +3798,10 @@ class FTPConnection(val profile: HostProfile) {
                 if (code != null && line[3] == ' ') {
                     return code to lines.joinToString("\n")
                 }
+            } else if (line.length == 3 &&
+                line.toIntOrNull() != null
+            ) {
+                return line.toInt() to lines.joinToString("\n")
             }
         }
     }
@@ -2938,32 +3813,85 @@ class FTPConnection(val profile: HostProfile) {
         return readReply()
     }
 
-    private fun dataSocket(): Socket {
-        val reply = command("PASV")
-        if (reply.first != 227) {
+    /** Buka socket data polos (EPSV dulu, fallback PASV). TLS data
+     *  dibungkus SESUDAH perintah transfer diterima server, pola
+     *  yang sama dengan FTPSClient Commons Net: server FTPS baru
+     *  accept+handshake data sesudah LIST/RETR/STOR, membungkus
+     *  lebih dulu bisa deadlock. */
+    private fun openDataPlain(): Pair<Socket, Int> {
+        var dataHost = host
+        var dataPort: Int? = null
+        val epsv = try { command("EPSV") } catch (_: Exception) { null }
+        if (epsv != null && epsv.first == 229) {
+            // 229 Entering Extended Passive Mode (|||49152|)
+            val inside = epsv.second.substringAfter("(")
+                .substringBefore(")")
+            val parts = inside.split("|")
+            dataPort = parts.getOrNull(3)?.toIntOrNull()
+        }
+        if (dataPort == null) {
+            val reply = command("PASV")
+            if (reply.first != 227) {
+                throw Exception(
+                    "EPSV dan PASV ditolak server: " + reply.first +
+                        " " + reply.second.trim())
+            }
+            val inside = reply.second.substringAfter("(")
+                .substringBefore(")")
+            val numbers = inside.split(",")
+                .mapNotNull { it.trim().toIntOrNull() }
+            if (numbers.size != 6) {
+                throw Exception("Respons PASV tidak terbaca.")
+            }
+            val pasvHost = numbers.take(4).joinToString(".")
+            dataPort = numbers[4] * 256 + numbers[5]
+            // Server di belakang NAT sering mengumumkan IP privat
+            // di PASV; pakai host kontrol supaya data bisa sampai.
+            val pasvPrivate = pasvHost.startsWith("10.") ||
+                pasvHost.startsWith("192.168.") ||
+                Regex("172\\.(1[6-9]|2[0-9]|3[01])\\.")
+                    .containsMatchIn(pasvHost)
+            dataHost = if (pasvPrivate && pasvHost != host) {
+                host
+            } else {
+                pasvHost
+            }
+        }
+        val sock = Socket()
+        sock.connect(InetSocketAddress(dataHost, dataPort), 20000)
+        sock.soTimeout = 60000
+        return sock to dataPort
+    }
+
+    private fun prepareData(plain: Socket, dataPort: Int): Socket {
+        if (mode == "plain" || prot == "C") return plain
+        return try {
+            wrapTls(plain, host, dataPort, "Data channel TLS")
+        } catch (e: FtpCertTofuException) {
+            throw e
+        } catch (e: Exception) {
             throw Exception(
-                "PASV ditolak server: " + reply.first + " " + reply.second)
+                "Data channel TLS gagal padahal kontrol TLS OK: " +
+                    (e.message ?: e.javaClass.simpleName) +
+                    ". Penyebab umum: server mewajibkan session " +
+                    "reuse (sesi kontrol sudah dipakai ulang di " +
+                    "sini), firewall memblokir port data, atau " +
+                    "PROT P tidak didukung penuh. Tidak " +
+                    "diturunkan ke data polos diam-diam.")
         }
-        val inside = reply.second.substringAfter("(")
-            .substringBefore(")")
-        val numbers = inside.split(",").mapNotNull { it.trim().toIntOrNull() }
-        if (numbers.size != 6) {
-            throw Exception("Respons PASV tidak terbaca.")
-        }
-        val dataHost = numbers.take(4).joinToString(".")
-        val dataPort = numbers[4] * 256 + numbers[5]
-        return openSocket(dataHost, dataPort)
     }
 
     fun list(path: String): List<PanelEntry> {
-        val data = dataSocket()
+        val (plain, dataPort) = openDataPlain()
         val reply = command(if (path.isEmpty()) "LIST" else "LIST " + path)
         if (reply.first !in listOf(125, 150)) {
-            data.close()
+            plain.close()
             throw Exception(
-                "LIST gagal: " + reply.first + " " + reply.second)
+                "LIST gagal: " + reply.first + " " + reply.second.trim())
         }
-        val text = String(data.getInputStream().readBytes(), Charsets.UTF_8)
+        val data = prepareData(plain, dataPort)
+        val text = String(data.getInputStream().readBytes(),
+            Charsets.UTF_8)
         data.close()
         readReply()
         return text.split("\n").mapNotNull { raw ->
@@ -2974,9 +3902,11 @@ class FTPConnection(val profile: HostProfile) {
                 (parts[0].startsWith("d") || parts[0].startsWith("-") ||
                     parts[0].startsWith("l"))) {
                 val name = parts.drop(8).joinToString(" ")
+                    .substringBefore(" -> ")
                 if (name == "." || name == "..") return@mapNotNull null
                 PanelEntry(name, parts[0].startsWith("d"),
-                    parts[4].toLongOrNull() ?: 0)
+                    parts[4].toLongOrNull() ?: 0,
+                    isSymlink = parts[0].startsWith("l"))
             } else if (parts.size >= 4) {
                 PanelEntry(parts.drop(3).joinToString(" "),
                     line.contains("<DIR>"),
@@ -2988,13 +3918,14 @@ class FTPConnection(val profile: HostProfile) {
     }
 
     fun download(path: String): ByteArray {
-        val data = dataSocket()
+        val (plain, dataPort) = openDataPlain()
         val reply = command("RETR " + path)
         if (reply.first !in listOf(125, 150)) {
-            data.close()
+            plain.close()
             throw Exception(
-                "RETR gagal: " + reply.first + " " + reply.second)
+                "RETR gagal: " + reply.first + " " + reply.second.trim())
         }
+        val data = prepareData(plain, dataPort)
         val bytes = data.getInputStream().readBytes()
         data.close()
         readReply()
@@ -3002,19 +3933,21 @@ class FTPConnection(val profile: HostProfile) {
     }
 
     fun upload(path: String, body: ByteArray) {
-        val data = dataSocket()
+        val (plain, dataPort) = openDataPlain()
         val reply = command("STOR " + path)
         if (reply.first !in listOf(125, 150)) {
-            data.close()
+            plain.close()
             throw Exception(
-                "STOR gagal: " + reply.first + " " + reply.second)
+                "STOR gagal: " + reply.first + " " + reply.second.trim())
         }
+        val data = prepareData(plain, dataPort)
         data.getOutputStream().use { it.write(body) }
         data.close()
         val done = readReply()
         if (done.first !in listOf(226, 250)) {
             throw Exception(
-                "Upload FTP gagal: " + done.first + " " + done.second)
+                "Upload FTP gagal: " + done.first + " " +
+                    done.second.trim())
         }
     }
 }
@@ -3040,7 +3973,7 @@ fun ftpBackend(profile: HostProfile): RemoteBackend {
                     if (isDir) "RMD " + path else "DELE " + path)
                 if (reply.first !in listOf(250, 200)) {
                     throw Exception("Hapus FTP gagal: " + reply.first +
-                        " " + reply.second)
+                        " " + reply.second.trim())
                 }
             }
         },
@@ -3049,7 +3982,8 @@ fun ftpBackend(profile: HostProfile): RemoteBackend {
                 val reply = ftp.command("MKD " + path)
                 if (reply.first !in listOf(257, 250)) {
                     throw Exception(
-                        "MKD gagal: " + reply.first + " " + reply.second)
+                        "MKD gagal: " + reply.first + " " +
+                            reply.second.trim())
                 }
             }
         },
@@ -3058,16 +3992,19 @@ fun ftpBackend(profile: HostProfile): RemoteBackend {
                 var reply = ftp.command("RNFR " + from)
                 if (reply.first != 350) {
                     throw Exception(
-                        "RNFR gagal: " + reply.first + " " + reply.second)
+                        "RNFR gagal: " + reply.first + " " +
+                            reply.second.trim())
                 }
                 reply = ftp.command("RNTO " + to)
                 if (reply.first !in listOf(250, 200)) {
                     throw Exception(
-                        "RNTO gagal: " + reply.first + " " + reply.second)
+                        "RNTO gagal: " + reply.first + " " +
+                            reply.second.trim())
                 }
             }
         })
 }
+
 
 // MARK: alat AI panel
 

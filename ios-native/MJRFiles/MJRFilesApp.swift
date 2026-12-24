@@ -6,6 +6,7 @@ import NIOSSH
 import Crypto
 import _CryptoExtras
 import NIOCore
+import NIOPosix
 
 // MARK: - Keyboard
 
@@ -28,7 +29,7 @@ enum ProfileType: String, Codable {
          cloudflare
 }
 
-struct HostProfile: Identifiable, Codable, Equatable {
+struct HostProfile: Identifiable, Codable, Equatable, Hashable {
     var id = UUID().uuidString
     var name: String
     var type: ProfileType
@@ -41,6 +42,109 @@ struct HostProfile: Identifiable, Codable, Equatable {
     var privateKey = ""
     var path = "/"
     var fingerprint = ""
+    // Field v0.3.57 (Server/Jump ala NeoServer). Semua OPSIONAL dan
+    // ber-default nil supaya JSON profiles_v1 lama tetap ter-decode
+    // apa adanya; nilai efektifnya lewat computed property di bawah.
+    // Kredensial (password/privateKey) tetap di Keychain profiles_v1.
+    var bastionId: String? = nil
+    var failoverHost: String? = nil
+    var failoverPort: Int? = nil
+    var failoverBastionId: String? = nil
+    var startupScript: String? = nil
+    var wolMAC: String? = nil
+    var enableMetrics: Bool? = nil
+    var enableContainer: Bool? = nil
+    var containerType: String? = nil   // "docker" | "podman"
+    var agentForwarding: Bool? = nil
+    var privateKeyId: String? = nil
+    var privateKeyName: String? = nil
+    var groupId: String? = nil
+    // Proxy untuk koneksi langsung pertama (hop terluar). Password
+    // proxy ikut tersimpan di Keychain profiles_v1 seperti password
+    // profile, dan tidak pernah dilog.
+    var proxyType: String? = nil   // "none" | "socks5" | "http"
+    var proxyHost: String? = nil
+    var proxyPort: Int? = nil
+    var proxyUser: String? = nil
+    var proxyPassword: String? = nil
+    // tmux auto-attach saat Terminal dibuka. Ini BUKAN Mosh: tetap
+    // SSH/TCP, hanya sesi shell persisten di server.
+    var tmuxAttach: Bool? = nil
+    // FTP/FTPS: mode "plain" | "explicit" (AUTH TLS) | "implicit";
+    // ftpProt "P" (data TLS, default) | "C" (data polos, hanya bila
+    // user memilih eksplisit); ftpCertPin = SHA-256 hex sertifikat
+    // leaf yang dipercaya user (TOFU) untuk self-signed. Semua
+    // opsional: profile lama tanpa field ini tetap ter-decode, mode
+    // efektif diturunkan dari apiBase/port lama (lihat di bawah).
+    var ftpMode: String? = nil
+    var ftpProt: String? = nil
+    var ftpCertPin: String? = nil
+
+    var metricsEnabled: Bool { enableMetrics ?? true }
+    var containerEnabled: Bool { enableContainer ?? true }
+    var resolvedContainerType: String {
+        containerType?.lowercased() == "podman" ? "podman" : "docker"
+    }
+    var containerTypeLabel: String {
+        resolvedContainerType == "podman" ? "Podman" : "Docker"
+    }
+    var hasBastion: Bool {
+        !(bastionId ?? "").trimmingCharacters(in: .whitespaces).isEmpty
+    }
+    // Failover aktif bila ada bastion failover dan/atau host backup.
+    // Port backup sendirian tidak berarti apa-apa (lihat Remote).
+    var resolvedProxyType: String {
+        switch proxyType?.lowercased() {
+        case "socks5": return "socks5"
+        case "http": return "http"
+        default: return "none"
+        }
+    }
+    var hasProxy: Bool {
+        resolvedProxyType != "none"
+            && !(proxyHost ?? "")
+                .trimmingCharacters(in: .whitespaces).isEmpty
+    }
+    var resolvedProxyPort: Int {
+        proxyPort ?? (resolvedProxyType == "socks5" ? 1080 : 8080)
+    }
+    var tmuxAttachEnabled: Bool { tmuxAttach ?? false }
+    // Mode FTP efektif. Profile lama: apiBase "ftps" atau port 990
+    // berarti implicit (perilaku lama), selain itu plain. Mode
+    // eksplisit TIDAK PERNAH diturunkan diam-diam ke plain.
+    var resolvedFtpMode: String {
+        switch ftpMode?.lowercased() {
+        case "explicit": return "explicit"
+        case "implicit": return "implicit"
+        case "plain": return "plain"
+        default:
+            return (apiBase.lowercased() == "ftps" || port == 990)
+                ? "implicit" : "plain"
+        }
+    }
+    var ftpModeLabel: String {
+        switch resolvedFtpMode {
+        case "explicit": return "FTPS eksplisit (AUTH TLS)"
+        case "implicit": return "FTPS implisit"
+        default: return "FTP biasa"
+        }
+    }
+    // PROT C hanya bila user memilihnya eksplisit di editor.
+    var resolvedFtpProt: String {
+        ftpProt?.uppercased() == "C" ? "C" : "P"
+    }
+    var resolvedFtpPort: Int {
+        if port == 22 || port <= 0 {
+            return resolvedFtpMode == "implicit" ? 990 : 21
+        }
+        return port
+    }
+    var hasFailover: Bool {
+        !(failoverBastionId ?? "")
+            .trimmingCharacters(in: .whitespaces).isEmpty
+            || !(failoverHost ?? "")
+                .trimmingCharacters(in: .whitespaces).isEmpty
+    }
 
     var isApi: Bool { type == .api }
     var isCpanel: Bool { type == .cpanel }
@@ -57,7 +161,8 @@ struct HostProfile: Identifiable, Codable, Equatable {
         case .cpanel: return "cPanel · \(user)@\(host)"
         case .directadmin: return "DirectAdmin · \(user)@\(host)"
         case .plesk: return "Plesk · \(host)"
-        case .ftp: return "FTP · \(user)@\(host):\(port)"
+        case .ftp:
+            return "\(ftpModeLabel) · \(user)@\(host):\(resolvedFtpPort)"
         case .webdav: return "WebDAV · \(apiBase)"
         case .s3: return "S3 · \(host)"
         case .cloudflare: return "Cloudflare · API Token"
@@ -65,6 +170,66 @@ struct HostProfile: Identifiable, Codable, Equatable {
         }
         return "\(user)@\(host):\(port)"
     }
+}
+
+// Group server ala NeoServer. Keanggotaan kanonis di
+// HostProfile.groupId (satu server satu group); urutan array groups
+// di Store adalah urutan tampil group.
+struct ServerGroup: Identifiable, Codable, Equatable, Hashable {
+    var id = UUID().uuidString
+    var name: String
+}
+
+// Registry profile global: diisi Store setiap load/save supaya
+// Remote(profile:) bisa me-resolve bastion/failover bastion dari id
+// tanpa mengubah semua call site (SFTP, Terminal, Metrics, Container,
+// Script, AI). Kalau Store belum dibuat, baca langsung profiles_v1.
+enum ProfileRegistry {
+    private static let lock = NSLock()
+    private static var byId: [String: HostProfile] = [:]
+    private static var loaded = false
+
+    static func update(_ profiles: [HostProfile]) {
+        lock.lock()
+        byId = Dictionary(profiles.map { ($0.id, $0) },
+                          uniquingKeysWith: { _, last in last })
+        loaded = true
+        lock.unlock()
+    }
+
+    static func profile(id: String) -> HostProfile? {
+        lock.lock()
+        let cached = byId[id]
+        let wasLoaded = loaded
+        lock.unlock()
+        if let cached { return cached }
+        if wasLoaded { return nil }
+        if let data = Keychain.read("profiles_v1")
+            ?? UserDefaults.standard.data(forKey: "profiles_v1"),
+           let decoded = try? JSONDecoder()
+               .decode([HostProfile].self, from: data) {
+            update(decoded)
+            return profile(id: id)
+        }
+        return nil
+    }
+}
+
+// true bila menjadikan candidateId bastion untuk profileId membentuk
+// siklus (rantai bastion candidate kembali ke profileId atau berputar).
+func bastionWouldCycle(profileId: String, candidateId: String?,
+                       profiles: [HostProfile]) -> Bool {
+    guard let candidateId, !candidateId.isEmpty else { return false }
+    if candidateId == profileId { return true }
+    let byId = Dictionary(profiles.map { ($0.id, $0) },
+                          uniquingKeysWith: { _, last in last })
+    var seen: Set<String> = [profileId]
+    var current: String? = candidateId
+    while let id = current, !id.isEmpty {
+        if !seen.insert(id).inserted { return true }
+        current = byId[id]?.bastionId
+    }
+    return false
 }
 
 struct FileEntry: Identifiable, Equatable {
@@ -320,7 +485,10 @@ enum Keychain {
 }
 
 final class Store: ObservableObject {
+    // Urutan array profiles = urutan server di mana-mana (Server,
+    // Hosts/SFTP, Metrics, Container, Terminal).
     @Published var profiles: [HostProfile] = []
+    @Published var groups: [ServerGroup] = []
     @Published var bookmarks: [Bookmark] = []
     @Published var theme: String = UserDefaults.standard.string(forKey: "theme") ?? "system"
 
@@ -331,6 +499,12 @@ final class Store: ObservableObject {
             ?? UserDefaults.standard.data(forKey: "profiles_v1"),
            let decoded = try? JSONDecoder().decode([HostProfile].self, from: data) {
             profiles = decoded
+        }
+        ProfileRegistry.update(profiles)
+        if let data = UserDefaults.standard.data(forKey: "server_groups_v1"),
+           let decoded = try? JSONDecoder()
+               .decode([ServerGroup].self, from: data) {
+            groups = decoded
         }
         if let data = UserDefaults.standard.data(forKey: "bookmarks_v1"),
            let decoded = try? JSONDecoder().decode([Bookmark].self, from: data) {
@@ -347,9 +521,16 @@ final class Store: ObservableObject {
     }
 
     func saveProfiles() {
+        ProfileRegistry.update(profiles)
         if let data = try? JSONEncoder().encode(profiles) {
             Keychain.write("profiles_v1", data)
             UserDefaults.standard.removeObject(forKey: "profiles_v1")
+        }
+    }
+
+    func saveGroups() {
+        if let data = try? JSONEncoder().encode(groups) {
+            UserDefaults.standard.set(data, forKey: "server_groups_v1")
         }
     }
 
@@ -364,7 +545,88 @@ final class Store: ObservableObject {
 
     func delete(_ profile: HostProfile) {
         profiles.removeAll { $0.id == profile.id }
+        // Bersihkan referensi bastion/failover yang menggantung;
+        // keanggotaan group ikut hilang bersama profile-nya.
+        for i in profiles.indices {
+            if profiles[i].bastionId == profile.id {
+                profiles[i].bastionId = nil
+            }
+            if profiles[i].failoverBastionId == profile.id {
+                profiles[i].failoverBastionId = nil
+            }
+        }
         saveProfiles()
+    }
+
+    // Reorder subset yang sedang tampil (chip group/search): subset
+    // diurut ulang di slot-slot yang memang ditempatinya, profile di
+    // luar subset tidak bergeser.
+    func moveProfiles(subsetIds: [String], from source: IndexSet,
+                      to destination: Int) {
+        var subset = subsetIds.compactMap { id in
+            profiles.first { $0.id == id }
+        }
+        guard subset.count == subsetIds.count else { return }
+        subset.move(fromOffsets: source, toOffset: destination)
+        var iterator = subset.makeIterator()
+        let subsetSet = Set(subsetIds)
+        profiles = profiles.map { profile in
+            subsetSet.contains(profile.id)
+                ? (iterator.next() ?? profile) : profile
+        }
+        saveProfiles()
+    }
+
+    func upsertGroup(_ group: ServerGroup) {
+        if let i = groups.firstIndex(where: { $0.id == group.id }) {
+            groups[i] = group
+        } else {
+            groups.append(group)
+        }
+        saveGroups()
+    }
+
+    func deleteGroup(_ group: ServerGroup) {
+        groups.removeAll { $0.id == group.id }
+        for i in profiles.indices where profiles[i].groupId == group.id {
+            profiles[i].groupId = nil
+        }
+        saveGroups()
+        saveProfiles()
+    }
+
+    func moveGroups(subsetIds: [String], from source: IndexSet,
+                    to destination: Int) {
+        var subset = subsetIds.compactMap { id in
+            groups.first { $0.id == id }
+        }
+        guard subset.count == subsetIds.count else { return }
+        subset.move(fromOffsets: source, toOffset: destination)
+        var iterator = subset.makeIterator()
+        let subsetSet = Set(subsetIds)
+        groups = groups.map { group in
+            subsetSet.contains(group.id)
+                ? (iterator.next() ?? group) : group
+        }
+        saveGroups()
+    }
+
+    // Checklist anggota group: yang dicentang masuk group ini
+    // (pindah dari group lain bila ada), anggota lama yang tidak
+    // dicentang keluar group.
+    func assignGroupMembers(groupId: String, memberIds: Set<String>) {
+        for i in profiles.indices where profiles[i].isSSH {
+            if memberIds.contains(profiles[i].id) {
+                profiles[i].groupId = groupId
+            } else if profiles[i].groupId == groupId {
+                profiles[i].groupId = nil
+            }
+        }
+        saveProfiles()
+    }
+
+    func groupMembers(_ groupId: String) -> [HostProfile] {
+        profiles.filter { $0.groupId == groupId }
     }
 
     func saveBookmarks() {
@@ -386,8 +648,42 @@ final class Store: ObservableObject {
 
 enum RemoteError: LocalizedError {
     case message(String)
+    // Jenis kegagalan koneksi SSH menentukan failover: hanya
+    // network/timeout/channel yang boleh failover; auth, host key,
+    // dan private key tidak (jalur cadangan akan gagal sama persis
+    // atau menyembunyikan masalah keamanan).
+    case authentication(String)
+    case hostKey(String)
+    case privateKey(String)
+    case configuration(String)
+    case network(String)
+
     var errorDescription: String? {
-        switch self { case .message(let m): return m }
+        switch self {
+        case .message(let m), .authentication(let m), .hostKey(let m),
+             .privateKey(let m), .configuration(let m), .network(let m):
+            return m
+        }
+    }
+
+    var allowsFailover: Bool {
+        switch self {
+        case .authentication, .hostKey, .privateKey: return false
+        case .message, .configuration, .network: return true
+        }
+    }
+
+    // Bungkus ulang dengan konteks hop/jalur tanpa mengubah jenisnya.
+    func prefixed(_ prefix: String) -> RemoteError {
+        let text = prefix + (errorDescription ?? "")
+        switch self {
+        case .message: return .message(text)
+        case .authentication: return .authentication(text)
+        case .hostKey: return .hostKey(text)
+        case .privateKey: return .privateKey(text)
+        case .configuration: return .configuration(text)
+        case .network: return .network(text)
+        }
     }
 }
 
@@ -399,15 +695,31 @@ final class HostKeyPinValidator: NIOSSHClientServerAuthenticationDelegate,
     @unchecked Sendable {
     private let storeKey: String
     private let expected: String
+    private let endpoint: String
 
-    init(profile: HostProfile) {
-        storeKey = Self.storeKey(profile)
-        expected = profile.fingerprint
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+    convenience init(profile: HostProfile) {
+        self.init(profile: profile, host: profile.host, port: profile.port)
+    }
+
+    // Validator per endpoint: tiap hop bastion dan endpoint failover
+    // punya pin sendiri (key menyertakan host:port). Fingerprint
+    // manual di profile hanya berlaku untuk endpoint utamanya;
+    // endpoint lain (mis. host backup) TOFU ke pin endpoint itu.
+    init(profile: HostProfile, host: String, port: Int) {
+        storeKey = Self.storeKey(host: host, port: port)
+        endpoint = "\(host):\(port)"
+        expected = (host == profile.host && port == profile.port)
+            ? profile.fingerprint
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            : ""
+    }
+
+    static func storeKey(host: String, port: Int) -> String {
+        "hostkey_pin_\(host)_\(port)"
     }
 
     static func storeKey(_ profile: HostProfile) -> String {
-        "hostkey_pin_\(profile.host)_\(profile.port)"
+        storeKey(host: profile.host, port: profile.port)
     }
 
     static func storedFingerprint(_ profile: HostProfile) -> String {
@@ -444,16 +756,465 @@ final class HostKeyPinValidator: NIOSSHClientServerAuthenticationDelegate,
             if pinned == fingerprint || pinned == presented {
                 validationCompletePromise.succeed(())
             } else {
-                validationCompletePromise.fail(RemoteError.message(
-                    "Host key server berubah (sekarang \(fingerprint)). "
-                    + "Kalau VM memang baru ter-replace, hapus pin lama di "
-                    + "Settings > Known Hosts, lalu sambung lagi."))
+                validationCompletePromise.fail(RemoteError.hostKey(
+                    "Host key \(endpoint) berubah (sekarang "
+                    + "\(fingerprint)). Kalau VM memang baru ter-replace, "
+                    + "hapus pin lama di Settings > Known Hosts, lalu "
+                    + "sambung lagi."))
             }
         } else {
             UserDefaults.standard.set(fingerprint, forKey: storeKey)
             validationCompletePromise.succeed(())
         }
     }
+}
+
+// MARK: - Proxy SOCKS5 / HTTP CONNECT (hop terluar)
+//
+// Citadel 0.12.1 mengekspos SSHClient.connect(on:settings:) untuk
+// channel yang sudah tersambung (mis. lewat proxy). Handler ini
+// melakukan handshake proxy di channel NIO mentah, menahan semua
+// byte sampai tunnel terbuka, lalu menyerahkan channel ke Citadel.
+//
+// Byte sisa sesudah reply proxy (banner SSH server bisa tiba dalam
+// paket yang sama) TIDAK dibuang: ditahan sebagai leftover dan baru
+// diteruskan ke pipeline sesudah handler SSH terbukti terpasang,
+// ditandai write outbound pertama dari SSH client (banner client).
+// Sesudah leftover terkirim handler melepas dirinya dari pipeline.
+struct ProxyConfig {
+    let type: String   // "socks5" | "http"
+    let host: String
+    let port: Int
+    let user: String
+    let password: String
+
+    var label: String {
+        (type == "socks5" ? "Proxy SOCKS5 " : "Proxy HTTP CONNECT ")
+            + "\(host):\(port)"
+    }
+
+    init?(profile: HostProfile) {
+        guard profile.hasProxy else { return nil }
+        type = profile.resolvedProxyType
+        host = (profile.proxyHost ?? "")
+            .trimmingCharacters(in: .whitespaces)
+        port = profile.resolvedProxyPort
+        user = (profile.proxyUser ?? "")
+            .trimmingCharacters(in: .whitespaces)
+        password = profile.proxyPassword ?? ""
+    }
+}
+
+final class ProxyHandshakeHandler: ChannelInboundHandler,
+    ChannelOutboundHandler, @unchecked Sendable {
+    typealias InboundIn = ByteBuffer
+    typealias InboundOut = ByteBuffer
+    typealias OutboundIn = ByteBuffer
+    typealias OutboundOut = ByteBuffer
+
+    private enum State {
+        case greeting, socksAuth, socksConnect, httpConnect
+        case tunnelOpen      // handshake selesai, leftover ditahan
+        case passthrough     // leftover terkirim, menunggu dilepas
+        case failed
+    }
+
+    private let config: ProxyConfig
+    private let targetHost: String
+    private let targetPort: Int
+    private var state: State
+    private var buffer = ByteBufferAllocator().buffer(capacity: 4096)
+    private var leftover: ByteBuffer?
+    private var readyPromise: EventLoopPromise<Void>?
+    private var timeoutTask: Scheduled<Void>?
+    private weak var handlerContext: ChannelHandlerContext?
+
+    init(config: ProxyConfig, targetHost: String, targetPort: Int) {
+        self.config = config
+        self.targetHost = targetHost
+        self.targetPort = targetPort
+        state = config.type == "socks5" ? .greeting : .httpConnect
+    }
+
+    func attach(eventLoop: EventLoop) {
+        readyPromise = eventLoop.makePromise(of: Void.self)
+    }
+
+    var readyFuture: EventLoopFuture<Void>? { readyPromise?.futureResult }
+
+    func handlerAdded(context: ChannelHandlerContext) {
+        handlerContext = context
+    }
+
+    func channelActive(context: ChannelHandlerContext) {
+        handlerContext = context
+        timeoutTask = context.eventLoop.scheduleTask(in: .seconds(15)) {
+            [weak self] in
+            guard let self, self.state != .tunnelOpen,
+                  self.state != .passthrough, self.state != .failed
+            else { return }
+            self.fail(context, RemoteError.network(
+                "\(self.config.label): timeout handshake proxy "
+                + "(15 detik) ke \(self.targetHost):\(self.targetPort)"))
+            context.close(promise: nil)
+        }
+        switch config.type {
+        case "socks5":
+            // Greeting: VER=5, metode no-auth (+ user/pass bila ada).
+            var greeting: [UInt8] = [0x05, 0x01, 0x00]
+            if !config.user.isEmpty {
+                greeting = [0x05, 0x02, 0x00, 0x02]
+            }
+            send(context, greeting)
+        default:
+            send(context, Array(httpConnectRequest().utf8))
+        }
+        context.fireChannelActive()
+    }
+
+    private func httpConnectRequest() -> String {
+        let authority = targetHost.contains(":")
+            ? "[\(targetHost)]:\(targetPort)"
+            : "\(targetHost):\(targetPort)"
+        var request = "CONNECT \(authority) HTTP/1.1\r\n"
+            + "Host: \(authority)\r\n"
+            + "Proxy-Connection: keep-alive\r\n"
+        if !config.user.isEmpty {
+            let credential = Data(
+                "\(config.user):\(config.password)".utf8)
+                .base64EncodedString()
+            request += "Proxy-Authorization: Basic \(credential)\r\n"
+        }
+        request += "\r\n"
+        return request
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        var incoming = unwrapInboundIn(data)
+        switch state {
+        case .passthrough:
+            context.fireChannelRead(wrapInboundOut(incoming))
+        case .tunnelOpen:
+            // SSH handler belum tentu terpasang; tahan semua byte
+            // sebagai leftover sampai write outbound pertama.
+            if leftover == nil {
+                leftover = incoming
+            } else {
+                leftover!.writeBuffer(&incoming)
+            }
+        case .failed:
+            break
+        default:
+            buffer.writeBuffer(&incoming)
+            process(context)
+        }
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        if state != .tunnelOpen, state != .passthrough,
+           state != .failed {
+            fail(context, RemoteError.network(
+                "\(config.label): proxy menutup koneksi sebelum "
+                + "tunnel ke \(targetHost):\(targetPort) terbuka"))
+        }
+        context.fireChannelInactive()
+    }
+
+    func errorCaught(context: ChannelHandlerContext, error: Error) {
+        if state != .tunnelOpen, state != .passthrough,
+           state != .failed {
+            fail(context, RemoteError.network(
+                "\(config.label): \(error)"))
+        } else {
+            context.fireErrorCaught(error)
+        }
+        context.close(promise: nil)
+    }
+
+    // Write outbound pertama sesudah tunnel terbuka berasal dari
+    // handler SSH Citadel (banner client) — bukti handler SSH sudah
+    // terpasang di pipeline sesudah handler ini. Saat itulah leftover
+    // (banner server) aman diteruskan ke hilir.
+    func write(context: ChannelHandlerContext, data: NIOAny,
+               promise: EventLoopPromise<Void>?) {
+        context.write(data, promise: promise)
+        if state == .tunnelOpen {
+            state = .passthrough
+            if var pending = leftover, pending.readableBytes > 0 {
+                leftover = nil
+                context.fireChannelRead(wrapInboundOut(pending))
+            }
+            // Lepas diri dari pipeline; byte berikutnya mengalir
+            // langsung socket <-> handler SSH.
+            context.eventLoop.execute {
+                context.pipeline.removeHandler(context: context)
+                    .whenFailure { _ in }
+            }
+        }
+    }
+
+    func flush(context: ChannelHandlerContext) {
+        context.flush()
+    }
+
+    private func send(_ context: ChannelHandlerContext,
+                      _ bytes: [UInt8]) {
+        var out = context.channel.allocator.buffer(capacity: bytes.count)
+        out.writeBytes(bytes)
+        context.writeAndFlush(wrapOutboundOut(out), promise: nil)
+    }
+
+    private func fail(_ context: ChannelHandlerContext,
+                      _ error: RemoteError) {
+        guard state != .failed else { return }
+        state = .failed
+        timeoutTask?.cancel()
+        readyPromise?.fail(error)
+        readyPromise = nil
+    }
+
+    private func tunnelOpened(_ context: ChannelHandlerContext) {
+        state = .tunnelOpen
+        timeoutTask?.cancel()
+        if buffer.readableBytes > 0 {
+            leftover = buffer
+        }
+        buffer = context.channel.allocator.buffer(capacity: 0)
+        readyPromise?.succeed(())
+        readyPromise = nil
+    }
+
+    private func peekBytes() -> [UInt8] {
+        buffer.getBytes(at: buffer.readerIndex,
+                        length: buffer.readableBytes) ?? []
+    }
+
+    private func consume(_ count: Int) {
+        buffer.moveReaderIndex(forwardBy: count)
+    }
+
+    private func process(_ context: ChannelHandlerContext) {
+        switch state {
+        case .greeting:
+            let bytes = peekBytes()
+            guard bytes.count >= 2 else { return }
+            guard bytes[0] == 0x05 else {
+                return failAndClose(context, RemoteError.network(
+                    "\(config.label): balasan greeting bukan SOCKS5 "
+                    + "(versi \(bytes[0]))"))
+            }
+            consume(2)
+            switch bytes[1] {
+            case 0x00:
+                state = .socksConnect
+                sendSocksConnect(context)
+                process(context)
+            case 0x02:
+                guard !config.user.isEmpty else {
+                    return failAndClose(context, RemoteError.authentication(
+                        "\(config.label): proxy meminta username/password "
+                        + "tetapi kredensial proxy kosong"))
+                }
+                state = .socksAuth
+                sendSocksAuth(context)
+                process(context)
+            case 0xFF:
+                failAndClose(context, RemoteError.authentication(
+                    "\(config.label): proxy menolak semua metode auth "
+                    + "yang ditawarkan"))
+            default:
+                failAndClose(context, RemoteError.network(
+                    "\(config.label): metode auth SOCKS5 tidak dikenal "
+                    + "(\(bytes[1]))"))
+            }
+        case .socksAuth:
+            let bytes = peekBytes()
+            guard bytes.count >= 2 else { return }
+            consume(2)
+            guard bytes[1] == 0 else {
+                return failAndClose(context, RemoteError.authentication(
+                    "\(config.label): username/password proxy ditolak"))
+            }
+            state = .socksConnect
+            sendSocksConnect(context)
+            process(context)
+        case .socksConnect:
+            let bytes = peekBytes()
+            guard bytes.count >= 4 else { return }
+            guard bytes[0] == 0x05 else {
+                return failAndClose(context, RemoteError.network(
+                    "\(config.label): balasan CONNECT bukan SOCKS5"))
+            }
+            let addressLength: Int
+            switch bytes[3] {
+            case 0x01: addressLength = 4
+            case 0x03:
+                guard bytes.count >= 5 else { return }
+                addressLength = 1 + Int(bytes[4])
+            case 0x04: addressLength = 16
+            default:
+                return failAndClose(context, RemoteError.network(
+                    "\(config.label): tipe alamat balasan SOCKS5 "
+                    + "tidak dikenal (\(bytes[3]))"))
+            }
+            let replyLength = 4 + addressLength + 2
+            guard bytes.count >= replyLength else { return }
+            let replyCode = bytes[1]
+            consume(replyLength)
+            guard replyCode == 0 else {
+                return failAndClose(context, RemoteError.network(
+                    "\(config.label): CONNECT ke "
+                    + "\(targetHost):\(targetPort) ditolak proxy "
+                    + "(SOCKS5 reply \(replyCode): "
+                    + "\(Self.socksReplyMeaning(replyCode)))"))
+            }
+            tunnelOpened(context)
+        case .httpConnect:
+            let bytes = peekBytes()
+            if bytes.count > 65_536 {
+                return failAndClose(context, RemoteError.network(
+                    "\(config.label): header balasan CONNECT terlalu "
+                    + "besar tanpa akhir header"))
+            }
+            guard let headerEnd = Self.headerTerminatorIndex(bytes)
+            else { return }
+            let header = String(
+                decoding: bytes[..<headerEnd], as: UTF8.self)
+            let statusLine = header.split(separator: "\r\n").first
+                .map(String.init) ?? ""
+            let fields = statusLine.split(separator: " ")
+            let statusCode = fields.count >= 2 ? Int(fields[1]) : nil
+            consume(headerEnd + 4)
+            switch statusCode {
+            case 200:
+                tunnelOpened(context)
+            case 407:
+                failAndClose(context, RemoteError.authentication(
+                    "\(config.label): proxy meminta auth / kredensial "
+                    + "proxy ditolak (HTTP 407)"))
+            default:
+                failAndClose(context, RemoteError.network(
+                    "\(config.label): CONNECT ke "
+                    + "\(targetHost):\(targetPort) gagal: "
+                    + (statusLine.isEmpty ? "balasan tidak dikenal"
+                                          : statusLine)))
+            }
+        case .tunnelOpen, .passthrough, .failed:
+            break
+        }
+    }
+
+    private func failAndClose(_ context: ChannelHandlerContext,
+                              _ error: RemoteError) {
+        fail(context, error)
+        context.close(promise: nil)
+    }
+
+    private func sendSocksAuth(_ context: ChannelHandlerContext) {
+        // RFC 1929: VER=1, ULEN, user, PLEN, password.
+        let user = Array(config.user.utf8.prefix(255))
+        let password = Array(config.password.utf8.prefix(255))
+        var bytes: [UInt8] = [0x01, UInt8(user.count)]
+        bytes += user
+        bytes.append(UInt8(password.count))
+        bytes += password
+        send(context, bytes)
+    }
+
+    private func sendSocksConnect(_ context: ChannelHandlerContext) {
+        var bytes: [UInt8] = [0x05, 0x01, 0x00]
+        if let ipv4 = Self.parseIPv4(targetHost) {
+            bytes.append(0x01)
+            bytes += ipv4
+        } else {
+            // Nama host (dan literal lain) dikirim sebagai domain;
+            // resolusi dilakukan proxy, bukan HP.
+            let domain = Array(targetHost.utf8.prefix(255))
+            bytes.append(0x03)
+            bytes.append(UInt8(domain.count))
+            bytes += domain
+        }
+        bytes.append(UInt8((targetPort >> 8) & 0xFF))
+        bytes.append(UInt8(targetPort & 0xFF))
+        send(context, bytes)
+    }
+
+    private static func parseIPv4(_ host: String) -> [UInt8]? {
+        let parts = host.split(separator: ".")
+        guard parts.count == 4 else { return nil }
+        var bytes: [UInt8] = []
+        for part in parts {
+            guard let value = UInt8(part) else { return nil }
+            bytes.append(value)
+        }
+        return bytes
+    }
+
+    private static func headerTerminatorIndex(
+        _ bytes: [UInt8]) -> Int? {
+        guard bytes.count >= 4 else { return nil }
+        for index in 0...(bytes.count - 4)
+        where bytes[index] == 0x0D && bytes[index + 1] == 0x0A
+            && bytes[index + 2] == 0x0D && bytes[index + 3] == 0x0A {
+            return index
+        }
+        return nil
+    }
+
+    private static func socksReplyMeaning(_ code: UInt8) -> String {
+        switch code {
+        case 1: return "kegagalan umum proxy"
+        case 2: return "koneksi tidak diizinkan aturan proxy"
+        case 3: return "jaringan tujuan tidak terjangkau"
+        case 4: return "host tujuan tidak terjangkau"
+        case 5: return "koneksi ditolak tujuan"
+        case 6: return "TTL kedaluwarsa"
+        case 7: return "perintah tidak didukung proxy"
+        case 8: return "tipe alamat tidak didukung proxy"
+        default: return "kode tidak dikenal"
+        }
+    }
+}
+
+// Buka channel TCP ke proxy, selesaikan handshake, kembalikan channel
+// siap diserahkan ke SSHClient.connect(on:settings:).
+func connectViaProxy(
+    _ config: ProxyConfig, targetHost: String, targetPort: Int
+) async throws -> Channel {
+    guard (1...65535).contains(config.port) else {
+        throw RemoteError.configuration(
+            "\(config.label): port proxy tidak valid")
+    }
+    let handler = ProxyHandshakeHandler(
+        config: config, targetHost: targetHost, targetPort: targetPort)
+    let bootstrap = ClientBootstrap(
+        group: MultiThreadedEventLoopGroup.singleton)
+        .channelOption(ChannelOptions.connectTimeout,
+                       value: .seconds(15))
+        .channelInitializer { channel in
+            handler.attach(eventLoop: channel.eventLoop)
+            return channel.pipeline.addHandler(handler)
+        }
+    let channel: Channel
+    do {
+        channel = try await bootstrap
+            .connect(host: config.host, port: config.port).get()
+    } catch {
+        throw RemoteError.network(
+            "\(config.label): tidak bisa menyambung ke proxy: \(error)")
+    }
+    guard let ready = handler.readyFuture else {
+        _ = channel.close()
+        throw RemoteError.network(
+            "\(config.label): handshake proxy tidak terpasang")
+    }
+    do {
+        try await ready.get()
+    } catch {
+        _ = channel.close()
+        throw error
+    }
+    return channel
 }
 
 enum PathCheckKind { case any, file, dir }
@@ -471,6 +1232,14 @@ struct PathCheck {
 final class Remote {
     let profile: HostProfile
     private var ssh: SSHClient?
+    // Client bastion tiap hop harus tetap hidup selama client target
+    // dipakai: channel direct-tcpip target menumpang koneksi bastion.
+    // Pemakai connectSSH langsung (Terminal) wajib menahan Remote ini.
+    private var hopClients: [SSHClient] = []
+    // Jalur yang benar-benar dipakai koneksi terakhir, mis.
+    // "Utama: Bastion host:22 → Target 10.0.0.5:22" atau
+    // "Failover: ... (utama gagal: ...)". Untuk status/log UI.
+    private(set) var lastRouteDescription: String?
 
     init(profile: HostProfile) { self.profile = profile }
 
@@ -487,12 +1256,13 @@ final class Remote {
             ?? value
     }
 
-    private func api(_ method: String, _ path: String, body: Data? = nil, isJSON: Bool = false) async throws -> Data {
+    private func api(_ method: String, _ path: String, body: Data? = nil, isJSON: Bool = false, timeout: TimeInterval = 60) async throws -> Data {
         guard let url = URL(string: cleanBase + path) else {
             throw RemoteError.message("URL tidak valid")
         }
         var req = URLRequest(url: url)
         req.httpMethod = method
+        req.timeoutInterval = timeout
         req.setValue("Bearer \(profile.apiToken)", forHTTPHeaderField: "Authorization")
         if isJSON {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -526,32 +1296,339 @@ final class Remote {
         return token
     }
 
-    private func authMethod() throws -> SSHAuthenticationMethod {
-        let key = profile.privateKey.trimmingCharacters(in: .whitespacesAndNewlines)
+    // Auth per profile: tiap hop bastion login dengan kredensial
+    // profile bastion itu sendiri, target dengan kredensial target.
+    private func authMethod(for hop: HostProfile) throws
+        -> SSHAuthenticationMethod {
+        let key = hop.privateKey
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         if !key.isEmpty {
             if let ed = try? Curve25519.Signing.PrivateKey(sshEd25519: key) {
-                return .ed25519(username: profile.user, privateKey: ed)
+                return .ed25519(username: hop.user, privateKey: ed)
             }
             if let rsa = try? Insecure.RSA.PrivateKey(sshRsa: key) {
-                return .rsa(username: profile.user, privateKey: rsa)
+                return .rsa(username: hop.user, privateKey: rsa)
             }
-            throw RemoteError.message(
-                "Private key tidak terbaca: pakai format OpenSSH ed25519/RSA tanpa passphrase")
+            throw RemoteError.privateKey(
+                "Private key \(hop.name) tidak terbaca: pakai format "
+                + "OpenSSH ed25519/RSA tanpa passphrase")
         }
-        return .passwordBased(username: profile.user, password: profile.password)
+        return .passwordBased(username: hop.user, password: hop.password)
+    }
+
+    func close() async {
+        let target = ssh
+        ssh = nil
+        let hops = hopClients
+        hopClients = []
+        try? await target?.close()
+        for hop in hops.reversed() { try? await hop.close() }
+    }
+
+    // Satu jalur koneksi: endpoint target + bastion (boleh berantai
+    // lewat bastionId milik bastion itu sendiri).
+    private struct SSHRoute {
+        let host: String
+        let port: Int
+        let bastionId: String?
+    }
+
+    private var primaryRoute: SSHRoute {
+        SSHRoute(host: profile.host, port: profile.port,
+                 bastionId: profile.bastionId)
+    }
+
+    // Makna failover persis seperti keterangan di ProfileEditor:
+    // host backup kosong = host+port utama yang sama tetapi lewat
+    // bastion failover; host backup terisi = host itu dengan port
+    // backup (kosong = 22), lewat bastion failover bila dipilih.
+    private var failoverRoute: SSHRoute {
+        let backupHost = (profile.failoverHost ?? "")
+            .trimmingCharacters(in: .whitespaces)
+        if backupHost.isEmpty {
+            return SSHRoute(host: profile.host, port: profile.port,
+                            bastionId: profile.failoverBastionId)
+        }
+        return SSHRoute(host: backupHost,
+                        port: profile.failoverPort ?? 22,
+                        bastionId: profile.failoverBastionId)
+    }
+
+    // Deskripsi jalur untuk error/status, di-resolve dari registry
+    // tanpa menyambung. Rantai yang putus/siklus disebut apa adanya.
+    private func routeDescription(_ route: SSHRoute) -> String {
+        var chain: [String] = []
+        var seen: Set<String> = [profile.id]
+        var bastionId = route.bastionId
+        while let id = bastionId,
+              !id.trimmingCharacters(in: .whitespaces).isEmpty {
+            if !seen.insert(id).inserted {
+                chain.append("(siklus bastion)")
+                break
+            }
+            guard let bastion = ProfileRegistry.profile(id: id) else {
+                chain.append("(bastion tidak ditemukan)")
+                break
+            }
+            chain.append("\(bastion.name) \(bastion.host):\(bastion.port)")
+            bastionId = bastion.bastionId
+        }
+        chain.append("\(profile.name) \(route.host):\(route.port)")
+        if let proxy = ProxyConfig(profile: profile) {
+            chain.insert(proxy.label, at: 0)
+        }
+        return chain.joined(separator: " → ")
     }
 
     func connectSSH() async throws -> SSHClient {
         if let ssh, ssh.isConnected { return ssh }
-        let method = try authMethod()
-        let settings = SSHClientSettings(
-            host: profile.host,
-            port: profile.port,
+        if ssh != nil || !hopClients.isEmpty { await close() }
+        let primary = primaryRoute
+        do {
+            let result = try await connectRoute(
+                target: profile, route: primary,
+                visited: [profile.id],
+                proxy: ProxyConfig(profile: profile),
+                deadline: Date().addingTimeInterval(30))
+            ssh = result.client
+            hopClients = result.hops
+            lastRouteDescription = "Utama: " + routeDescription(primary)
+            return result.client
+        } catch let primaryError as RemoteError {
+            guard profile.hasFailover, primaryError.allowsFailover else {
+                throw primaryError.prefixed(
+                    "Koneksi utama gagal [\(routeDescription(primary))]: ")
+            }
+            let backup = failoverRoute
+            do {
+                let result = try await connectRoute(
+                    target: profile, route: backup,
+                    visited: [profile.id],
+                    proxy: ProxyConfig(profile: profile),
+                    deadline: Date().addingTimeInterval(30))
+                ssh = result.client
+                hopClients = result.hops
+                lastRouteDescription = "Failover: "
+                    + routeDescription(backup)
+                    + " (utama gagal: "
+                    + (primaryError.errorDescription ?? "") + ")"
+                return result.client
+            } catch let backupError as RemoteError {
+                throw RemoteError.network(
+                    "Koneksi utama gagal [\(routeDescription(primary))]: "
+                    + (primaryError.errorDescription ?? "")
+                    + "; failover juga gagal "
+                    + "[\(routeDescription(backup))]: "
+                    + (backupError.errorDescription ?? ""))
+            }
+        }
+    }
+
+    // Sambung satu jalur. Tanpa bastion: SSHClient.connect langsung.
+    // Dengan bastion: sambung rantai bastion dulu (rekursif, auth +
+    // host key TOFU per hop), lalu bastionClient.jump(to:) membuka
+    // channel direct-tcpip ke target dan handshake SSH di atasnya.
+    // Semua kegagalan keluar sebagai RemoteError berjenis, kecuali
+    // CancellationError yang diteruskan apa adanya.
+    // Proxy hanya untuk koneksi langsung pertama (hop terluar):
+    // diteruskan turun rekursi bastion dan dipakai di satu-satunya
+    // connect langsung; hop jump berikutnya lewat direct-tcpip.
+    private func connectRoute(
+        target: HostProfile, route: SSHRoute,
+        visited: Set<String>, proxy: ProxyConfig?, deadline: Date
+    ) async throws -> (client: SSHClient, hops: [SSHClient]) {
+        let host = route.host.trimmingCharacters(in: .whitespaces)
+        guard !host.isEmpty else {
+            throw RemoteError.configuration(
+                "Host \(target.name) kosong")
+        }
+        guard (1...65535).contains(route.port) else {
+            throw RemoteError.configuration(
+                "Port \(target.name) tidak valid: \(route.port)")
+        }
+        let bastionId = (route.bastionId ?? "")
+            .trimmingCharacters(in: .whitespaces)
+        if bastionId.isEmpty {
+            let client = try await connectHop(
+                target: target, host: host, port: route.port,
+                via: nil, proxy: proxy, deadline: deadline)
+            return (client, [])
+        }
+        if visited.contains(bastionId) {
+            throw RemoteError.configuration(
+                "Rantai bastion \(target.name) membentuk siklus")
+        }
+        guard let bastion = ProfileRegistry.profile(id: bastionId) else {
+            throw RemoteError.configuration(
+                "Bastion untuk \(target.name) tidak ditemukan "
+                + "(mungkin sudah dihapus); pilih bastion lain di "
+                + "editor server")
+        }
+        guard bastion.isSSH else {
+            throw RemoteError.configuration(
+                "Bastion \(bastion.name) bukan profile SSH/SFTP")
+        }
+        let bastionRoute = SSHRoute(host: bastion.host,
+                                    port: bastion.port,
+                                    bastionId: bastion.bastionId)
+        let upstream: (client: SSHClient, hops: [SSHClient])
+        do {
+            upstream = try await connectRoute(
+                target: bastion, route: bastionRoute,
+                visited: visited.union([bastionId]),
+                proxy: proxy, deadline: deadline)
+        } catch let error as RemoteError {
+            throw error.prefixed("Bastion \(bastion.name): ")
+        }
+        do {
+            let client = try await connectHop(
+                target: target, host: host, port: route.port,
+                via: upstream.client, proxy: nil, deadline: deadline)
+            return (client, upstream.hops + [upstream.client])
+        } catch {
+            // Jump gagal: tutup rantai bastion supaya tidak bocor
+            // sebelum failover dicoba dari awal.
+            try? await upstream.client.close()
+            for hop in upstream.hops.reversed() {
+                try? await hop.close()
+            }
+            throw error
+        }
+    }
+
+    private func connectHop(
+        target: HostProfile, host: String, port: Int,
+        via bastionClient: SSHClient?, proxy: ProxyConfig?,
+        deadline: Date
+    ) async throws -> SSHClient {
+        let method = try authMethod(for: target)
+        let remaining = deadline.timeIntervalSinceNow
+        guard remaining > 1 else {
+            throw RemoteError.network(
+                "Timeout menyambung \(target.name) \(host):\(port) "
+                + "(batas jalur 30 detik)")
+        }
+        var settings = SSHClientSettings(
+            host: host,
+            port: port,
             authenticationMethod: { method },
-            hostKeyValidator: .custom(HostKeyPinValidator(profile: profile)))
-        let client = try await SSHClient.connect(to: settings)
-        ssh = client
-        return client
+            hostKeyValidator: .custom(HostKeyPinValidator(
+                profile: target, host: host, port: port)))
+        settings.connectTimeout = .seconds(
+            Int64(max(1, min(15, remaining))))
+        let started = Date()
+        do {
+            return try await withConnectTimeout(
+                seconds: min(15, remaining),
+                label: "\(target.name) \(host):\(port)"
+            ) {
+                if let bastionClient {
+                    return try await bastionClient.jump(to: settings)
+                }
+                if let proxy {
+                    let channel = try await connectViaProxy(
+                        proxy, targetHost: host, targetPort: port)
+                    do {
+                        return try await SSHClient.connect(
+                            on: channel, settings: settings)
+                    } catch {
+                        _ = channel.close()
+                        throw error
+                    }
+                }
+                return try await SSHClient.connect(to: settings)
+            }
+        } catch let error as RemoteError {
+            throw error
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw Self.classifyConnectError(
+                error, target: target, host: host, port: port,
+                elapsed: Date().timeIntervalSince(started),
+                viaBastion: bastionClient != nil)
+        }
+    }
+
+    // Petakan error Citadel/NIOSSH/NIO ke jenis failover. Auth yang
+    // ditolak server datang cepat sebagai allAuthenticationOptionsFailed;
+    // marker AuthenticationFailed dari Citadel adalah timer handshake
+    // 10 detiknya, jadi yang datang lambat (>= 9 dtk) diperlakukan
+    // sebagai timeout network, yang cepat sebagai penolakan auth.
+    private static func classifyConnectError(
+        _ error: Error, target: HostProfile, host: String, port: Int,
+        elapsed: TimeInterval, viaBastion: Bool
+    ) -> RemoteError {
+        let raw = "\(error)"
+        let lower = raw.lowercased()
+        let whereText = viaBastion
+            ? "jump ke \(target.name) \(host):\(port)"
+            : "\(target.name) \(host):\(port)"
+        if lower.contains("allauthenticationoptionsfailed")
+            || lower.contains("permission denied")
+            || lower.contains("authentication failed") {
+            return .authentication(
+                "Auth \(whereText) ditolak (user/password/key salah): "
+                + raw)
+        }
+        if lower.contains("authenticationfailed") {
+            if elapsed >= 9 {
+                return .network(
+                    "Timeout handshake SSH \(whereText) "
+                    + "(\(Int(elapsed)) detik): " + raw)
+            }
+            return .authentication(
+                "Auth \(whereText) ditolak (user/password/key salah): "
+                + raw)
+        }
+        // Sisanya network/timeout/channel: connectTimeout, refused,
+        // DNS, channelCreationFailed (direct-tcpip ditolak bastion),
+        // Disconnected, dsb. — semuanya boleh failover.
+        return .network("Gagal menyambung \(whereText): " + raw)
+    }
+
+    // Timeout keras per hop: Citadel connectTimeout hanya menutup
+    // TCP connect langsung, bukan handshake/jump. Yang kalah balapan
+    // ditutup begitu akhirnya tersambung supaya tidak bocor.
+    private func withConnectTimeout(
+        seconds: TimeInterval, label: String,
+        operation: @escaping () async throws -> SSHClient
+    ) async throws -> SSHClient {
+        final class Box: @unchecked Sendable {
+            let lock = NSLock()
+            var continuation: CheckedContinuation<SSHClient, Error>?
+            var finished = false
+            func resume(_ result: Result<SSHClient, Error>) {
+                lock.lock()
+                if finished {
+                    lock.unlock()
+                    if case .success(let late) = result {
+                        Task.detached { try? await late.close() }
+                    }
+                    return
+                }
+                finished = true
+                let pending = continuation
+                continuation = nil
+                lock.unlock()
+                pending?.resume(with: result)
+            }
+        }
+        let box = Box()
+        return try await withCheckedThrowingContinuation { continuation in
+            box.continuation = continuation
+            Task.detached {
+                do { box.resume(.success(try await operation())) }
+                catch { box.resume(.failure(error)) }
+            }
+            Task.detached {
+                try? await Task.sleep(
+                    nanoseconds: UInt64(max(1, seconds) * 1_000_000_000))
+                box.resume(.failure(RemoteError.network(
+                    "Timeout menyambung \(label) "
+                    + "(\(Int(seconds)) detik)")))
+            }
+        }
     }
 
     func list(_ path: String) async throws -> [FileEntry] {
@@ -1235,10 +2312,18 @@ final class Remote {
     // Jalankan perintah shell lewat jalur yang sesuai mode akun:
     // API lewat /api/exec, SFTP/VPS lewat SSH. run() saja selalu SSH,
     // jadi akun API murni akan gagal di sini.
-    func execRemote(_ command: String) async throws -> String {
+    func execRemote(_ command: String,
+                    timeout: TimeInterval = 60) async throws -> String {
         if profile.isApi {
-            let body = try JSONSerialization.data(withJSONObject: ["command": command])
-            let data = try await api("POST", "/api/exec", body: body, isJSON: true)
+            // /api/exec backend: timeout default 120 dtk, maks 600;
+            // minta eksplisit supaya pencarian lama tidak dipotong
+            // default backend maupun URLSession.
+            let body = try JSONSerialization.data(withJSONObject: [
+                "command": command,
+                "timeout": Int(timeout) + 10,
+            ])
+            let data = try await api("POST", "/api/exec", body: body,
+                                     isJSON: true, timeout: timeout)
             return String(data: data, encoding: .utf8) ?? "OK"
         }
         return try await run(command)

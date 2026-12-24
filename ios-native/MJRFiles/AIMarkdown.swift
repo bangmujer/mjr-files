@@ -248,8 +248,10 @@ struct AIMarkdownView: View {
         case .quote(let t):
             HStack(alignment: .top, spacing: 9) {
                 RoundedRectangle(cornerRadius: 2)
-                    .fill(Color.blue.opacity(0.55))
+                    .fill(Color.primary.opacity(0.35))
                     .frame(width: 3)
+                MJRPlainIcon(systemName: "text.quote",
+                             accent: MJRAccent.purple, size: 14)
                 AIParagraphView(text: t)
                     .foregroundStyle(Color.primary.opacity(0.72))
                     .italic()
@@ -359,7 +361,7 @@ struct AICollapsibleMarkdownView: View {
                             .font(.caption2.bold())
                     }
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Color.blue)
+                    .foregroundStyle(Color.primary)
                 }
                 .buttonStyle(.plain)
             }
@@ -431,7 +433,16 @@ struct AICodeBlockView: View {
     @State var copied = false
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
+            HStack(spacing: 6) {
+                ZStack(alignment: .bottomTrailing) {
+                    Image(systemName: "chevron.left.forwardslash.chevron.right")
+                        .font(.system(size: 12, weight: .light))
+                        .foregroundStyle(Color.white)
+                    Circle().fill(MJRAccent.indigo)
+                        .frame(width: 5, height: 5)
+                        .offset(x: 2, y: 2)
+                }
+                .accessibilityHidden(true)
                 Text(language.isEmpty ? "kode" : language)
                     .font(.caption.bold().monospaced())
                     .foregroundStyle(Color.white.opacity(0.75))
@@ -598,7 +609,7 @@ struct AIChatImageView: View {
 
     private var placeholder: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Label("Gambar gagal dimuat", systemImage: "photo.badge.exclamationmark")
+            Label("Gambar gagal dimuat", systemImage: "exclamationmark.triangle")
                 .font(.subheadline.bold())
                 .foregroundStyle(.secondary)
             if !alt.isEmpty {

@@ -11,6 +11,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -113,17 +115,12 @@ private fun displayName(context: android.content.Context, uri: Uri): String {
 // Root: tema + 5 tab + back stack manual
 // ---------------------------------------------------------------------------
 
-private enum class MainTab(val label: String, val icon: ImageVector) {
-    Metrics("Metrics", Icons.Outlined.Memory),
-    Terminal("Terminal", Icons.Outlined.Terminal),
-    Sftp("SFTP", Icons.Outlined.Folder),
-    Container("Container", Icons.Outlined.Inventory2),
-    More("More", Icons.Outlined.MoreHoriz)
-}
-
 private sealed interface RootScreen {
     data object Local : RootScreen
-    data class Browser(val profile: HostProfile) : RootScreen
+    data class Browser(
+        val profile: HostProfile,
+        val initialPath: String? = null
+    ) : RootScreen
     data class TerminalSession(val profile: HostProfile) : RootScreen
 }
 
@@ -148,13 +145,106 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun AppRoot(store: AppStore) {
-    var tab by remember { mutableStateOf(MainTab.Sftp) }
+    val context = LocalContext.current
+    // Cek pembaruan GitHub otomatis saat app dibuka (maks 1x/6 jam,
+    // bisa dimatikan di More > Pembaruan).
+    LaunchedEffect(Unit) {
+        UpdateManager.autoCheckIfNeeded(context)
+        // Forward: muat rule tersimpan + auto-start yang ditandai,
+        // FGS naik bila ada tunnel jalan (lihat ForwardEngine).
+        ForwardEngine.init(context, store)
+        ForwardEngine.autoStartAll()
+        MetricsCollector.configure(store)
+        if (store.metricsStartOnLaunch) MetricsCollector.start(store)
+    }
+    LaunchedEffect(store.profiles.map { it.id }) {
+        MetricsCollector.configure(store)
+    }
+    // Koleksi metrics pause saat app background, lanjut saat aktif.
+    DisposableEffect(context) {
+        val activity = context as? ComponentActivity
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START ->
+                    MetricsCollector.setAppActive(true)
+                Lifecycle.Event.ON_STOP ->
+                    MetricsCollector.setAppActive(false)
+                else -> Unit
+            }
+        }
+        activity?.lifecycle?.addObserver(observer)
+        onDispose { activity?.lifecycle?.removeObserver(observer) }
+    }
+
+    val tabDestinations = store.tabOrder.take(4)
+    val overflow = store.tabOrder.drop(4)
+    var selection by remember {
+        mutableStateOf(
+            if (AppDestination.Sftp in tabDestinations) {
+                AppDestination.Sftp.id
+            } else {
+                tabDestinations.firstOrNull()?.id ?: "more"
+            }
+        )
+    }
+    var moreDestination by remember {
+        mutableStateOf<AppDestination?>(null)
+    }
     var stack by remember { mutableStateOf<List<RootScreen>>(emptyList()) }
+
+    // Urutan berubah: destinasi terpilih yang jatuh ke More membuka
+    // More, bukan layar kosong. Destinasi More yang naik ke tab bar
+    // ditutup dari More dan dipilih sebagai tab.
+    LaunchedEffect(store.tabOrder.toList()) {
+        val opened = moreDestination
+        if (opened != null && opened in tabDestinations) {
+            moreDestination = null
+            selection = opened.id
+        } else if (selection != "more" &&
+            tabDestinations.none { it.id == selection }
+        ) {
+            selection = "more"
+        }
+    }
 
     fun push(screen: RootScreen) { stack = stack + screen }
     fun pop() { if (stack.isNotEmpty()) stack = stack.dropLast(1) }
 
-    BackHandler(enabled = stack.isNotEmpty()) { pop() }
+    BackHandler(enabled = stack.isNotEmpty() || moreDestination != null) {
+        if (stack.isNotEmpty()) pop() else moreDestination = null
+    }
+
+    @Composable
+    fun DestinationContent(destination: AppDestination, fromMore: Boolean) {
+        val back: () -> Unit = {
+            if (fromMore) moreDestination = null else selection = "more"
+        }
+        when (destination) {
+            AppDestination.Metrics -> MetricsScreen(
+                store = store,
+                openBrowser = { push(RootScreen.Browser(it)) },
+                openTerminal = { push(RootScreen.TerminalSession(it)) }
+            )
+            AppDestination.Terminal -> TerminalScreen(
+                store = store,
+                openSession = { push(RootScreen.TerminalSession(it)) }
+            )
+            AppDestination.Sftp -> HostsScreen(
+                store = store,
+                openBrowser = { push(RootScreen.Browser(it)) },
+                openLocal = { push(RootScreen.Local) }
+            )
+            AppDestination.Container -> ContainerScreen(store)
+            AppDestination.Server -> ServerScreen(store, back)
+            AppDestination.Forward -> ForwardScreen(store, back)
+            AppDestination.Script -> ScriptScreen(store, back)
+            AppDestination.AiChat -> AIChatScreen(store, back)
+            AppDestination.PrivateKey -> PrivateKeysScreen(store, back)
+            AppDestination.Update -> UpdateScreen(back)
+            AppDestination.Settings -> SettingsScreen(
+                store, onBack = if (fromMore) back else null)
+        }
+    }
 
     val top = stack.lastOrNull()
     if (top != null) {
@@ -162,12 +252,18 @@ private fun AppRoot(store: AppStore) {
             is RootScreen.Local -> LocalFilesScreen(onBack = { pop() })
             is RootScreen.Browser -> when (top.profile.type) {
                 "cpanel", "directadmin", "plesk", "cloudflare" ->
-                    PanelDashboardScreen(top.profile) { pop() }
+                    PanelDashboardScreen(
+                        store, top.profile, { pop() },
+                        openBrowser = { target, path ->
+                            push(RootScreen.Browser(target, path))
+                        })
                 "ftp", "webdav", "s3" ->
-                    RemoteBrowserScreen(top.profile) { pop() }
+                    RemoteBrowserScreen(store, top.profile, { pop() },
+                        initialPath = top.initialPath)
                 else -> BrowserScreen(
                     store = store,
                     profile = top.profile,
+                    initialPath = top.initialPath,
                     onBack = { pop() },
                     openTerminal = { push(RootScreen.TerminalSession(it)) }
                 )
@@ -179,34 +275,112 @@ private fun AppRoot(store: AppStore) {
             )
         }
     } else {
+        val hasUpdate = UpdateManager.hasUpdate(context)
         Scaffold(
             bottomBar = {
-                NavigationBar {
-                    MainTab.entries.forEach { item ->
+                NavigationBar(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 3.dp
+                ) {
+                    tabDestinations.forEach { destination ->
                         NavigationBarItem(
-                            selected = tab == item,
-                            onClick = { tab = item },
-                            icon = { Icon(item.icon, contentDescription = item.label, modifier = Modifier.size(24.dp)) },
-                            label = { Text(item.label) }
+                            selected = selection == destination.id &&
+                                moreDestination == null,
+                            onClick = {
+                                selection = destination.id
+                                moreDestination = null
+                            },
+                            icon = {
+                                if (destination == AppDestination.Update &&
+                                    hasUpdate
+                                ) {
+                                    BadgedBox(badge = { Badge() }) {
+                                        Icon(
+                                            destinationIcon(destination),
+                                            contentDescription = destination.label,
+                                            modifier = Modifier.size(24.dp)
+                                        )
+                                    }
+                                } else {
+                                    Icon(
+                                        destinationIcon(destination),
+                                        contentDescription = destination.label,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                            },
+                            label = { Text(destination.label) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = Color(0xFF2E7CD6),
+                                selectedTextColor = Color(0xFF2E7CD6),
+                                unselectedIconColor =
+                                    MaterialTheme.colorScheme.onSurface,
+                                unselectedTextColor =
+                                    MaterialTheme.colorScheme.onSurface,
+                                indicatorColor = MaterialTheme.colorScheme
+                                    .onSurface.copy(alpha = 0.08f)
+                            )
                         )
                     }
+                    NavigationBarItem(
+                        selected = selection == "more",
+                        onClick = { selection = "more" },
+                        icon = {
+                            if (hasUpdate) {
+                                BadgedBox(badge = { Badge() }) {
+                                    Icon(
+                                        Icons.Outlined.MoreHoriz,
+                                        contentDescription = "More",
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                            } else {
+                                Icon(
+                                    Icons.Outlined.MoreHoriz,
+                                    contentDescription = "More",
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                        },
+                        label = { Text("More") },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = Color(0xFF2E7CD6),
+                            selectedTextColor = Color(0xFF2E7CD6),
+                            unselectedIconColor =
+                                MaterialTheme.colorScheme.onSurface,
+                            unselectedTextColor =
+                                MaterialTheme.colorScheme.onSurface,
+                            indicatorColor = MaterialTheme.colorScheme
+                                .onSurface.copy(alpha = 0.08f)
+                        )
+                    )
                 }
             }
         ) { padding ->
             Box(modifier = Modifier.fillMaxSize().padding(padding)) {
-                when (tab) {
-                    MainTab.Metrics -> MetricsScreen(store)
-                    MainTab.Terminal -> TerminalScreen(
+                val opened = moreDestination
+                when {
+                    selection == "more" && opened != null ->
+                        DestinationContent(opened, fromMore = true)
+                    selection == "more" -> MoreScreen(
                         store = store,
-                        openSession = { push(RootScreen.TerminalSession(it)) }
+                        overflow = overflow,
+                        onOpenDestination = { moreDestination = it }
                     )
-                    MainTab.Sftp -> HostsScreen(
-                        store = store,
-                        openBrowser = { push(RootScreen.Browser(it)) },
-                        openLocal = { push(RootScreen.Local) }
-                    )
-                    MainTab.Container -> ContainerScreen(store)
-                    MainTab.More -> MoreScreen(store)
+                    else -> {
+                        val destination = tabDestinations.firstOrNull {
+                            it.id == selection
+                        } ?: tabDestinations.firstOrNull()
+                        if (destination != null) {
+                            DestinationContent(destination, fromMore = false)
+                        } else {
+                            MoreScreen(
+                                store = store,
+                                overflow = overflow,
+                                onOpenDestination = { moreDestination = it }
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -220,24 +394,11 @@ private fun AppRoot(store: AppStore) {
 @Composable
 private fun OsLogo(store: AppStore, profile: HostProfile) {
     if (profile.isApi || profile.isPanel) {
-        val (icon, color) = when (profile.type) {
-            "cloudflare" -> Icons.Default.Cloud to Color(0xFFFB8C00)
-            "ftp" -> Icons.Default.SwapVert to Color(0xFF3949AB)
-            "webdav" -> Icons.Default.Storage to Color(0xFF00ACC1)
-            "s3" -> Icons.Default.Inventory2 to Color(0xFFFB8C00)
-            "cpanel" -> Icons.Default.Dns to Color(0xFF00897B)
-            "directadmin" -> Icons.Default.Dns to Color(0xFF1E88E5)
-            "plesk" -> Icons.Default.Dns to Color(0xFF8E24AA)
-            else -> Icons.Default.Cloud to Color(0xFF1E88E5)
-        }
-        Box(
-            modifier = Modifier.size(46.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(color),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(icon, contentDescription = null, tint = Color.White)
-        }
+        // Mono Ring: glyph beda per panel (cPanel/DirectAdmin/
+        // Plesk/FTP/WebDAV/S3/Cloudflare/Backend), titik aksen
+        // identitas panel.
+        val (icon, accent) = mjrProfileIconSpec(profile.type)
+        MJRIconTile(icon, accent, size = 46)
     } else {
         val osId = store.osId(profile.id).lowercase()
         val (color, initial) = when {
@@ -254,11 +415,34 @@ private fun OsLogo(store: AppStore, profile: HostProfile) {
             osId.isNotBlank() -> Color(0xFF546E7A) to osId.take(1).uppercase()
             else -> Color(0xFF2E9E4F) to profile.name.take(1).uppercase().ifEmpty { "?" }
         }
-        Box(
-            modifier = Modifier.size(46.dp).clip(CircleShape).background(color),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(initial, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+        // Mono Ring distro: cincin abu tipis, huruf monokrom,
+        // titik aksen warna distro.
+        Box(Modifier.size(46.dp)) {
+            Box(
+                modifier = Modifier.size(46.dp).clip(CircleShape)
+                    .border(
+                        1.dp,
+                        MaterialTheme.colorScheme.onSurface
+                            .copy(alpha = 0.18f),
+                        CircleShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    initial,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.Bold, fontSize = 17.sp
+                )
+            }
+            Box(
+                Modifier.align(Alignment.BottomEnd)
+                    .offset(x = 1.dp, y = 1.dp)
+                    .size(8.dp).clip(CircleShape).background(color)
+                    .border(
+                        1.5.dp, MaterialTheme.colorScheme.surface,
+                        CircleShape
+                    )
+            )
         }
     }
 }
@@ -287,7 +471,7 @@ fun HostsScreen(
             topBar = { TopAppBar(title = { Text("SFTP") }) },
             floatingActionButton = {
                 FloatingActionButton(onClick = { adding = true }) {
-                    Icon(Icons.Default.Add, contentDescription = "Akun baru")
+                    Icon(Icons.Outlined.Add, contentDescription = "Akun baru")
                 }
             }
         ) { padding ->
@@ -308,14 +492,10 @@ fun HostsScreen(
                         headlineContent = { Text("Local", fontWeight = FontWeight.SemiBold) },
                         supportingContent = { Text("Downloads and files on this device") },
                         leadingContent = {
-                            Box(
-                                modifier = Modifier.size(46.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(Color(0xFF1E88E5).copy(alpha = 0.15f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Default.PhoneAndroid, contentDescription = null, tint = Color(0xFF1E88E5))
-                            }
+                            MJRIconTile(
+                                Icons.Outlined.PhoneAndroid,
+                                MJRAccent.Blue, size = 46
+                            )
                         },
                         modifier = Modifier.clickable { openLocal() }
                     )
@@ -323,20 +503,17 @@ fun HostsScreen(
                 }
                 if (store.profiles.isEmpty()) {
                     item {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(32.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(Icons.Default.Dns, contentDescription = null, modifier = Modifier.size(44.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text("Belum ada akun", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                "Ketuk + untuk menambah Backend API, SFTP, VPS, cPanel, DirectAdmin, Plesk, FTP, WebDAV, S3, atau Cloudflare.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center
-                            )
-                        }
+                        MJREmptyState(
+                            title = "Belum ada akun",
+                            icon = Icons.Outlined.Dns,
+                            accent = MJRAccent.Teal,
+                            message = "Ketuk + untuk menambah "
+                                + "Backend API, SFTP, VPS, cPanel, "
+                                + "DirectAdmin, Plesk, FTP, WebDAV, "
+                                + "S3, atau Cloudflare.",
+                            actionTitle = "Akun baru",
+                            onAction = { adding = true }
+                        )
                     }
                 }
                 items(store.profiles, key = { it.id }) { profile ->
@@ -349,7 +526,7 @@ fun HostsScreen(
                         trailingContent = {
                             Box {
                                 IconButton(onClick = { menuFor = profile.id }) {
-                                    Icon(Icons.Default.MoreVert, contentDescription = "Menu akun")
+                                    Icon(Icons.Outlined.MoreVert, contentDescription = "Menu akun")
                                 }
                                 DropdownMenu(
                                     expanded = menuFor == profile.id,
@@ -357,7 +534,7 @@ fun HostsScreen(
                                 ) {
                                     DropdownMenuItem(
                                         text = { Text("Ganti Nama") },
-                                        leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                                        leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
                                         onClick = {
                                             menuFor = null
                                             renameText = profile.name
@@ -366,12 +543,12 @@ fun HostsScreen(
                                     )
                                     DropdownMenuItem(
                                         text = { Text("Atur ulang") },
-                                        leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                                        leadingIcon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
                                         onClick = { menuFor = null; editing = profile }
                                     )
                                     DropdownMenuItem(
                                         text = { Text("Hapus") },
-                                        leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
+                                        leadingIcon = { Icon(Icons.Outlined.Delete, contentDescription = null) },
                                         onClick = { menuFor = null; deleting = profile }
                                     )
                                 }
@@ -437,11 +614,11 @@ fun LocalFilesScreen(onBack: () -> Unit) {
             TopAppBar(
                 title = { Text("Local") },
                 navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Kembali") }
+                    IconButton(onClick = onBack) { Icon(Icons.Outlined.ArrowBack, contentDescription = "Kembali") }
                 },
                 actions = {
                     IconButton(onClick = { refreshTick++ }) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Refresh")
+                        Icon(Icons.Outlined.Refresh, contentDescription = "Refresh")
                     }
                 }
             )
@@ -449,18 +626,15 @@ fun LocalFilesScreen(onBack: () -> Unit) {
         snackbarHost = { SnackbarHost(snackbar) }
     ) { padding ->
         if (files.isEmpty()) {
-            Column(
-                modifier = Modifier.fillMaxSize().padding(padding).padding(32.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
+            Box(
+                Modifier.fillMaxSize().padding(padding),
+                contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(44.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.height(8.dp))
-                Text("Local kosong", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "File unduhan dari app muncul di sini.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                MJREmptyState(
+                    title = "Local kosong",
+                    icon = Icons.Outlined.FolderOpen,
+                    accent = MJRAccent.Orange,
+                    message = "File unduhan dari app muncul di sini."
                 )
             }
         } else {
@@ -472,27 +646,19 @@ fun LocalFilesScreen(onBack: () -> Unit) {
                             Text(if (file.isDirectory) "Folder" else formatSize(file.length()))
                         },
                         leadingContent = {
-                            Box(
-                                modifier = Modifier.size(40.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(Color(0xFF1E88E5).copy(alpha = 0.12f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    if (file.isDirectory) Icons.Default.Folder else Icons.Default.Description,
-                                    contentDescription = null,
-                                    tint = Color(0xFF1E88E5)
-                                )
-                            }
+                            MJRFileIcon(
+                                name = file.name,
+                                isDir = file.isDirectory, size = 40
+                            )
                         },
                         trailingContent = {
                             Row {
                                 IconButton(onClick = {
                                     clipboard.setText(AnnotatedString(file.absolutePath))
                                     scope.launch { snackbar.showSnackbar("Path disalin") }
-                                }) { Icon(Icons.Default.ContentCopy, contentDescription = "Salin path") }
+                                }) { Icon(Icons.Outlined.ContentCopy, contentDescription = "Salin path") }
                                 IconButton(onClick = { deleting = file }) {
-                                    Icon(Icons.Default.Delete, contentDescription = "Hapus")
+                                    Icon(Icons.Outlined.Delete, contentDescription = "Hapus")
                                 }
                             }
                         }
@@ -526,9 +692,14 @@ fun LocalFilesScreen(onBack: () -> Unit) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ProfileEditorScreen(store: AppStore, initial: HostProfile?, onDone: () -> Unit) {
+fun ProfileEditorScreen(
+    store: AppStore,
+    initial: HostProfile?,
+    onDone: () -> Unit,
+    startAsSsh: Boolean = false
+) {
     val scope = rememberCoroutineScope()
-    var name by remember { mutableStateOf(initial?.name ?: "SFTP") }
+    var name by remember { mutableStateOf(initial?.name ?: if (startAsSsh) "" else "SFTP") }
     var type by remember { mutableStateOf(initial?.type ?: "sftp") }
     var apiBase by remember { mutableStateOf(initial?.apiBase ?: "") }
     var apiToken by remember { mutableStateOf(initial?.apiToken ?: "") }
@@ -541,11 +712,152 @@ fun ProfileEditorScreen(store: AppStore, initial: HostProfile?, onDone: () -> Un
     var privateKey by remember { mutableStateOf(initial?.privateKey ?: "") }
     var path by remember { mutableStateOf(initial?.path ?: "/root") }
     var fingerprint by remember { mutableStateOf(initial?.fingerprint ?: "") }
+    // SSH lanjutan (Jump/Bastion + failover NeoServer).
+    var authMode by remember {
+        mutableStateOf(
+            if (initial?.privateKey?.isNotBlank() == true ||
+                initial?.privateKeyName?.isNotBlank() == true
+            ) "key" else "password"
+        )
+    }
+    var privateKeyName by remember {
+        mutableStateOf(initial?.privateKeyName ?: "")
+    }
+    var bastionId by remember { mutableStateOf(initial?.bastionId ?: "") }
+    var failoverHost by remember {
+        mutableStateOf(initial?.failoverHost ?: "")
+    }
+    var failoverPort by remember {
+        mutableStateOf(
+            initial?.failoverPort?.takeIf { it > 0 }?.toString() ?: ""
+        )
+    }
+    var failoverBastionId by remember {
+        mutableStateOf(initial?.failoverBastionId ?: "")
+    }
+    var startupScript by remember {
+        mutableStateOf(initial?.startupScript ?: "")
+    }
+    var wolMac by remember { mutableStateOf(initial?.wolMac ?: "") }
+    var enableMetrics by remember {
+        mutableStateOf(initial?.enableMetrics ?: true)
+    }
+    var enableContainer by remember {
+        mutableStateOf(initial?.enableContainer ?: true)
+    }
+    var containerType by remember {
+        mutableStateOf(initial?.containerCommand ?: "docker")
+    }
+    var agentForwarding by remember {
+        mutableStateOf(initial?.agentForwarding ?: false)
+    }
+    var proxyType by remember {
+        mutableStateOf(initial?.normalizedProxyType ?: "none")
+    }
+    var proxyHost by remember { mutableStateOf(initial?.proxyHost ?: "") }
+    var proxyPort by remember {
+        mutableStateOf(
+            initial?.proxyPort?.takeIf { it > 0 }?.toString() ?: ""
+        )
+    }
+    var proxyUser by remember { mutableStateOf(initial?.proxyUser ?: "") }
+    var proxyPassword by remember {
+        mutableStateOf(initial?.proxyPassword ?: "")
+    }
+    var showProxyPassword by remember { mutableStateOf(false) }
+    var tmuxAttach by remember {
+        mutableStateOf(initial?.tmuxAttach ?: false)
+    }
+    // FTP/FTPS: mode + PROT + pin sertifikat TOFU.
+    var ftpMode by remember {
+        mutableStateOf(initial?.resolvedFtpMode ?: "plain")
+    }
+    var ftpProt by remember {
+        mutableStateOf(initial?.resolvedFtpProt ?: "P")
+    }
+    var ftpCertPin by remember {
+        mutableStateOf(initial?.ftpCertPin ?: "")
+    }
+    var tofuPrompt by remember {
+        mutableStateOf<FtpCertTofuException?>(null)
+    }
+    var confirmDeleteProfile by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var info by remember { mutableStateOf<String?>(null) }
 
     BackHandler { onDone() }
+
+    // Kandidat bastion yang membuat siklus (rantainya balik ke
+    // profile ini, atau berputar sendiri) tidak ditawarkan.
+    fun bastionCreatesCycle(candidateId: String): Boolean {
+        if (candidateId.isBlank()) return false
+        if (candidateId == initial?.id) return true
+        val seen = mutableSetOf<String>()
+        var currentId: String? = candidateId
+        while (!currentId.isNullOrBlank()) {
+            if (currentId == initial?.id) return true
+            if (!seen.add(currentId)) return true
+            currentId = store.profileById(currentId)?.bastionId
+        }
+        return false
+    }
+
+    fun bastionCandidates(): List<HostProfile> =
+        store.profiles.filter {
+            it.isSSH && it.id != initial?.id &&
+                !bastionCreatesCycle(it.id)
+        }
+
+    fun currentProfile(): HostProfile = buildProfile(
+        initial, name, type, apiBase, apiToken, host, port, user,
+        password = if (type in panelTypes || authMode == "password") {
+            password
+        } else {
+            ""
+        },
+        privateKey = if (authMode == "key") privateKey else "",
+        path = path, fingerprint = fingerprint,
+        bastionId = bastionId,
+        failoverHost = failoverHost,
+        failoverPort = failoverPort,
+        failoverBastionId = failoverBastionId,
+        startupScript = startupScript,
+        wolMac = wolMac,
+        enableMetrics = enableMetrics,
+        enableContainer = enableContainer,
+        containerType = containerType,
+        privateKeyName = if (authMode == "key") privateKeyName else "",
+        // Agent forwarding hanya bermakna dengan private key;
+        // password-only disimpan mati apa adanya.
+        agentForwarding = agentForwarding && authMode == "key" &&
+            (privateKey.isNotBlank() || privateKeyName.isNotBlank()),
+        proxyType = proxyType,
+        proxyHost = proxyHost,
+        proxyPort = proxyPort,
+        proxyUser = proxyUser,
+        proxyPassword = proxyPassword,
+        tmuxAttach = tmuxAttach,
+        ftpMode = ftpMode,
+        ftpProt = ftpProt,
+        ftpCertPin = ftpCertPin
+    )
+
+    fun wake() {
+        if (wolMac.isBlank()) { error = "MAC Wake-on-LAN masih kosong."; return }
+        busy = true; error = null; info = null
+        scope.launch {
+            try {
+                info = withContext(Dispatchers.IO) {
+                    sendWakeOnLan(wolMac.trim())
+                }
+            } catch (e: Exception) {
+                error = errText(e)
+            } finally {
+                busy = false
+            }
+        }
+    }
 
     fun doPair(thenSave: Boolean) {
         if (apiBase.isBlank()) { error = "Alamat Backend API masih kosong."; return }
@@ -557,7 +869,7 @@ fun ProfileEditorScreen(store: AppStore, initial: HostProfile?, onDone: () -> Un
                 info = "Pairing berhasil, token tersimpan."
                 pairCode = ""
                 if (thenSave) {
-                    store.upsertProfile(buildProfile(initial, name, type, apiBase, apiToken, host, port, user, password, privateKey, path, fingerprint))
+                    store.upsertProfile(currentProfile())
                     onDone()
                 }
             } catch (e: Exception) {
@@ -569,8 +881,7 @@ fun ProfileEditorScreen(store: AppStore, initial: HostProfile?, onDone: () -> Un
     }
 
     fun normalizedPanel(): HostProfile {
-        var p = buildProfile(initial, name, type, apiBase, apiToken,
-            host, port, user, password, privateKey, path, fingerprint)
+        var p = currentProfile()
         if (p.port == 22 || p.port <= 0) {
             p = p.copy(port = when (type) {
                 "cpanel" -> 2083
@@ -590,6 +901,9 @@ fun ProfileEditorScreen(store: AppStore, initial: HostProfile?, onDone: () -> Un
         if (type == "ftp" && p.path == "/root") {
             p = p.copy(path = "")
         }
+        if (type == "ftp" && (p.port == 22 || p.port <= 0)) {
+            p = p.copy(port = if (ftpMode == "implicit") 990 else 21)
+        }
         return p
     }
 
@@ -599,6 +913,8 @@ fun ProfileEditorScreen(store: AppStore, initial: HostProfile?, onDone: () -> Un
         scope.launch {
             try {
                 info = panelTestConnection(probe)
+            } catch (e: FtpCertTofuException) {
+                tofuPrompt = e
             } catch (e: Exception) {
                 error = errText(e)
             } finally {
@@ -620,8 +936,37 @@ fun ProfileEditorScreen(store: AppStore, initial: HostProfile?, onDone: () -> Un
         } else {
             if (host.isBlank()) { error = "Host masih kosong."; return }
             if (user.isBlank()) { error = "User masih kosong."; return }
+            if (authMode == "key" && privateKey.isBlank() &&
+                privateKeyName.isBlank()
+            ) {
+                error = "Pilih Saved Key atau tempel private key PEM."
+                return
+            }
+            if (bastionCreatesCycle(bastionId) ||
+                bastionCreatesCycle(failoverBastionId)
+            ) {
+                error = "Bastion membentuk siklus, pilih bastion lain."
+                return
+            }
+            val parsedFailoverPort = failoverPort.toIntOrNull()
+            if (failoverPort.isNotBlank() &&
+                (parsedFailoverPort == null || parsedFailoverPort !in 1..65535)
+            ) {
+                error = "Port failover harus 1-65535 atau kosong."
+                return
+            }
+            if (proxyType != "none") {
+                val parsedProxyPort = proxyPort.toIntOrNull()
+                if (proxyHost.isBlank() || parsedProxyPort == null ||
+                    parsedProxyPort !in 1..65535
+                ) {
+                    error = "Proxy dipilih: host proxy wajib diisi " +
+                        "dan port proxy harus 1-65535."
+                    return
+                }
+            }
         }
-        store.upsertProfile(buildProfile(initial, name, type, apiBase, apiToken, host, port, user, password, privateKey, path, fingerprint))
+        store.upsertProfile(currentProfile())
         onDone()
     }
 
@@ -630,7 +975,7 @@ fun ProfileEditorScreen(store: AppStore, initial: HostProfile?, onDone: () -> Un
             TopAppBar(
                 title = { Text(if (initial == null) "Akun baru" else name.ifBlank { "Atur ulang" }) },
                 navigationIcon = {
-                    IconButton(onClick = onDone) { Icon(Icons.Default.Close, contentDescription = "Batal") }
+                    IconButton(onClick = onDone) { Icon(Icons.Outlined.Close, contentDescription = "Batal") }
                 },
                 actions = {
                     TextButton(onClick = { save() }, enabled = !busy) {
@@ -647,7 +992,7 @@ fun ProfileEditorScreen(store: AppStore, initial: HostProfile?, onDone: () -> Un
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text("Jenis", style = MaterialTheme.typography.titleSmall)
+            MJRSectionHeader("Jenis", Icons.Outlined.Apps, MJRAccent.Indigo)
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -662,18 +1007,25 @@ fun ProfileEditorScreen(store: AppStore, initial: HostProfile?, onDone: () -> Un
                     FilterChip(
                         selected = type == value,
                         onClick = { type = value },
+                        leadingIcon = {
+                            MJRPlainIcon(
+                                mjrProfileIconSpec(value).first,
+                                mjrProfileIconSpec(value).second,
+                                size = 16
+                            )
+                        },
                         label = { Text(label) })
                 }
             }
             OutlinedTextField(
                 value = name, onValueChange = { name = it },
-                label = { Text("Nama") }, singleLine = true,
+                label = { Text("Nama") }, leadingIcon = { MJRPlainIcon(Icons.Outlined.Label, MJRAccent.Blue) }, singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
 
             if (type in panelTypes) {
-                Text(
-                    when (type) {
+                MJRSectionHeader(
+                    title = when (type) {
                         "cpanel" -> "Hosting cPanel"
                         "directadmin" -> "DirectAdmin"
                         "plesk" -> "Plesk"
@@ -682,7 +1034,9 @@ fun ProfileEditorScreen(store: AppStore, initial: HostProfile?, onDone: () -> Un
                         "s3" -> "S3-compatible"
                         else -> "Cloudflare"
                     },
-                    style = MaterialTheme.typography.titleSmall)
+                    icon = mjrProfileIconSpec(type).first,
+                    accent = mjrProfileIconSpec(type).second
+                )
                 @Composable
                 fun panelField(
                     label: String, value: String,
@@ -690,7 +1044,35 @@ fun ProfileEditorScreen(store: AppStore, initial: HostProfile?, onDone: () -> Un
                 ) {
                     OutlinedTextField(
                         value = value, onValueChange = onChange,
-                        label = { Text(label) }, singleLine = true,
+                        label = { Text(label) },
+                        leadingIcon = {
+                            MJRPlainIcon(
+                                icon = when {
+                                    label.contains("Port") ->
+                                        Icons.Outlined.Numbers
+                                    label.contains("Token") ||
+                                        label.contains("Key") ||
+                                        label.contains("Password") ||
+                                        label.contains("Secret") ->
+                                        Icons.Outlined.VpnKey
+                                    label.contains("User") ||
+                                        label.contains("Access") ->
+                                        Icons.Outlined.Person
+                                    label.contains("Region") ->
+                                        Icons.Outlined.Public
+                                    label.contains("Folder") ->
+                                        Icons.Outlined.Folder
+                                    label.contains("Bucket") ->
+                                        Icons.Outlined.Storage
+                                    label.contains("URL") ||
+                                        label.contains("Endpoint") ->
+                                        Icons.Outlined.Link
+                                    else -> Icons.Outlined.Language
+                                },
+                                accent = mjrProfileIconSpec(type).second
+                            )
+                        },
+                        singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                         visualTransformation = if (secure)
                             PasswordVisualTransformation()
@@ -722,11 +1104,108 @@ fun ProfileEditorScreen(store: AppStore, initial: HostProfile?, onDone: () -> Un
                             { port = it.filter { c -> c.isDigit() } })
                     }
                     "ftp" -> {
+                        MJRSectionHeader("Mode koneksi", Icons.Outlined.VerifiedUser, MJRAccent.Indigo)
+                        FlowRow(
+                            horizontalArrangement =
+                                Arrangement.spacedBy(8.dp),
+                            verticalArrangement =
+                                Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(
+                                "plain" to "FTP biasa",
+                                "explicit" to
+                                    "FTPS eksplisit (AUTH TLS)",
+                                "implicit" to "FTPS implisit"
+                            ).forEach { (value, label) ->
+                                FilterChip(
+                                    selected = ftpMode == value,
+                                    onClick = {
+                                        ftpMode = value
+                                        // Port standar mengikuti mode
+                                        // hanya bila masih port
+                                        // standar mode lain.
+                                        if (port in listOf(
+                                                "21", "990", "22", "")
+                                        ) {
+                                            port = if (value ==
+                                                "implicit"
+                                            ) "990" else "21"
+                                        }
+                                    },
+                                    leadingIcon = {
+                                        MJRPlainIcon(
+                                            when (value) {
+                                                "plain" ->
+                                                    Icons.Outlined.LockOpen
+                                                "explicit" ->
+                                                    Icons.Outlined
+                                                        .VerifiedUser
+                                                else ->
+                                                    Icons.Outlined.Lock
+                                            },
+                                            MJRAccent.Indigo, size = 16
+                                        )
+                                    },
+                                    label = { Text(label) })
+                            }
+                        }
+                        if (ftpMode != "plain") {
+                            MJRSectionHeader("Proteksi data channel (PROT)", Icons.Outlined.Shield, MJRAccent.Indigo)
+                            FlowRow(
+                                horizontalArrangement =
+                                    Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilterChip(
+                                    selected = ftpProt == "P",
+                                    onClick = { ftpProt = "P" },
+                                    label = {
+                                        Text("PROT P — data TLS " +
+                                            "(disarankan)")
+                                    })
+                                FilterChip(
+                                    selected = ftpProt == "C",
+                                    onClick = { ftpProt = "C" },
+                                    label = {
+                                        Text("PROT C — data polos")
+                                    })
+                            }
+                            if (ftpProt == "C") {
+                                Text(
+                                    "PROT C: login tetap TLS, tapi " +
+                                        "isi file lewat data channel " +
+                                        "TIDAK terenkripsi. Hanya " +
+                                        "pakai bila server menolak " +
+                                        "PROT P dan risikonya " +
+                                        "diterima.",
+                                    style = MaterialTheme.typography
+                                        .bodySmall,
+                                    color = MaterialTheme.colorScheme
+                                        .error)
+                            }
+                            if (ftpCertPin.isNotBlank()) {
+                                Row(
+                                    verticalAlignment =
+                                        Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "Pin sertifikat TOFU: " +
+                                            ftpCertPin.take(16) + "…",
+                                        style = MaterialTheme
+                                            .typography.bodySmall,
+                                        modifier = Modifier.weight(1f))
+                                    TextButton(onClick = {
+                                        ftpCertPin = ""
+                                    }) { Text("Hapus pin") }
+                                }
+                            }
+                        }
                         panelField("Host FTP", host, { host = it })
                         panelField("Username", user, { user = it })
                         panelField("Password", password,
                             { password = it }, secure = true)
-                        panelField("Port (21 FTP / 990 FTPS)", port,
+                        panelField(
+                            "Port (21 biasa/eksplisit · 990 implisit)",
+                            port,
                             { port = it.filter { c -> c.isDigit() } })
                         panelField("Folder awal", path, { path = it })
                     }
@@ -762,9 +1241,15 @@ fun ProfileEditorScreen(store: AppStore, initial: HostProfile?, onDone: () -> Un
                             "Disimpan terenkripsi."
                         "plesk" -> "API key di Plesk → Tools & Settings " +
                             "→ API Keys. Disimpan terenkripsi."
-                        "ftp" -> "FTP biasa port 21, FTPS implicit " +
-                            "port 990. FTPS explicit AUTH TLS belum " +
-                            "didukung."
+                        "ftp" -> "FTP biasa port 21 tanpa enkripsi. " +
+                            "FTPS eksplisit: AUTH TLS di port 21, " +
+                            "login sesudah TLS, PBSZ 0 + PROT P. " +
+                            "FTPS implisit: TLS sejak connect, " +
+                            "port 990. Sertifikat self-signed " +
+                            "diminta konfirmasi pin SHA-256 " +
+                            "(TOFU) saat Tes Koneksi; mode " +
+                            "eksplisit tidak pernah turun diam-diam " +
+                            "ke plain."
                         "webdav" -> "URL WebDAV penuh. Password " +
                             "disimpan terenkripsi."
                         "s3" -> "Endpoint R2/AWS/MinIO/B2. Region R2 " +
@@ -780,21 +1265,23 @@ fun ProfileEditorScreen(store: AppStore, initial: HostProfile?, onDone: () -> Un
                     onClick = { testPanel() }, enabled = !busy,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(Icons.Default.Link, contentDescription = null)
+                    Icon(Icons.Outlined.Link, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
-                    Text(if (busy) "Menghubungi…" else "Tes Koneksi")
+                    Icon(Icons.Outlined.Sensors, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (busy) "Menghubungi…" else "Tes Koneksi")
                 }
             } else if (type == "api") {
-                Text("Backend API", style = MaterialTheme.typography.titleSmall)
+                MJRSectionHeader("Backend API", Icons.Outlined.Api, MJRAccent.Blue)
                 OutlinedTextField(
                     value = apiBase, onValueChange = { apiBase = it },
-                    label = { Text("Alamat") }, placeholder = { Text("https://host:port") },
+                    label = { Text("Alamat") }, leadingIcon = { MJRPlainIcon(Icons.Outlined.Link, MJRAccent.Blue) }, placeholder = { Text("https://host:port") },
                     singleLine = true, modifier = Modifier.fillMaxWidth(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)
                 )
                 OutlinedTextField(
                     value = pairCode, onValueChange = { pairCode = it.filter { c -> c.isDigit() } },
-                    label = { Text("Kode pairing 6 digit") }, singleLine = true,
+                    label = { Text("Kode pairing 6 digit") }, leadingIcon = { MJRPlainIcon(Icons.Outlined.PushPin, MJRAccent.Indigo) }, singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword)
                 )
@@ -803,9 +1290,11 @@ fun ProfileEditorScreen(store: AppStore, initial: HostProfile?, onDone: () -> Un
                     enabled = !busy && apiBase.isNotBlank() && pairCode.isNotBlank(),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(Icons.Default.Link, contentDescription = null)
+                    Icon(Icons.Outlined.Link, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
-                    Text("Pair")
+                    Icon(Icons.Outlined.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Pair")
                 }
                 if (apiToken.isNotBlank()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -816,20 +1305,20 @@ fun ProfileEditorScreen(store: AppStore, initial: HostProfile?, onDone: () -> Un
                 }
                 OutlinedTextField(
                     value = apiToken, onValueChange = { apiToken = it },
-                    label = { Text("Token manual (opsional)") }, singleLine = true,
+                    label = { Text("Token manual (opsional)") }, leadingIcon = { MJRPlainIcon(Icons.Outlined.VpnKey, MJRAccent.Teal) }, singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp)
                 )
                 OutlinedTextField(
                     value = path, onValueChange = { path = it },
-                    label = { Text("Folder awal") }, singleLine = true,
+                    label = { Text("Folder awal") }, leadingIcon = { MJRPlainIcon(Icons.Outlined.Folder, MJRAccent.Orange) }, singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
             } else {
-                Text("SSH", style = MaterialTheme.typography.titleSmall)
+                MJRSectionHeader("SSH", Icons.Outlined.Terminal, MJRAccent.Green)
                 OutlinedTextField(
                     value = host, onValueChange = { host = it },
-                    label = { Text("Host") }, singleLine = true,
+                    label = { Text("Host") }, leadingIcon = { MJRPlainIcon(Icons.Outlined.Language, MJRAccent.Teal) }, singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)
                 )
@@ -837,54 +1326,607 @@ fun ProfileEditorScreen(store: AppStore, initial: HostProfile?, onDone: () -> Un
                     OutlinedTextField(
                         value = port,
                         onValueChange = { port = it.filter { c -> c.isDigit() } },
-                        label = { Text("Port") }, singleLine = true,
+                        label = { Text("Port") }, leadingIcon = { MJRPlainIcon(Icons.Outlined.Numbers, MJRAccent.Indigo) }, singleLine = true,
                         modifier = Modifier.weight(1f),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
                     )
                     OutlinedTextField(
                         value = user, onValueChange = { user = it },
-                        label = { Text("User") }, singleLine = true,
+                        label = { Text("User") }, leadingIcon = { MJRPlainIcon(Icons.Outlined.Person, MJRAccent.Blue) }, singleLine = true,
                         modifier = Modifier.weight(2f)
                     )
                 }
-                OutlinedTextField(
-                    value = password, onValueChange = { password = it },
-                    label = { Text("Password (kosongkan bila pakai key)") },
-                    singleLine = true, modifier = Modifier.fillMaxWidth(),
-                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(onClick = { showPassword = !showPassword }) {
-                            Icon(
-                                if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                contentDescription = "Lihat password"
-                            )
+                MJRSectionHeader("Autentikasi", Icons.Outlined.VerifiedUser, MJRAccent.Teal)
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    SegmentedButton(
+                        selected = authMode == "password",
+                        onClick = { authMode = "password" },
+                        shape = SegmentedButtonDefaults.itemShape(0, 2),
+                        icon = { MJRPlainIcon(Icons.Outlined.Lock, MJRAccent.Teal, size = 16) },
+                        label = { Text("Password") }
+                    )
+                    SegmentedButton(
+                        selected = authMode == "key",
+                        onClick = { authMode = "key" },
+                        shape = SegmentedButtonDefaults.itemShape(1, 2),
+                        icon = { MJRPlainIcon(Icons.Outlined.VpnKey, MJRAccent.Teal, size = 16) },
+                        label = { Text("Private Key") }
+                    )
+                }
+                if (authMode == "password") {
+                    OutlinedTextField(
+                        value = password, onValueChange = { password = it },
+                        label = { Text("Password") }, leadingIcon = { MJRPlainIcon(Icons.Outlined.Lock, MJRAccent.Teal) },
+                        singleLine = true, modifier = Modifier.fillMaxWidth(),
+                        visualTransformation = if (showPassword) {
+                            VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                        trailingIcon = {
+                            IconButton(onClick = { showPassword = !showPassword }) {
+                                Icon(
+                                    if (showPassword) {
+                                        Icons.Outlined.VisibilityOff
+                                    } else {
+                                        Icons.Outlined.Visibility
+                                    },
+                                    contentDescription = "Lihat password"
+                                )
+                            }
+                        }
+                    )
+                } else {
+                    MJRSectionHeader("Saved Key", Icons.Outlined.VpnKey, MJRAccent.Teal)
+                    if (store.keys.isEmpty()) {
+                        Text(
+                            "Belum ada Saved Key. Buat/impor di menu " +
+                                "Private Key, atau tempel PEM manual di bawah.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            store.keys.forEach { savedKey ->
+                                FilterChip(
+                                    selected = privateKeyName == savedKey.name,
+                                    onClick = {
+                                        privateKeyName = savedKey.name
+                                        privateKey = ""
+                                    },
+                                    leadingIcon = {
+                                        MJRPlainIcon(
+                                            Icons.Outlined.VpnKey,
+                                            MJRAccent.Teal, size = 16
+                                        )
+                                    },
+                                    label = { Text(savedKey.name) }
+                                )
+                            }
                         }
                     }
-                )
+                    if (privateKeyName.isNotBlank()) {
+                        Text(
+                            "Memakai Saved Key \"$privateKeyName\" " +
+                                "(PEM diambil dari Private Key manager).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    MJRSectionHeader("Private key PEM manual (opsional)", Icons.Outlined.VpnKey, MJRAccent.Teal)
+                    OutlinedTextField(
+                        value = privateKey,
+                        onValueChange = {
+                            privateKey = it
+                            if (it.isNotBlank()) privateKeyName = ""
+                        },
+                        placeholder = {
+                            Text("-----BEGIN OPENSSH PRIVATE KEY-----")
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                            .heightIn(min = 140.dp),
+                        textStyle = TextStyle(
+                            fontFamily = FontFamily.Monospace, fontSize = 11.sp
+                        )
+                    )
+                }
                 OutlinedTextField(
                     value = path, onValueChange = { path = it },
-                    label = { Text("Folder awal") }, singleLine = true,
+                    label = { Text("SFTP default directory") }, leadingIcon = { MJRPlainIcon(Icons.Outlined.Folder, MJRAccent.Orange) },
+                    singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = fingerprint, onValueChange = { fingerprint = it },
-                    label = { Text("Fingerprint host key (opsional)") }, singleLine = true,
+                    label = { Text("Fingerprint host key (opsional)") }, leadingIcon = { MJRPlainIcon(Icons.Outlined.Fingerprint, MJRAccent.Orange) },
+                    singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
-                    textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                    textStyle = TextStyle(
+                        fontFamily = FontFamily.Monospace, fontSize = 12.sp
+                    )
                 )
-                Text("Private key PEM", style = MaterialTheme.typography.titleSmall)
-                OutlinedTextField(
-                    value = privateKey, onValueChange = { privateKey = it },
-                    placeholder = { Text("-----BEGIN OPENSSH PRIVATE KEY-----") },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp),
-                    textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 11.sp)
-                )
-            }
 
+                MJRSectionHeader("Advanced", Icons.Outlined.Tune, MJRAccent.Gray)
+                // Agent forwarding nyata JSch, batas jujur: tanpa
+                // konfirmasi per request (API publik JSch tidak
+                // menyediakan callback konfirmasi), dan hanya
+                // efektif bila ada identity private key.
+                val agentUsable = authMode == "key" &&
+                    (privateKey.isNotBlank() || privateKeyName.isNotBlank())
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    MJRPlainIcon(
+                        Icons.Outlined.AltRoute, MJRAccent.Orange
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Agent Forwarding")
+                        Text(
+                            if (agentUsable) {
+                                "Server dapat meminta tanda tangan key " +
+                                    "ini tanpa konfirmasi per request " +
+                                    "selama sesi terminal/exec berjalan. " +
+                                    "Hanya aktifkan untuk server " +
+                                    "tepercaya."
+                            } else {
+                                "Tidak efektif untuk auth password: " +
+                                    "tidak ada identity private key " +
+                                    "yang bisa ditandatangani. Pilih " +
+                                    "auth Private Key dulu."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (agentUsable && agentForwarding) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+                    Switch(
+                        checked = agentForwarding && agentUsable,
+                        onCheckedChange = { agentForwarding = it },
+                        enabled = agentUsable
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    MJRPlainIcon(
+                        Icons.Outlined.ViewColumn, MJRAccent.Green
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("tmux auto-attach (pengganti praktis Mosh)")
+                        Text(
+                            "Sesi persisten di server, reconnect " +
+                                "menyambung sesi sama. Bukan Mosh, " +
+                                "tetap SSH/TCP. Startup script berjalan " +
+                                "tiap terminal dibuka, di dalam tmux " +
+                                "bila attach berhasil.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = tmuxAttach,
+                        onCheckedChange = { tmuxAttach = it }
+                    )
+                }
+                MJRSectionHeader("Proxy (hop terluar saja)", Icons.Outlined.Hub, MJRAccent.Cyan)
+                Text(
+                    "Dipakai hanya untuk koneksi langsung pertama: " +
+                        "bastion terluar bila ada bastion (proxy milik " +
+                        "profile bastion itu), atau server ini bila " +
+                        "tanpa bastion. Sesi target lewat forwarding " +
+                        "bastion tidak memakai proxy.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    SegmentedButton(
+                        selected = proxyType == "none",
+                        onClick = { proxyType = "none" },
+                        shape = SegmentedButtonDefaults.itemShape(0, 3),
+                        icon = { MJRPlainIcon(Icons.Outlined.Block, MJRAccent.Gray, size = 16) },
+                        label = { Text("None") }
+                    )
+                    SegmentedButton(
+                        selected = proxyType == "socks5",
+                        onClick = { proxyType = "socks5" },
+                        shape = SegmentedButtonDefaults.itemShape(1, 3),
+                        icon = { MJRPlainIcon(Icons.Outlined.Hub, MJRAccent.Cyan, size = 16) },
+                        label = { Text("SOCKS5") }
+                    )
+                    SegmentedButton(
+                        selected = proxyType == "http",
+                        onClick = { proxyType = "http" },
+                        shape = SegmentedButtonDefaults.itemShape(2, 3),
+                        icon = { MJRPlainIcon(Icons.Outlined.Language, MJRAccent.Blue, size = 16) },
+                        label = { Text("HTTP CONNECT") }
+                    )
+                }
+                if (proxyType != "none") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        OutlinedTextField(
+                            value = proxyHost,
+                            onValueChange = { proxyHost = it },
+                            label = { Text("Proxy host") }, leadingIcon = { MJRPlainIcon(Icons.Outlined.Language, MJRAccent.Cyan) },
+                            singleLine = true,
+                            modifier = Modifier.weight(2f),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Uri
+                            )
+                        )
+                        OutlinedTextField(
+                            value = proxyPort,
+                            onValueChange = {
+                                proxyPort = it.filter { c -> c.isDigit() }
+                            },
+                            label = { Text("Port") }, leadingIcon = { MJRPlainIcon(Icons.Outlined.Numbers, MJRAccent.Indigo) },
+                            placeholder = {
+                                Text(if (proxyType == "socks5") {
+                                    "1080"
+                                } else {
+                                    "8080"
+                                })
+                            },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Number
+                            )
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        OutlinedTextField(
+                            value = proxyUser,
+                            onValueChange = { proxyUser = it },
+                            label = { Text("Proxy user (opsional)") }, leadingIcon = { MJRPlainIcon(Icons.Outlined.Person, MJRAccent.Blue) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = proxyPassword,
+                            onValueChange = { proxyPassword = it },
+                            label = { Text("Proxy password") }, leadingIcon = { MJRPlainIcon(Icons.Outlined.VpnKey, MJRAccent.Teal) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                            visualTransformation = if (showProxyPassword) {
+                                VisualTransformation.None
+                            } else {
+                                PasswordVisualTransformation()
+                            },
+                            trailingIcon = {
+                                IconButton(
+                                    onClick = {
+                                        showProxyPassword = !showProxyPassword
+                                    }
+                                ) {
+                                    Icon(
+                                        if (showProxyPassword) {
+                                            Icons.Outlined.VisibilityOff
+                                        } else {
+                                            Icons.Outlined.Visibility
+                                        },
+                                        contentDescription = "Lihat password proxy"
+                                    )
+                                }
+                            }
+                        )
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    MJRPlainIcon(Icons.Outlined.BarChart, MJRAccent.Purple)
+                    Spacer(Modifier.width(10.dp))
+                    Text("Enable Metrics", Modifier.weight(1f))
+                    Switch(
+                        checked = enableMetrics,
+                        onCheckedChange = { enableMetrics = it }
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    MJRPlainIcon(
+                        Icons.Outlined.Inventory2, MJRAccent.Indigo
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text("Enable Container", Modifier.weight(1f))
+                    Switch(
+                        checked = enableContainer,
+                        onCheckedChange = { enableContainer = it }
+                    )
+                }
+                MJRSectionHeader("Container Type", Icons.Outlined.Inventory2, MJRAccent.Indigo)
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    SegmentedButton(
+                        selected = containerType == "docker",
+                        onClick = { containerType = "docker" },
+                        shape = SegmentedButtonDefaults.itemShape(0, 2),
+                        icon = { MJRPlainIcon(Icons.Outlined.Inventory2, MJRAccent.Indigo, size = 16) },
+                        label = { Text("Docker") }
+                    )
+                    SegmentedButton(
+                        selected = containerType == "podman",
+                        onClick = { containerType = "podman" },
+                        shape = SegmentedButtonDefaults.itemShape(1, 2),
+                        icon = { MJRPlainIcon(Icons.Outlined.Widgets, MJRAccent.Purple, size = 16) },
+                        label = { Text("Podman") }
+                    )
+                }
+
+                MJRSectionHeader("Bastion / Jump Host", Icons.Outlined.AltRoute, MJRAccent.Orange)
+                Text(
+                    "Koneksi diteruskan lewat bastion (SSH port " +
+                        "forwarding lokal). Kandidat yang membentuk " +
+                        "siklus tidak ditampilkan.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = bastionId.isBlank(),
+                        onClick = { bastionId = "" },
+                        leadingIcon = {
+                            MJRPlainIcon(
+                                Icons.Outlined.ArrowForward,
+                                MJRAccent.Gray, size = 16
+                            )
+                        },
+                        label = { Text("Tanpa bastion") }
+                    )
+                    bastionCandidates().forEach { candidate ->
+                        FilterChip(
+                            selected = bastionId == candidate.id,
+                            onClick = { bastionId = candidate.id },
+                            leadingIcon = {
+                                MJRPlainIcon(
+                                    Icons.Outlined.AltRoute,
+                                    MJRAccent.Orange, size = 16
+                                )
+                            },
+                            label = {
+                                Text(
+                                    candidate.name.ifBlank { candidate.host }
+                                )
+                            }
+                        )
+                    }
+                }
+                if (bastionId.isNotBlank() &&
+                    bastionCandidates().none { it.id == bastionId }
+                ) {
+                    Text(
+                        "Bastion tersimpan tidak tersedia/membentuk " +
+                            "siklus. Pilih \"Tanpa bastion\" atau bastion lain.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+
+                MJRSectionHeader("Failover", Icons.Outlined.SyncAlt, MJRAccent.Amber)
+                Text(
+                    "Dicoba sekali hanya bila primary unreachable/" +
+                        "timeout (bukan auth gagal atau host key berubah). " +
+                        "Host backup kosong = host+port primary lewat " +
+                        "bastion failover; port kosong = port primary.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = failoverHost,
+                        onValueChange = { failoverHost = it },
+                        label = { Text("Failover host") }, leadingIcon = { MJRPlainIcon(Icons.Outlined.Language, MJRAccent.Amber) },
+                        singleLine = true,
+                        modifier = Modifier.weight(2f),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Uri
+                        )
+                    )
+                    OutlinedTextField(
+                        value = failoverPort,
+                        onValueChange = {
+                            failoverPort = it.filter { c -> c.isDigit() }
+                        },
+                        label = { Text("Port") }, leadingIcon = { MJRPlainIcon(Icons.Outlined.Numbers, MJRAccent.Indigo) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Number
+                        )
+                    )
+                }
+                MJRSectionHeader("Failover Bastion", Icons.Outlined.AltRoute, MJRAccent.Amber)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = failoverBastionId.isBlank(),
+                        onClick = { failoverBastionId = "" },
+                        leadingIcon = {
+                            MJRPlainIcon(
+                                Icons.Outlined.ArrowForward,
+                                MJRAccent.Gray, size = 16
+                            )
+                        },
+                        label = { Text("Tanpa bastion") }
+                    )
+                    bastionCandidates().forEach { candidate ->
+                        FilterChip(
+                            selected = failoverBastionId == candidate.id,
+                            onClick = { failoverBastionId = candidate.id },
+                            leadingIcon = {
+                                MJRPlainIcon(
+                                    Icons.Outlined.AltRoute,
+                                    MJRAccent.Orange, size = 16
+                                )
+                            },
+                            label = {
+                                Text(
+                                    candidate.name.ifBlank { candidate.host }
+                                )
+                            }
+                        )
+                    }
+                }
+
+                MJRSectionHeader("Startup Script", Icons.Outlined.Article, MJRAccent.Green)
+                OutlinedTextField(
+                    value = startupScript,
+                    onValueChange = { startupScript = it },
+                    placeholder = { Text("cd /root && ls -la") },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 90.dp),
+                    textStyle = TextStyle(
+                        fontFamily = FontFamily.Monospace, fontSize = 12.sp
+                    )
+                )
+                Text(
+                    "Dikirim ke terminal sesudah shell tersambung.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                MJRSectionHeader("Wake-on-LAN", Icons.Outlined.Bolt, MJRAccent.Orange)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = wolMac,
+                        onValueChange = { wolMac = it },
+                        label = { Text("WOL MAC") }, leadingIcon = { MJRPlainIcon(Icons.Outlined.Bolt, MJRAccent.Orange) },
+                        placeholder = { Text("AA:BB:CC:DD:EE:FF") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                        textStyle = TextStyle(
+                            fontFamily = FontFamily.Monospace, fontSize = 12.sp
+                        )
+                    )
+                    Button(
+                        onClick = { wake() },
+                        enabled = !busy && wolMac.isNotBlank()
+                    ) {
+                        Icon(Icons.Outlined.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Wake")
+                    }
+                }
+            }
             if (busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             info?.let { Text(it, color = Color(0xFF2E9E4F), style = MaterialTheme.typography.bodySmall) }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Button(
+                    onClick = { save() }, enabled = !busy,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(if (busy) "Menyimpan…" else "Save")
+                }
+                if (initial != null &&
+                    store.profiles.any { it.id == initial.id }
+                ) {
+                    OutlinedButton(
+                        onClick = { confirmDeleteProfile = true },
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            Icons.Outlined.Delete,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Delete", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
         }
+    }
+    if (confirmDeleteProfile && initial != null) {
+        AlertDialog(
+            onDismissRequest = { confirmDeleteProfile = false },
+            title = { Text("Hapus server?") },
+            text = {
+                Text(
+                    "\"${initial.name}\" (${initial.detail}) dihapus. " +
+                        "Referensi bastion/failover dan membership grup " +
+                        "ke server ini ikut dibersihkan."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    store.deleteProfile(initial)
+                    confirmDeleteProfile = false
+                    onDone()
+                }) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteProfile = false }) {
+                    Text("Batal")
+                }
+            }
+        )
+    }
+    tofuPrompt?.let { prompt ->
+        AlertDialog(
+            onDismissRequest = { tofuPrompt = null },
+            title = {
+                Text(
+                    if (prompt.pinMismatch) {
+                        "Sertifikat FTPS berubah"
+                    } else {
+                        "Sertifikat FTPS tidak terpercaya"
+                    })
+            },
+            text = {
+                Text(
+                    prompt.reason + "\n\nSubjek: " + prompt.subject +
+                        "\nSHA-256:\n" + prompt.fingerprint +
+                        "\n\nPercaya sertifikat ini dan simpan " +
+                        "pin-nya di profile? Koneksi berikutnya " +
+                        "hanya lolos bila sertifikatnya sama persis. " +
+                        "Batalkan bila fingerprint ini tidak dikenal.")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    ftpCertPin = prompt.fingerprint
+                    tofuPrompt = null
+                    if (initial != null) {
+                        // Profile tersimpan: pin langsung persisten,
+                        // tidak menunggu tombol Simpan.
+                        store.upsertProfile(
+                            normalizedPanel().copy(
+                                ftpCertPin = prompt.fingerprint))
+                    }
+                    // Pin langsung dipakai: tes ulang dengan pin
+                    // baru (tersimpan permanen saat Simpan).
+                    testPanel()
+                }) { Text("Percaya & simpan pin") }
+            },
+            dismissButton = {
+                TextButton(onClick = { tofuPrompt = null }) {
+                    Text("Batal")
+                }
+            }
+        )
     }
 }
 
@@ -892,7 +1934,27 @@ private fun buildProfile(
     initial: HostProfile?,
     name: String, type: String, apiBase: String, apiToken: String,
     host: String, port: String, user: String, password: String,
-    privateKey: String, path: String, fingerprint: String
+    privateKey: String, path: String, fingerprint: String,
+    bastionId: String = "",
+    failoverHost: String = "",
+    failoverPort: String = "",
+    failoverBastionId: String = "",
+    startupScript: String = "",
+    wolMac: String = "",
+    enableMetrics: Boolean = true,
+    enableContainer: Boolean = true,
+    containerType: String = "docker",
+    privateKeyName: String = "",
+    agentForwarding: Boolean = false,
+    proxyType: String = "none",
+    proxyHost: String = "",
+    proxyPort: String = "",
+    proxyUser: String = "",
+    proxyPassword: String = "",
+    tmuxAttach: Boolean = false,
+    ftpMode: String = "",
+    ftpProt: String = "",
+    ftpCertPin: String = ""
 ): HostProfile {
     val cleanPath = path.trim().ifEmpty { "/root" }
     return if (initial != null) {
@@ -902,7 +1964,38 @@ private fun buildProfile(
             host = host.trim(), port = port.toIntOrNull() ?: 22,
             user = user.trim(), password = password,
             privateKey = privateKey, path = cleanPath,
-            fingerprint = fingerprint.trim()
+            fingerprint = fingerprint.trim(),
+            bastionId = bastionId,
+            failoverHost = failoverHost.trim(),
+            failoverPort = failoverPort.toIntOrNull() ?: 0,
+            failoverBastionId = failoverBastionId,
+            startupScript = startupScript,
+            wolMac = wolMac.trim(),
+            enableMetrics = enableMetrics,
+            enableContainer = enableContainer,
+            containerType = if (containerType == "podman") {
+                "podman"
+            } else {
+                "docker"
+            },
+            agentForwarding = agentForwarding,
+            privateKeyName = privateKeyName,
+            proxyType = proxyType.trim().lowercase()
+                .takeIf { it == "socks5" || it == "http" } ?: "none",
+            proxyHost = if (proxyType == "none") "" else proxyHost.trim(),
+            proxyPort = if (proxyType == "none") {
+                0
+            } else {
+                proxyPort.toIntOrNull() ?: 0
+            },
+            proxyUser = if (proxyType == "none") "" else proxyUser.trim(),
+            // Password proxy hanya disimpan bila proxy dipilih;
+            // ikut EncryptedSharedPreferences profile, tidak di-log.
+            proxyPassword = if (proxyType == "none") "" else proxyPassword,
+            tmuxAttach = tmuxAttach,
+            ftpMode = ftpMode,
+            ftpProt = ftpProt,
+            ftpCertPin = ftpCertPin
         )
     } else {
         HostProfile(
@@ -912,7 +2005,38 @@ private fun buildProfile(
             host = host.trim(), port = port.toIntOrNull() ?: 22,
             user = user.trim(), password = password,
             privateKey = privateKey, path = cleanPath,
-            fingerprint = fingerprint.trim()
+            fingerprint = fingerprint.trim(),
+            bastionId = bastionId,
+            failoverHost = failoverHost.trim(),
+            failoverPort = failoverPort.toIntOrNull() ?: 0,
+            failoverBastionId = failoverBastionId,
+            startupScript = startupScript,
+            wolMac = wolMac.trim(),
+            enableMetrics = enableMetrics,
+            enableContainer = enableContainer,
+            containerType = if (containerType == "podman") {
+                "podman"
+            } else {
+                "docker"
+            },
+            agentForwarding = agentForwarding,
+            privateKeyName = privateKeyName,
+            proxyType = proxyType.trim().lowercase()
+                .takeIf { it == "socks5" || it == "http" } ?: "none",
+            proxyHost = if (proxyType == "none") "" else proxyHost.trim(),
+            proxyPort = if (proxyType == "none") {
+                0
+            } else {
+                proxyPort.toIntOrNull() ?: 0
+            },
+            proxyUser = if (proxyType == "none") "" else proxyUser.trim(),
+            // Password proxy hanya disimpan bila proxy dipilih;
+            // ikut EncryptedSharedPreferences profile, tidak di-log.
+            proxyPassword = if (proxyType == "none") "" else proxyPassword,
+            tmuxAttach = tmuxAttach,
+            ftpMode = ftpMode,
+            ftpProt = ftpProt,
+            ftpCertPin = ftpCertPin
         )
     }
 }
@@ -926,7 +2050,8 @@ fun BrowserScreen(
     store: AppStore,
     profile: HostProfile,
     onBack: () -> Unit,
-    openTerminal: (HostProfile) -> Unit
+    openTerminal: (HostProfile) -> Unit,
+    initialPath: String? = null
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -934,7 +2059,9 @@ fun BrowserScreen(
     val remote = remember(profile.id) { Remote(profile, store) }
     val snackbar = remember { SnackbarHostState() }
 
-    var path by remember { mutableStateOf(profile.path.ifBlank { "/" }) }
+    var path by remember {
+        mutableStateOf(initialPath ?: profile.path.ifBlank { "/" })
+    }
     var entries by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
@@ -1190,7 +2317,7 @@ fun BrowserScreen(
                     navigationIcon = {
                         IconButton(onClick = {
                             if (path != "/" && path != profile.path) path = parentPath(path) else onBack()
-                        }) { Icon(Icons.Default.ArrowBack, contentDescription = "Kembali") }
+                        }) { Icon(Icons.Outlined.ArrowBack, contentDescription = "Kembali") }
                     },
                     title = {},
                     actions = {
@@ -1203,48 +2330,48 @@ fun BrowserScreen(
                             )
                         }
                         IconButton(onClick = { openTerminal(profile) }) {
-                            Icon(Icons.Default.Terminal, contentDescription = "Terminal")
+                            Icon(Icons.Outlined.Terminal, contentDescription = "Terminal")
                         }
                         IconButton(onClick = { showSafety = true }) {
-                            Icon(Icons.Default.Shield, contentDescription = "Safety Templates")
+                            Icon(Icons.Outlined.Shield, contentDescription = "Safety Templates")
                         }
                         Box {
                             IconButton(onClick = { mainMenu = true }) {
-                                Icon(Icons.Default.MoreVert, contentDescription = "Menu")
+                                Icon(Icons.Outlined.MoreVert, contentDescription = "Menu")
                             }
                             DropdownMenu(expanded = mainMenu, onDismissRequest = { mainMenu = false }) {
                                 DropdownMenuItem(
                                     text = { Text("Select") },
-                                    leadingIcon = { Icon(Icons.Default.CheckCircle, contentDescription = null) },
+                                    leadingIcon = { MJRPlainIcon(Icons.Outlined.CheckCircle, MJRAccent.Green) },
                                     onClick = { mainMenu = false; selecting = true }
                                 )
                                 DropdownMenuItem(
                                     text = { Text("Bookmarks & Recent") },
-                                    leadingIcon = { Icon(Icons.Default.Bookmark, contentDescription = null) },
+                                    leadingIcon = { MJRPlainIcon(Icons.Outlined.BookmarkBorder, MJRAccent.Cyan) },
                                     onClick = { mainMenu = false; showBookmarks = true }
                                 )
                                 DropdownMenuItem(
                                     text = { Text("Go to Folder…") },
-                                    leadingIcon = { Icon(Icons.Default.ArrowForward, contentDescription = null) },
+                                    leadingIcon = { Icon(Icons.Outlined.ArrowForward, contentDescription = null) },
                                     onClick = { mainMenu = false; goToOpen = true }
                                 )
                                 HorizontalDivider()
                                 DropdownMenuItem(
                                     text = { Text(if (gridMode) "List" else "Grid") },
                                     leadingIcon = {
-                                        Icon(if (gridMode) Icons.Default.ViewList else Icons.Default.GridView, contentDescription = null)
+                                        Icon(if (gridMode) Icons.Outlined.ViewList else Icons.Outlined.GridView, contentDescription = null)
                                     },
                                     onClick = { mainMenu = false; gridMode = !gridMode }
                                 )
                                 DropdownMenuItem(
                                     text = { Text("Sort By: ${if (sortBySize) "Size" else "Name"}") },
-                                    leadingIcon = { Icon(Icons.Default.Sort, contentDescription = null) },
+                                    leadingIcon = { Icon(Icons.Outlined.Sort, contentDescription = null) },
                                     onClick = { mainMenu = false; sortBySize = !sortBySize }
                                 )
                                 DropdownMenuItem(
                                     text = { Text("Show Hidden Files") },
                                     leadingIcon = {
-                                        Icon(if (showHidden) Icons.Default.Visibility else Icons.Default.VisibilityOff, contentDescription = null)
+                                        Icon(if (showHidden) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff, contentDescription = null)
                                     },
                                     trailingIcon = {
                                         Switch(checked = showHidden, onCheckedChange = { showHidden = it })
@@ -1253,7 +2380,7 @@ fun BrowserScreen(
                                 )
                                 DropdownMenuItem(
                                     text = { Text("Copy Folder Path") },
-                                    leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
+                                    leadingIcon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
                                     onClick = {
                                         mainMenu = false
                                         clipboard.setText(AnnotatedString(path))
@@ -1262,7 +2389,7 @@ fun BrowserScreen(
                                 )
                                 DropdownMenuItem(
                                     text = { Text("Disk Usage") },
-                                    leadingIcon = { Icon(Icons.Default.Storage, contentDescription = null) },
+                                    leadingIcon = { Icon(Icons.Outlined.Storage, contentDescription = null) },
                                     onClick = {
                                         mainMenu = false
                                         runOp("Menghitung disk usage…", reload = false) {
@@ -1276,7 +2403,7 @@ fun BrowserScreen(
                                 )
                                 DropdownMenuItem(
                                     text = { Text("Decompress Semua Arsip di Folder Ini") },
-                                    leadingIcon = { Icon(Icons.Default.Archive, contentDescription = null) },
+                                    leadingIcon = { Icon(Icons.Outlined.Archive, contentDescription = null) },
                                     onClick = {
                                         mainMenu = false
                                         decompressAll(entries)
@@ -1285,22 +2412,22 @@ fun BrowserScreen(
                                 HorizontalDivider()
                                 DropdownMenuItem(
                                     text = { Text("Refresh") },
-                                    leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null) },
+                                    leadingIcon = { Icon(Icons.Outlined.Refresh, contentDescription = null) },
                                     onClick = { mainMenu = false; load() }
                                 )
                                 DropdownMenuItem(
                                     text = { Text("Folder baru") },
-                                    leadingIcon = { Icon(Icons.Default.CreateNewFolder, contentDescription = null) },
+                                    leadingIcon = { Icon(Icons.Outlined.CreateNewFolder, contentDescription = null) },
                                     onClick = { mainMenu = false; creatingDir = true }
                                 )
                                 DropdownMenuItem(
                                     text = { Text("File baru") },
-                                    leadingIcon = { Icon(Icons.Default.NoteAdd, contentDescription = null) },
+                                    leadingIcon = { Icon(Icons.Outlined.NoteAdd, contentDescription = null) },
                                     onClick = { mainMenu = false; creatingFile = true }
                                 )
                                 DropdownMenuItem(
                                     text = { Text("Bookmark folder ini") },
-                                    leadingIcon = { Icon(Icons.Default.BookmarkBorder, contentDescription = null) },
+                                    leadingIcon = { MJRPlainIcon(Icons.Outlined.BookmarkBorder, MJRAccent.Cyan) },
                                     onClick = {
                                         mainMenu = false
                                         toggleBookmarkOf(FileEntry(name = folderTitle, path = path, isDir = true, size = 0L))
@@ -1308,22 +2435,22 @@ fun BrowserScreen(
                                 )
                                 DropdownMenuItem(
                                     text = { Text("Upload dari HP") },
-                                    leadingIcon = { Icon(Icons.Default.Upload, contentDescription = null) },
+                                    leadingIcon = { Icon(Icons.Outlined.Upload, contentDescription = null) },
                                     onClick = { mainMenu = false; uploadLauncher.launch(arrayOf("*/*")) }
                                 )
                                 DropdownMenuItem(
                                     text = { Text("Bind mount aktif (${bindPaths.size})") },
-                                    leadingIcon = { Icon(Icons.Default.Link, contentDescription = null) },
+                                    leadingIcon = { Icon(Icons.Outlined.Link, contentDescription = null) },
                                     onClick = { mainMenu = false; showBindList = true }
                                 )
                                 DropdownMenuItem(
                                     text = { Text("Legenda keamanan") },
-                                    leadingIcon = { Icon(Icons.Default.Shield, contentDescription = null) },
+                                    leadingIcon = { Icon(Icons.Outlined.Shield, contentDescription = null) },
                                     onClick = { mainMenu = false; showLegend = true }
                                 )
                                 DropdownMenuItem(
                                     text = { Text("Safety Templates") },
-                                    leadingIcon = { Icon(Icons.Default.Security, contentDescription = null) },
+                                    leadingIcon = { Icon(Icons.Outlined.Security, contentDescription = null) },
                                     onClick = { mainMenu = false; showSafety = true }
                                 )
                             }
@@ -1346,6 +2473,11 @@ fun BrowserScreen(
                             .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        MJRPlainIcon(
+                            Icons.Outlined.FolderOpen,
+                            MJRAccent.Orange
+                        )
+                        Spacer(Modifier.width(10.dp))
                         Text(
                             folderTitle,
                             style = MaterialTheme.typography.headlineLarge,
@@ -1354,7 +2486,7 @@ fun BrowserScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
-                        Icon(Icons.Default.ArrowDropDown, contentDescription = "Breadcrumb")
+                        Icon(Icons.Outlined.ArrowDropDown, contentDescription = "Breadcrumb")
                     }
                     DropdownMenu(expanded = titleMenu, onDismissRequest = { titleMenu = false }) {
                         breadcrumbs.forEach { (name, crumbPath) ->
@@ -1362,7 +2494,7 @@ fun BrowserScreen(
                                 text = { Text(name, fontFamily = FontFamily.Monospace) },
                                 leadingIcon = {
                                     Icon(
-                                        if (crumbPath == "/") Icons.Default.Storage else Icons.Default.Folder,
+                                        if (crumbPath == "/") Icons.Outlined.Storage else Icons.Outlined.Folder,
                                         contentDescription = null
                                     )
                                 },
@@ -1372,7 +2504,7 @@ fun BrowserScreen(
                         HorizontalDivider()
                         DropdownMenuItem(
                             text = { Text("Copy Path") },
-                            leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
+                            leadingIcon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
                             onClick = {
                                 titleMenu = false
                                 clipboard.setText(AnnotatedString(path))
@@ -1381,19 +2513,29 @@ fun BrowserScreen(
                         )
                         DropdownMenuItem(
                             text = { Text("Bookmarks & Recent") },
-                            leadingIcon = { Icon(Icons.Default.Bookmark, contentDescription = null) },
+                            leadingIcon = { MJRPlainIcon(Icons.Outlined.BookmarkBorder, MJRAccent.Cyan) },
                             onClick = { titleMenu = false; showBookmarks = true }
                         )
                     }
                 }
-                Text(
-                    path,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-                )
+                ) {
+                    MJRPlainIcon(
+                        Icons.Outlined.Folder,
+                        MJRAccent.Orange,
+                        size = 14
+                    )
+                    Text(
+                        path,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                }
                 OutlinedTextField(
                     value = search,
                     onValueChange = {
@@ -1401,11 +2543,11 @@ fun BrowserScreen(
                         if (it.isBlank()) searchResults = null
                     },
                     placeholder = { Text("Cari nama atau isi teks") },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
                     trailingIcon = {
                         if (search.isNotEmpty()) {
                             IconButton(onClick = { search = ""; searchResults = null }) {
-                                Icon(Icons.Default.Close, contentDescription = "Bersihkan")
+                                Icon(Icons.Outlined.Close, contentDescription = "Bersihkan")
                             }
                         }
                     },
@@ -1421,15 +2563,35 @@ fun BrowserScreen(
                         FilterChip(
                             selected = !searchByContent,
                             onClick = { searchByContent = false },
-                            label = { Text("Nama file") }
+                            label = { Text("Nama file") },
+                            leadingIcon = {
+                                MJRPlainIcon(
+                                    Icons.Outlined.Description,
+                                    MJRAccent.Blue,
+                                    size = 15
+                                )
+                            }
                         )
                         FilterChip(
                             selected = searchByContent,
                             onClick = { searchByContent = true },
-                            label = { Text("Isi teks") }
+                            label = { Text("Isi teks") },
+                            leadingIcon = {
+                                MJRPlainIcon(
+                                    Icons.Outlined.Article,
+                                    MJRAccent.Purple,
+                                    size = 15
+                                )
+                            }
                         )
                         Spacer(Modifier.weight(1f))
                         Button(onClick = { runSearch() }, enabled = !searching) {
+                            Icon(
+                                Icons.Outlined.Search,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
                             Text(if (searching) "Mencari…" else "Cari")
                         }
                     }
@@ -1446,6 +2608,10 @@ fun BrowserScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        MJRPlainIcon(
+                            Icons.Outlined.CheckCircle,
+                            MJRAccent.Green
+                        )
                         Text("${selected.size} dipilih", fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.weight(1f))
                         TextButton(
@@ -1466,7 +2632,15 @@ fun BrowserScreen(
                                     "${dests.size}/${targets.size} item terkompres: $names"
                                 }
                             }
-                        ) { Text("Compress") }
+                        ) {
+                            Icon(
+                                Icons.Outlined.Archive,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text("Compress")
+                        }
                         TextButton(
                             enabled = selected.isNotEmpty(),
                             onClick = {
@@ -1474,34 +2648,86 @@ fun BrowserScreen(
                                 selecting = false; selected = emptySet()
                                 decompressAll(targets)
                             }
-                        ) { Text("Decompress") }
+                        ) {
+                            Icon(
+                                Icons.Outlined.Unarchive,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text("Decompress")
+                        }
                         TextButton(
                             enabled = selected.isNotEmpty(),
                             onClick = { confirmDeleteSelected = true }
-                        ) { Text("Hapus", color = MaterialTheme.colorScheme.error) }
-                        TextButton(onClick = { selecting = false; selected = emptySet() }) { Text("Selesai") }
+                        ) {
+                            Icon(
+                                Icons.Outlined.Delete,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text("Hapus", color = MaterialTheme.colorScheme.error)
+                        }
+                        TextButton(onClick = { selecting = false; selected = emptySet() }) {
+                            Icon(
+                                Icons.Outlined.Check,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text("Selesai")
+                        }
                     }
                 }
                 if (searchResults != null) {
-                    Text(
-                        "Hasil pencarian (${searchResults!!.size})",
-                        style = MaterialTheme.typography.labelLarge,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(
+                            horizontal = 16.dp, vertical = 4.dp
+                        )
+                    ) {
+                        MJRPlainIcon(
+                            Icons.Outlined.Search,
+                            MJRAccent.Blue,
+                            size = 15
+                        )
+                        Text(
+                            "Hasil pencarian (${searchResults!!.size})",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
                 }
 
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     if (visible.isEmpty() && !loading) {
-                        Column(
+                        Box(
                             modifier = Modifier.fillMaxSize().padding(32.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
+                            contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(44.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Spacer(Modifier.height(8.dp))
-                            Text(
-                                if (searchResults != null) "Tidak ada hasil" else "Folder kosong",
-                                style = MaterialTheme.typography.titleMedium
+                            MJREmptyState(
+                                if (searchResults != null) {
+                                    "Tidak ada hasil"
+                                } else {
+                                    "Folder kosong"
+                                },
+                                if (searchResults != null) {
+                                    Icons.Outlined.Search
+                                } else {
+                                    Icons.Outlined.FolderOpen
+                                },
+                                if (searchResults != null) {
+                                    MJRAccent.Blue
+                                } else {
+                                    MJRAccent.Orange
+                                },
+                                if (searchResults != null) {
+                                    "Tidak ada file cocok di folder ini dan subfoldernya."
+                                } else {
+                                    "Belum ada file di folder ini."
+                                }
                             )
                         }
                     } else if (gridMode && searchResults == null) {
@@ -1546,13 +2772,24 @@ fun BrowserScreen(
                     }
                 }
 
-                Text(
-                    "$folderCount folders · $fileCount files · ${formatSize(totalSize)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
+                Row(
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
-                )
+                ) {
+                    MJRPlainIcon(
+                        Icons.Outlined.Folder,
+                        MJRAccent.Orange,
+                        size = 14
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        "$folderCount folders · $fileCount files · ${formatSize(totalSize)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                }
             }
         }
     }
@@ -1575,7 +2812,15 @@ fun BrowserScreen(
     errorText?.let { message ->
         AlertDialog(
             onDismissRequest = { errorText = null },
-            title = { Text("Error") },
+            title = {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    MJRPlainIcon(Icons.Outlined.Warning, MJRAccent.Red)
+                    Text("Error")
+                }
+            },
             text = { Text(message, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall) },
             confirmButton = { TextButton(onClick = { errorText = null }) { Text("OK") } }
         )
@@ -1751,7 +2996,18 @@ fun BrowserScreen(
     if (showLegend) {
         AlertDialog(
             onDismissRequest = { showLegend = false },
-            title = { Text("Legenda keamanan") },
+            title = {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    MJRPlainIcon(
+                        Icons.Outlined.VerifiedUser,
+                        MJRAccent.Green
+                    )
+                    Text("Legenda keamanan")
+                }
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     LegendRow(0, "Hijau", "relatif aman diedit sebagai file kerja biasa, tetap perhatikan isi proyeknya")
@@ -1765,7 +3021,15 @@ fun BrowserScreen(
     if (showBindList) {
         AlertDialog(
             onDismissRequest = { showBindList = false },
-            title = { Text("Bind mount aktif") },
+            title = {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    MJRPlainIcon(Icons.Outlined.Link, MJRAccent.Teal)
+                    Text("Bind mount aktif")
+                }
+            },
             text = {
                 if (bindPaths.isEmpty()) {
                     Text("Tidak ada bind mount aktif.")
@@ -1776,7 +3040,7 @@ fun BrowserScreen(
                     ) {
                         bindPaths.sorted().forEach { item ->
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Outlined.Link, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
                                 Text(
                                     item,
@@ -1830,7 +3094,15 @@ fun BrowserScreen(
     restoreEntry?.let { entry ->
         AlertDialog(
             onDismissRequest = { restoreEntry = null },
-            title = { Text("Restore/Timpa EROFS") },
+            title = {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    MJRPlainIcon(Icons.Outlined.Unarchive, MJRAccent.Purple)
+                    Text("Restore/Timpa EROFS")
+                }
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(entry.path, fontFamily = FontFamily.Monospace,
@@ -1838,7 +3110,7 @@ fun BrowserScreen(
                     OutlinedTextField(
                         value = restoreTarget,
                         onValueChange = { restoreTarget = it },
-                        label = { Text("Path folder target (EROFS)") },
+                        label = { Text("Path folder target (EROFS)") }, leadingIcon = { MJRPlainIcon(Icons.Outlined.Folder, MJRAccent.Orange) },
                         singleLine = true,
                         textStyle = LocalTextStyle.current.copy(
                             fontFamily = FontFamily.Monospace),
@@ -1878,6 +3150,7 @@ fun BrowserScreen(
         ActionSheetDialog(
             title = entry.name,
             subtitle = entry.path,
+            isDir = entry.isDir,
             actions = buildList {
                 add("Rename" to { renameEntry = entry })
                 add("Pindah ke folder…" to { moveIsMove = true; moveEntry = entry })
@@ -2009,15 +3282,12 @@ private fun FileRow(
             Spacer(Modifier.width(10.dp))
         }
         Box {
-            Icon(
-                if (entry.isDir) Icons.Default.Folder else Icons.Default.Description,
-                contentDescription = null,
-                modifier = Modifier.size(30.dp),
-                tint = if (entry.isDir) Color(0xFF1E88E5) else MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            MJRFileIcon(name = entry.name, isDir = entry.isDir, size = 38)
+            // Titik legenda keamanan di kanan ATAS supaya tidak
+            // tabrakan dengan titik aksen file di kanan bawah.
             Box(
                 modifier = Modifier.size(10.dp)
-                    .align(Alignment.BottomEnd)
+                    .align(Alignment.TopEnd)
                     .clip(CircleShape)
                     .background(safetyColor(safetyLevel(entry.path)))
                     .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape)
@@ -2046,7 +3316,7 @@ private fun FileRow(
             Icon(Icons.Default.Star, contentDescription = "Bookmark", tint = Color(0xFFF9A825), modifier = Modifier.size(18.dp))
         }
         IconButton(onClick = onMenu) {
-            Icon(Icons.Default.MoreVert, contentDescription = "Menu file")
+            Icon(Icons.Outlined.MoreVert, contentDescription = "Menu file")
         }
     }
 }
@@ -2071,15 +3341,10 @@ private fun FileGridCell(
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Box {
-            Icon(
-                if (entry.isDir) Icons.Default.Folder else Icons.Default.Description,
-                contentDescription = null,
-                modifier = Modifier.size(42.dp),
-                tint = if (entry.isDir) Color(0xFF1E88E5) else MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            MJRFileIcon(name = entry.name, isDir = entry.isDir, size = 52)
             Box(
                 modifier = Modifier.size(11.dp)
-                    .align(Alignment.BottomEnd)
+                    .align(Alignment.TopEnd)
                     .clip(CircleShape)
                     .background(safetyColor(safetyLevel(entry.path)))
                     .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape)
@@ -2112,9 +3377,13 @@ private fun FileGridCell(
 @Composable
 private fun LegendRow(level: Int, title: String, text: String) {
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Box(
-            modifier = Modifier.size(16.dp).padding(top = 2.dp)
-                .clip(CircleShape).background(safetyColor(level))
+        MJRIconTile(
+            icon = when (level) {
+                0 -> Icons.Outlined.VerifiedUser
+                1 -> Icons.Outlined.Warning
+                else -> Icons.Outlined.Block
+            },
+            accent = safetyColor(level), size = 36
         )
         Column {
             Text(title, fontWeight = FontWeight.SemiBold)
@@ -2163,7 +3432,7 @@ private fun BookmarksDialog(
                                 ) {
                                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                         Icon(
-                                            Icons.Default.Delete,
+                                            Icons.Outlined.Delete,
                                             contentDescription = "Hapus",
                                             tint = Color.White
                                         )
@@ -2188,15 +3457,14 @@ private fun BookmarksDialog(
                                 )
                             },
                             leadingContent = {
-                                Icon(
-                                    if (bookmark.isDir) Icons.Default.Folder else Icons.Default.Description,
-                                    contentDescription = null,
-                                    tint = Color(0xFF1E88E5)
+                                MJRFileIcon(
+                                    name = bookmark.name,
+                                    isDir = bookmark.isDir, size = 38
                                 )
                             },
                             trailingContent = {
                                 IconButton(onClick = { store.toggleBookmark(bookmark) }) {
-                                    Icon(Icons.Default.Delete, contentDescription = "Hapus bookmark")
+                                    Icon(Icons.Outlined.Delete, contentDescription = "Hapus bookmark")
                                 }
                             },
                             modifier = Modifier.combinedClickable(
@@ -2211,10 +3479,13 @@ private fun BookmarksDialog(
                                     Text(if (bookmark.isDir) "Open Folder" else "Open File")
                                 },
                                 leadingIcon = {
-                                    Icon(
-                                        if (bookmark.isDir) Icons.Default.Folder
-                                        else Icons.Default.Description,
-                                        contentDescription = null
+                                    MJRPlainIcon(
+                                        mjrFileIconSpec(
+                                            bookmark.name, bookmark.isDir
+                                        ).icon,
+                                        mjrFileIconSpec(
+                                            bookmark.name, bookmark.isDir
+                                        ).accent
                                     )
                                 },
                                 onClick = {
@@ -2225,7 +3496,7 @@ private fun BookmarksDialog(
                             DropdownMenuItem(
                                 text = { Text("Hapus dari Bookmark") },
                                 leadingIcon = {
-                                    Icon(Icons.Default.Delete, contentDescription = null)
+                                    Icon(Icons.Outlined.Delete, contentDescription = null)
                                 },
                                 onClick = {
                                     menu = false
@@ -2307,9 +3578,14 @@ fun EditorScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Column {
-                        Text(
-                            entry.name + if (dirty) " •" else "",
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        MJRFileIcon(entry.name, isDir = false, size = 36)
+                        Column {
+                            Text(
+                                entry.name + if (dirty) " •" else "",
                             maxLines = 1, overflow = TextOverflow.Ellipsis
                         )
                         Text(
@@ -2317,26 +3593,27 @@ fun EditorScreen(
                             style = MaterialTheme.typography.bodySmall,
                             fontFamily = FontFamily.Monospace,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis
-                        )
+                                maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 },
                 navigationIcon = {
                     IconButton(onClick = { if (dirty) confirmDiscard = true else onBack() }) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "Kembali")
+                        Icon(Icons.Outlined.ArrowBack, contentDescription = "Kembali")
                     }
                 },
                 actions = {
                     IconButton(onClick = { wrap = !wrap }) {
                         Icon(
-                            Icons.Default.WrapText,
+                            Icons.Outlined.WrapText,
                             contentDescription = "Wrap",
-                            tint = if (wrap) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            tint = if (wrap) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     if (isMarkdown) {
                         IconButton(onClick = { showPreview = true }) {
-                            Icon(Icons.Default.Visibility, contentDescription = "Preview")
+                            Icon(Icons.Outlined.Visibility, contentDescription = "Preview")
                         }
                     }
                     IconButton(
@@ -2349,7 +3626,7 @@ fun EditorScreen(
                         },
                         enabled = !loading && !saving && original != null
                     ) {
-                        Icon(Icons.Default.Save, contentDescription = "Simpan")
+                        Icon(Icons.Outlined.Save, contentDescription = "Simpan")
                     }
                 }
             )
@@ -2365,7 +3642,11 @@ fun EditorScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(40.dp))
+                    MJRIconTile(
+                        Icons.Outlined.Warning,
+                        MJRAccent.Red,
+                        size = 56
+                    )
                     Text("Gagal membaca file", style = MaterialTheme.typography.titleMedium)
                     Text(
                         errorText ?: "",
@@ -2400,7 +3681,15 @@ fun EditorScreen(
         val diff = remember(original, text) { simpleDiff(original!!, text) }
         AlertDialog(
             onDismissRequest = { if (!saving) showDiff = false },
-            title = { Text("Simpan perubahan?") },
+            title = {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    MJRPlainIcon(Icons.Outlined.Save, MJRAccent.Green)
+                    Text("Simpan perubahan?")
+                }
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
@@ -2418,6 +3707,12 @@ fun EditorScreen(
             },
             confirmButton = {
                 Button(onClick = { save() }, enabled = !saving) {
+                    Icon(
+                        Icons.Outlined.Save,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
                     Text(if (saving) "Menyimpan…" else "Simpan")
                 }
             },
@@ -2429,7 +3724,15 @@ fun EditorScreen(
     if (showPreview) {
         AlertDialog(
             onDismissRequest = { showPreview = false },
-            title = { Text("Preview · ${entry.name}") },
+            title = {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    MJRPlainIcon(Icons.Outlined.Visibility, MJRAccent.Purple)
+                    Text("Preview · ${entry.name}")
+                }
+            },
             text = {
                 Text(
                     text,
@@ -2452,7 +3755,15 @@ fun EditorScreen(
     if (errorText != null && original != null) {
         AlertDialog(
             onDismissRequest = { errorText = null },
-            title = { Text("Error") },
+            title = {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    MJRPlainIcon(Icons.Outlined.Warning, MJRAccent.Red)
+                    Text("Error")
+                }
+            },
             text = { Text(errorText!!, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall) },
             confirmButton = { TextButton(onClick = { errorText = null }) { Text("OK") } }
         )
@@ -2515,7 +3826,32 @@ private fun TextInputDialog(
     var value by remember(initial) { mutableStateOf(initial) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
+        title = {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                MJRPlainIcon(
+                    when {
+                        title.contains("Folder", true) ->
+                            Icons.Outlined.CreateNewFolder
+                        title.contains("File", true) ->
+                            Icons.Outlined.NoteAdd
+                        title.contains("Rename", true) ||
+                            title.contains("Ganti", true) ->
+                            Icons.Outlined.DriveFileRenameOutline
+                        title.contains("chmod", true) ||
+                            title.contains("Permission", true) ->
+                            Icons.Outlined.Lock
+                        title.contains("folder", true) ->
+                            Icons.Outlined.Folder
+                        else -> Icons.Outlined.Edit
+                    },
+                    MJRAccent.Orange
+                )
+                Text(title)
+            }
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (message != null) {
@@ -2529,12 +3865,25 @@ private fun TextInputDialog(
                     value = value,
                     onValueChange = { value = it },
                     label = { Text(label) },
+                    leadingIcon = {
+                        MJRPlainIcon(Icons.Outlined.Edit, MJRAccent.Blue)
+                    },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
         },
-        confirmButton = { TextButton(onClick = { onConfirm(value) }) { Text(confirmLabel) } },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(value) }) {
+                Icon(
+                    Icons.Outlined.Check,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(confirmLabel)
+            }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Batal") } }
     )
 }
@@ -2549,7 +3898,15 @@ private fun ConfirmDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
+        title = {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                MJRPlainIcon(Icons.Outlined.Warning, MJRAccent.Red)
+                Text(title)
+            }
+        },
         text = {
             Text(
                 message,
@@ -2559,6 +3916,19 @@ private fun ConfirmDialog(
         },
         confirmButton = {
             TextButton(onClick = onConfirm) {
+                Icon(
+                    if (confirmLabel.contains("Hapus", true) ||
+                        confirmLabel.contains("Delete", true)
+                    ) {
+                        Icons.Outlined.Delete
+                    } else {
+                        Icons.Outlined.Warning
+                    },
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(6.dp))
                 Text(confirmLabel, color = MaterialTheme.colorScheme.error)
             }
         },
@@ -2570,21 +3940,28 @@ private fun ConfirmDialog(
 private fun ActionSheetDialog(
     title: String,
     subtitle: String,
+    isDir: Boolean = false,
     actions: List<Pair<String, () -> Unit>>,
     onDismiss: () -> Unit
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Column {
-                Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                MJRFileIcon(title, isDir = isDir, size = 40)
+                Column {
+                    Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
                     subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     fontFamily = FontFamily.Monospace,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis
-                )
+                        maxLines = 2, overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         },
         text = {
@@ -2594,9 +3971,49 @@ private fun ActionSheetDialog(
                         onClick = { onDismiss(); action() },
                         modifier = Modifier.fillMaxWidth()
                     ) {
+                        val spec = when {
+                            label.startsWith("Rename") ->
+                                Icons.Outlined.DriveFileRenameOutline to
+                                    MJRAccent.Blue
+                            label.startsWith("Pindah") ->
+                                Icons.Outlined.DriveFileMoveOutline to
+                                    MJRAccent.Orange
+                            label.startsWith("Salin ke") ->
+                                Icons.Outlined.ContentCopy to MJRAccent.Teal
+                            label.startsWith("Duplicate") ->
+                                Icons.Outlined.CopyAll to MJRAccent.Indigo
+                            label.startsWith("Compress") ->
+                                Icons.Outlined.Archive to MJRAccent.Purple
+                            label.startsWith("Lihat Isi") ->
+                                Icons.Outlined.Visibility to MJRAccent.Cyan
+                            label.startsWith("Decompress") ->
+                                Icons.Outlined.Unarchive to MJRAccent.Purple
+                            label.startsWith("Restore") ->
+                                Icons.Outlined.Unarchive to MJRAccent.Purple
+                            label.startsWith("Get Info") ->
+                                Icons.Outlined.Info to MJRAccent.Gray
+                            label.startsWith("Permission") ->
+                                Icons.Outlined.Lock to MJRAccent.Amber
+                            label.contains("bookmark", true) ->
+                                Icons.Outlined.BookmarkBorder to
+                                    MJRAccent.Cyan
+                            label.startsWith("Salin Path") ->
+                                Icons.Outlined.ContentCopy to MJRAccent.Gray
+                            label.startsWith("Select") ->
+                                Icons.Outlined.CheckCircle to MJRAccent.Green
+                            label.contains("Bind Mount", true) ->
+                                Icons.Outlined.Link to MJRAccent.Teal
+                            label.startsWith("Download") ->
+                                Icons.Outlined.Download to MJRAccent.Blue
+                            label == "Hapus" ->
+                                Icons.Outlined.Delete to MJRAccent.Red
+                            else -> Icons.Outlined.MoreVert to MJRAccent.Gray
+                        }
+                        MJRPlainIcon(spec.first, spec.second)
+                        Spacer(Modifier.width(10.dp))
                         Text(
                             label,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.weight(1f),
                             color = if (label == "Hapus") MaterialTheme.colorScheme.error
                             else MaterialTheme.colorScheme.onSurface
                         )
@@ -2627,7 +4044,35 @@ private fun SafetyBadge(text: String, color: Color, onClick: (() -> Unit)? = nul
         .background(color.copy(alpha = 0.14f))
         .let { if (onClick != null) it.clickable(onClick = onClick) else it }
         .padding(horizontal = 8.dp, vertical = 3.dp)
-    Box(modifier = badgeModifier) {
+    Row(
+        modifier = badgeModifier,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        MJRPlainIcon(
+            when {
+                text.contains("Mounted", true) &&
+                    !text.contains("Belum", true) ->
+                    Icons.Outlined.Link
+                text.contains("Belum mount", true) ->
+                    Icons.Outlined.LinkOff
+                text.contains("Cache", true) -> Icons.Outlined.Storage
+                text.contains("Folder", true) -> Icons.Outlined.Folder
+                text.contains("File bebas", true) ->
+                    Icons.Outlined.NoteAdd
+                text == "API" -> Icons.Outlined.Api
+                text.contains("SFTP", true) -> Icons.Outlined.Folder
+                text.contains("ADA", true) &&
+                    !text.contains("TIDAK", true) ->
+                    Icons.Outlined.CheckCircle
+                text.contains("TIDAK", true) ->
+                    Icons.Outlined.ErrorOutline
+                text.contains("dicek", true) -> Icons.Outlined.Search
+                else -> Icons.Outlined.Info
+            },
+            color,
+            size = 12
+        )
         Text(text, style = MaterialTheme.typography.labelSmall, color = color, maxLines = 1)
     }
 }
@@ -2683,11 +4128,10 @@ private fun LocalCacheRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(
+                MJRIconTile(
                     icon,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp)
+                    mjrFileIconSpec(title, isDir = false).second,
+                    size = 36
                 )
                 Text(
                     title,
@@ -2706,14 +4150,14 @@ private fun LocalCacheRow(
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (onView != null) {
                     TextButton(onClick = onView) {
-                        Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Outlined.Visibility, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("Lihat")
                     }
                 }
                 if (onEdit != null) {
                     TextButton(onClick = onEdit) {
-                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("Edit")
                     }
@@ -2721,7 +4165,7 @@ private fun LocalCacheRow(
                 if (onDelete != null) {
                     TextButton(onClick = onDelete) {
                         Icon(
-                            Icons.Default.Delete,
+                            Icons.Outlined.Delete,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.error,
                             modifier = Modifier.size(16.dp)
@@ -2750,13 +4194,15 @@ private fun SafetyActionCard(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Box(
-                modifier = Modifier.size(38.dp).clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-            }
+            MJRIconTile(
+                icon,
+                when {
+                    title.contains(".md", true) -> MJRAccent.Purple
+                    title.contains("Folder", true) -> MJRAccent.Orange
+                    else -> MJRAccent.Blue
+                },
+                size = 42
+            )
             Text(
                 title,
                 style = MaterialTheme.typography.labelMedium,
@@ -2781,7 +4227,21 @@ private fun SafetySectionTitle(title: String, count: Int) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Text(title, style = MaterialTheme.typography.titleSmall)
+        MJRSectionHeader(
+            title,
+            when (title) {
+                "Preset" -> Icons.Outlined.Description
+                "Folder Template", "Folder" -> Icons.Outlined.Folder
+                "File Bebas" -> Icons.Outlined.NoteAdd
+                else -> Icons.Outlined.Layers
+            },
+            when (title) {
+                "Preset" -> MJRAccent.Purple
+                "Folder Template", "Folder" -> MJRAccent.Orange
+                "File Bebas" -> MJRAccent.Blue
+                else -> MJRAccent.Gray
+            }
+        )
         Text(
             "$count",
             style = MaterialTheme.typography.labelMedium,
@@ -2806,6 +4266,7 @@ private fun SafetyPathRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+            MJRPlainIcon(Icons.Outlined.Folder, MJRAccent.Orange, size = 15)
             Text(
                 middleEllipsis(path.ifBlank { "Path tujuan belum diisi" }),
                 modifier = Modifier.weight(1f),
@@ -2818,18 +4279,26 @@ private fun SafetyPathRow(
             )
             IconButton(onClick = onEditToggle, enabled = enabled, modifier = Modifier.size(32.dp)) {
                 Icon(
-                    if (editing) Icons.Default.Check else Icons.Default.Edit,
+                    if (editing) Icons.Outlined.Check else Icons.Outlined.Edit,
                     contentDescription = if (editing) "Selesai edit path" else "Edit path",
                     modifier = Modifier.size(17.dp)
                 )
             }
-            TextButton(onClick = onBrowse, enabled = enabled) { Text("ls") }
+            TextButton(onClick = onBrowse, enabled = enabled) {
+                Icon(
+                    Icons.Outlined.FolderOpen,
+                    contentDescription = null,
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(Modifier.width(4.dp))
+                Text("ls")
+            }
         }
         if (editing) {
             OutlinedTextField(
                 value = path,
                 onValueChange = onPathChange,
-                label = { Text("Path tujuan di VM") },
+                label = { Text("Path tujuan di VM") }, leadingIcon = { MJRPlainIcon(Icons.Outlined.Folder, MJRAccent.Orange) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
                 textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp)
@@ -3558,9 +5027,20 @@ fun SafetyTemplatesScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Safety Templates") },
+                title = {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        MJRPlainIcon(
+                            Icons.Outlined.Shield,
+                            MJRAccent.Green
+                        )
+                        Text("Safety Templates")
+                    }
+                },
                 navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Kembali") }
+                    IconButton(onClick = onBack) { Icon(Icons.Outlined.ArrowBack, contentDescription = "Kembali") }
                 },
                 actions = {
                     IconButton(
@@ -3580,22 +5060,33 @@ fun SafetyTemplatesScreen(
                             }
                         },
                         enabled = !busy
-                    ) { Icon(Icons.Default.Refresh, contentDescription = "Refresh") }
+                    ) { Icon(Icons.Outlined.Refresh, contentDescription = "Refresh") }
                     Box {
-                        TextButton(onClick = { applyMenu = true }, enabled = !busy) { Text("Apply") }
+                        TextButton(onClick = { applyMenu = true }, enabled = !busy) {
+                            Icon(
+                                Icons.Outlined.Bolt,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text("Apply")
+                        }
                         DropdownMenu(expanded = applyMenu, onDismissRequest = { applyMenu = false }) {
                             DropdownMenuItem(
+                                leadingIcon = { MJRPlainIcon(Icons.Outlined.VerifiedUser, MJRAccent.Teal) },
                                 text = { Text(if (useBindmountPatch) "Patch & Apply All" else "Push Cache & Apply All") },
                                 onClick = { applyMenu = false; pushAllPresets() }
                             )
                             if (customFiles.isNotEmpty()) {
                                 DropdownMenuItem(
+leadingIcon = { MJRPlainIcon(Icons.Outlined.Upload, MJRAccent.Teal) },
                                     text = { Text("Push Semua File Bebas") },
                                     onClick = { applyMenu = false; pushAllCustom() }
                                 )
                             }
                             if (isApi) {
                                 DropdownMenuItem(
+leadingIcon = { MJRPlainIcon(Icons.Outlined.Dns, MJRAccent.Teal) },
                                     text = { Text("Apply All (Server)") },
                                     onClick = {
                                         applyMenu = false
@@ -3606,6 +5097,7 @@ fun SafetyTemplatesScreen(
                                     }
                                 )
                                 DropdownMenuItem(
+leadingIcon = { MJRPlainIcon(Icons.Outlined.Dns, MJRAccent.Teal) },
                                     text = { Text("Revert All (Server)") },
                                     onClick = {
                                         applyMenu = false
@@ -3620,12 +5112,12 @@ fun SafetyTemplatesScreen(
                     }
                     Box {
                         IconButton(onClick = { moreMenu = true }, enabled = !busy) {
-                            Icon(Icons.Default.MoreVert, contentDescription = "Menu lainnya")
+                            Icon(Icons.Outlined.MoreVert, contentDescription = "Menu lainnya")
                         }
                         DropdownMenu(expanded = moreMenu, onDismissRequest = { moreMenu = false }) {
                             DropdownMenuItem(
                                 text = { Text("Simpan Semua Path") },
-                                leadingIcon = { Icon(Icons.Default.Save, contentDescription = null) },
+                                leadingIcon = { Icon(Icons.Outlined.Save, contentDescription = null) },
                                 onClick = {
                                     moreMenu = false
                                     saveAllPaths()
@@ -3635,17 +5127,17 @@ fun SafetyTemplatesScreen(
                             )
                             DropdownMenuItem(
                                 text = { Text("Cek Semua Path") },
-                                leadingIcon = { Icon(Icons.Default.CheckCircle, contentDescription = null) },
+                                leadingIcon = { MJRPlainIcon(Icons.Outlined.CheckCircle, MJRAccent.Green) },
                                 onClick = { moreMenu = false; checkAllPaths() }
                             )
                             DropdownMenuItem(
                                 text = { Text("Pengaturan") },
-                                leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                                leadingIcon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
                                 onClick = { moreMenu = false; settingsExpanded = !settingsExpanded }
                             )
                             DropdownMenuItem(
                                 text = { Text("Auto-Restore (systemd)") },
-                                leadingIcon = { Icon(Icons.Default.History, contentDescription = null) },
+                                leadingIcon = { Icon(Icons.Outlined.History, contentDescription = null) },
                                 onClick = { moreMenu = false; autoRestoreExpanded = !autoRestoreExpanded }
                             )
                         }
@@ -3681,12 +5173,21 @@ fun SafetyTemplatesScreen(
             message?.let { text ->
                 item {
                     Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF2E9E4F).copy(alpha = 0.14f))) {
-                        Text(
-                            text,
+                        Row(
                             modifier = Modifier.padding(10.dp),
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace
-                        )
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            MJRPlainIcon(
+                                Icons.Outlined.CheckCircle,
+                                MJRAccent.Green
+                            )
+                            Text(
+                                text,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
                     }
                 }
             }
@@ -3702,17 +5203,11 @@ fun SafetyTemplatesScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Box(
-                                modifier = Modifier.size(40.dp).clip(CircleShape)
-                                    .background(Color(0xFF2E9E4F).copy(alpha = 0.16f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    Icons.Default.Shield,
-                                    contentDescription = null,
-                                    tint = Color(0xFF2E9E4F)
-                                )
-                            }
+                            MJRIconTile(
+                                Icons.Outlined.Shield,
+                                MJRAccent.Green,
+                                size = 44
+                            )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     profile.name.ifBlank { "Safety Bindmount" },
@@ -3767,7 +5262,7 @@ fun SafetyTemplatesScreen(
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SafetyActionCard(
-                        icon = Icons.Default.Description,
+                        icon = Icons.Outlined.Description,
                         title = "Impor Preset .md",
                         subtitle = "3 file preset",
                         enabled = !busy,
@@ -3775,7 +5270,7 @@ fun SafetyTemplatesScreen(
                         onClick = { presetImporter.launch(arrayOf("*/*")) }
                     )
                     SafetyActionCard(
-                        icon = Icons.Default.FolderOpen,
+                        icon = Icons.Outlined.FolderOpen,
                         title = "Impor Folder",
                         subtitle = "rekursif ≤2 MB",
                         enabled = !busy,
@@ -3783,7 +5278,7 @@ fun SafetyTemplatesScreen(
                         onClick = { folderImporter.launch(null) }
                     )
                     SafetyActionCard(
-                        icon = Icons.Default.NoteAdd,
+                        icon = Icons.Outlined.NoteAdd,
                         title = "Impor File Apa Saja",
                         subtitle = "file bebas",
                         enabled = !busy,
@@ -3801,19 +5296,13 @@ fun SafetyTemplatesScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Box(
-                            modifier = Modifier.size(40.dp).clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                Icons.Default.Storage,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        }
+                        MJRIconTile(
+                            Icons.Outlined.Storage,
+                            MJRAccent.Blue,
+                            size = 44
+                        )
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Cache Lokal", style = MaterialTheme.typography.titleSmall)
+                            MJRSectionHeader("Cache Lokal", Icons.Outlined.Storage, MJRAccent.Blue)
                             Text(
                                 if (cacheCount == 0 && customFiles.isEmpty() && folderTemplates.isEmpty())
                                     "Cache Kosong — ketuk untuk impor"
@@ -3825,7 +5314,7 @@ fun SafetyTemplatesScreen(
                             )
                         }
                         Icon(
-                            Icons.Default.ChevronRight,
+                            Icons.Outlined.ChevronRight,
                             contentDescription = "Buka panel Cache Lokal",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -3845,12 +5334,12 @@ fun SafetyTemplatesScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(
-                                Icons.Default.Settings,
+                                Icons.Outlined.Settings,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Pengaturan", style = MaterialTheme.typography.titleSmall)
+                                MJRSectionHeader("Pengaturan", Icons.Outlined.Settings, MJRAccent.Gray)
                                 Text(
                                     (if (useBindmountPatch) "Bindmount patch" else "Tulis langsung") +
                                         (if (remountAfterPush) " · remount" else ""),
@@ -3859,8 +5348,8 @@ fun SafetyTemplatesScreen(
                                 )
                             }
                             Icon(
-                                if (settingsExpanded) Icons.Default.ExpandLess
-                                else Icons.Default.ExpandMore,
+                                if (settingsExpanded) Icons.Outlined.ExpandLess
+                                else Icons.Outlined.ExpandMore,
                                 contentDescription = if (settingsExpanded) "Tutup pengaturan" else "Buka pengaturan"
                             )
                         }
@@ -3885,7 +5374,7 @@ fun SafetyTemplatesScreen(
                                     OutlinedTextField(
                                         value = bindmountHomeDir,
                                         onValueChange = { bindmountHomeDir = it },
-                                        label = { Text("HOME_DIR VM (kosong = /home/hatch)") },
+                                        label = { Text("HOME_DIR VM (kosong = /home/hatch)") }, leadingIcon = { MJRPlainIcon(Icons.Outlined.Home, MJRAccent.Teal) },
                                         singleLine = true,
                                         modifier = Modifier.fillMaxWidth(),
                                         textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp)
@@ -3938,10 +5427,10 @@ fun SafetyTemplatesScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(
-                                Icons.Default.Description,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
+                            MJRFileIcon(
+                                preset.fileName,
+                                isDir = false,
+                                size = 38
                             )
                             Text(
                                 preset.fileName,
@@ -4008,11 +5497,27 @@ fun SafetyTemplatesScreen(
                                 onClick = { pushPreset(preset) },
                                 enabled = !busy && hasLocal,
                                 modifier = Modifier.weight(1f)
-                            ) { Text("Timpa") }
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Upload,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text("Timpa")
+                            }
                             OutlinedButton(
                                 onClick = { verify(preset.key, currentPath(preset)) },
                                 enabled = !busy
-                            ) { Text("Cek") }
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Search,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text("Cek")
+                            }
                             if (isApi) {
                                 TextButton(
                                     onClick = {
@@ -4022,7 +5527,15 @@ fun SafetyTemplatesScreen(
                                         }
                                     },
                                     enabled = !busy
-                                ) { Text("Revert") }
+                                ) {
+                                Icon(
+                                    Icons.Outlined.Undo,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text("Revert")
+                            }
                             }
                         }
                     }
@@ -4056,10 +5569,10 @@ fun SafetyTemplatesScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(
-                                Icons.Default.Folder,
-                                contentDescription = null,
-                                tint = Color(0xFF1E88E5)
+                            MJRFileIcon(
+                                folder.name,
+                                isDir = true,
+                                size = 38
                             )
                             Text(
                                 folder.name,
@@ -4136,11 +5649,27 @@ fun SafetyTemplatesScreen(
                                 onClick = { applyFolder(folder) },
                                 enabled = !busy,
                                 modifier = Modifier.weight(1f)
-                            ) { Text("Timpa Folder") }
+                            ) {
+                                Icon(
+                                    Icons.Outlined.DriveFolderUpload,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text("Timpa Folder")
+                            }
                             OutlinedButton(
                                 onClick = { verifyFolder(folder) },
                                 enabled = !busy
-                            ) { Text("Cek") }
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Search,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text("Cek")
+                            }
                             TextButton(
                                 onClick = {
                                     LocalTemplateStore.deleteFolderTemplate(context, folder)
@@ -4148,7 +5677,16 @@ fun SafetyTemplatesScreen(
                                     message = "Folder ${folder.name} dihapus dari cache."
                                 },
                                 enabled = !busy
-                            ) { Text("Hapus", color = MaterialTheme.colorScheme.error) }
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Delete,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text("Hapus", color = MaterialTheme.colorScheme.error)
+                            }
                         }
                     }
                 }
@@ -4170,7 +5708,15 @@ fun SafetyTemplatesScreen(
                         onClick = { pushAllCustom() },
                         enabled = !busy,
                         modifier = Modifier.fillMaxWidth()
-                    ) { Text("Push Semua File Bebas") }
+                    ) {
+                                Icon(
+                                    Icons.Outlined.Upload,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text("Push Semua File Bebas")
+                            }
                 }
             }
 
@@ -4186,10 +5732,10 @@ fun SafetyTemplatesScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(
-                                Icons.Default.InsertDriveFile,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            MJRFileIcon(
+                                item.fileName,
+                                isDir = false,
+                                size = 38
                             )
                             Text(
                                 item.fileName,
@@ -4249,6 +5795,12 @@ fun SafetyTemplatesScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
+                            MJRPlainIcon(
+                                Icons.Outlined.Link,
+                                MJRAccent.Teal,
+                                size = 16
+                            )
+                            Spacer(Modifier.width(8.dp))
                             Text("Bind mount setelah timpa", style = MaterialTheme.typography.bodyMedium)
                             Switch(
                                 checked = item.remountAfterPush,
@@ -4275,11 +5827,27 @@ fun SafetyTemplatesScreen(
                                 onClick = { pushCustom(item) },
                                 enabled = !busy,
                                 modifier = Modifier.weight(1f)
-                            ) { Text("Timpa") }
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Upload,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text("Timpa")
+                            }
                             OutlinedButton(
                                 onClick = { verify("custom:${item.id}", item.targetPath) },
                                 enabled = !busy
-                            ) { Text("Cek") }
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Search,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text("Cek")
+                            }
                             TextButton(
                                 onClick = {
                                     LocalTemplateStore.deleteCustom(context, item)
@@ -4287,7 +5855,16 @@ fun SafetyTemplatesScreen(
                                     message = "File bebas ${item.fileName} dihapus dari cache."
                                 },
                                 enabled = !busy
-                            ) { Text("Hapus", color = MaterialTheme.colorScheme.error) }
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Delete,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text("Hapus", color = MaterialTheme.colorScheme.error)
+                            }
                         }
                     }
                 }
@@ -4305,12 +5882,12 @@ fun SafetyTemplatesScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(
-                                Icons.Default.History,
+                                Icons.Outlined.History,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Auto-Restore (systemd)", style = MaterialTheme.typography.titleSmall)
+                                MJRSectionHeader("Auto-Restore (systemd)", Icons.Outlined.Settings, MJRAccent.Green)
                                 Text(
                                     middleEllipsis(systemdServiceName, 40),
                                     fontFamily = FontFamily.Monospace,
@@ -4320,8 +5897,8 @@ fun SafetyTemplatesScreen(
                                 )
                             }
                             Icon(
-                                if (autoRestoreExpanded) Icons.Default.ExpandLess
-                                else Icons.Default.ExpandMore,
+                                if (autoRestoreExpanded) Icons.Outlined.ExpandLess
+                                else Icons.Outlined.ExpandMore,
                                 contentDescription = if (autoRestoreExpanded) "Tutup auto-restore" else "Buka auto-restore"
                             )
                         }
@@ -4333,7 +5910,7 @@ fun SafetyTemplatesScreen(
                                 OutlinedTextField(
                                     value = systemdServiceName,
                                     onValueChange = { systemdServiceName = it },
-                                    label = { Text("Nama service") },
+                                    label = { Text("Nama service") }, leadingIcon = { MJRPlainIcon(Icons.Outlined.Settings, MJRAccent.Green) },
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth(),
                                     textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp)
@@ -4341,7 +5918,7 @@ fun SafetyTemplatesScreen(
                                 OutlinedTextField(
                                     value = systemdCacheDir,
                                     onValueChange = { systemdCacheDir = it },
-                                    label = { Text("Folder cache persisten VM") },
+                                    label = { Text("Folder cache persisten VM") }, leadingIcon = { MJRPlainIcon(Icons.Outlined.Folder, MJRAccent.Orange) },
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth(),
                                     textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp)
@@ -4350,7 +5927,15 @@ fun SafetyTemplatesScreen(
                                     onClick = { installSystemdRestore() },
                                     enabled = !busy,
                                     modifier = Modifier.fillMaxWidth()
-                                ) { Text("Sync Cache ke VM & Aktifkan systemd") }
+                                ) {
+                                Icon(
+                                    Icons.Outlined.Sync,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text("Sync Cache ke VM & Aktifkan systemd")
+                            }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     OutlinedButton(
                                         onClick = {
@@ -4364,7 +5949,15 @@ fun SafetyTemplatesScreen(
                                         },
                                         enabled = !busy,
                                         modifier = Modifier.weight(1f)
-                                    ) { Text("Sync Cache Saja") }
+                                    ) {
+                                Icon(
+                                    Icons.Outlined.Sync,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text("Sync Cache Saja")
+                            }
                                     OutlinedButton(
                                         onClick = {
                                             runAction("Status systemd diperbarui.") {
@@ -4374,7 +5967,15 @@ fun SafetyTemplatesScreen(
                                         },
                                         enabled = !busy,
                                         modifier = Modifier.weight(1f)
-                                    ) { Text("Cek Status") }
+                                    ) {
+                                Icon(
+                                    Icons.Outlined.Info,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text("Cek Status")
+                            }
                                 }
                                 if (systemdStatusText.isNotBlank()) {
                                     Text(
@@ -4418,7 +6019,18 @@ fun SafetyTemplatesScreen(
         }
         AlertDialog(
             onDismissRequest = { browseFor = null },
-            title = { Text("Pilih · $pickName") },
+            title = {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    MJRPlainIcon(
+                        Icons.Outlined.FolderOpen,
+                        MJRAccent.Orange
+                    )
+                    Text("Pilih · $pickName")
+                }
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
@@ -4428,12 +6040,28 @@ fun SafetyTemplatesScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     if (browsePath != "/") {
-                        TextButton(onClick = { loadBrowse(parentPath(browsePath)) }) { Text(".. (Naik)") }
+                        TextButton(onClick = { loadBrowse(parentPath(browsePath)) }) {
+                            Icon(
+                                Icons.Outlined.ArrowUpward,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(".. (Naik)")
+                        }
                     }
                     OutlinedButton(
                         onClick = { applyPickedPath(joinPath(browsePath, pickName)) },
                         modifier = Modifier.fillMaxWidth()
-                    ) { Text("Set ke Folder Ini ($pickName)") }
+                    ) {
+                        Icon(
+                            Icons.Outlined.Check,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text("Set ke Folder Ini ($pickName)")
+                    }
                     browseError?.let {
                         Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     }
@@ -4450,12 +6078,7 @@ fun SafetyTemplatesScreen(
                                         Text(entry.name, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     },
                                     leadingContent = {
-                                        Icon(
-                                            if (entry.isDir) Icons.Default.Folder else Icons.Default.Description,
-                                            contentDescription = null,
-                                            tint = if (entry.isDir) Color(0xFF1E88E5)
-                                            else MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                        MJRFileIcon(entry.name, entry.isDir, size = 36)
                                     },
                                     modifier = Modifier.clickable {
                                         if (entry.isDir) loadBrowse(entry.path) else applyPickedPath(entry.path)
@@ -4466,7 +6089,11 @@ fun SafetyTemplatesScreen(
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { browseFor = null }) { Text("Batal") } }
+            confirmButton = { TextButton(onClick = { browseFor = null }) {
+                Icon(Icons.Outlined.Close, null, Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Batal")
+            } }
         )
     }
 
@@ -4497,10 +6124,10 @@ fun SafetyTemplatesScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            Icons.Default.Storage,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
+                        MJRIconTile(
+                            Icons.Outlined.Storage,
+                            MJRAccent.Blue,
+                            size = 44
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Cache Lokal", style = MaterialTheme.typography.titleMedium)
@@ -4512,7 +6139,7 @@ fun SafetyTemplatesScreen(
                             )
                         }
                         IconButton(onClick = { showCachePanel = false }) {
-                            Icon(Icons.Default.Close, contentDescription = "Tutup panel Cache Lokal")
+                            Icon(Icons.Outlined.Close, contentDescription = "Tutup panel Cache Lokal")
                         }
                     }
                     error?.let { text ->
@@ -4545,7 +6172,7 @@ fun SafetyTemplatesScreen(
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Icon(
-                                        Icons.Default.Storage,
+                                        Icons.Outlined.Storage,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(48.dp)
@@ -4563,29 +6190,47 @@ fun SafetyTemplatesScreen(
                                     )
                                     Button(onClick = { presetImporter.launch(arrayOf("*/*")) }) {
                                         Icon(
-                                            Icons.Default.Description,
+                                            Icons.Outlined.Description,
                                             contentDescription = null,
                                             modifier = Modifier.size(16.dp)
                                         )
                                         Spacer(modifier = Modifier.width(4.dp))
+                                        Icon(
+                                            Icons.Outlined.Description,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
                                         Text("Impor Preset .md")
                                     }
                                     OutlinedButton(onClick = { folderImporter.launch(null) }) {
                                         Icon(
-                                            Icons.Default.FolderOpen,
+                                            Icons.Outlined.FolderOpen,
                                             contentDescription = null,
                                             modifier = Modifier.size(16.dp)
                                         )
                                         Spacer(modifier = Modifier.width(4.dp))
+                                        Icon(
+                                            Icons.Outlined.FolderOpen,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
                                         Text("Impor Folder")
                                     }
                                     OutlinedButton(onClick = { customImporter.launch(arrayOf("*/*")) }) {
                                         Icon(
-                                            Icons.Default.NoteAdd,
+                                            Icons.Outlined.NoteAdd,
                                             contentDescription = null,
                                             modifier = Modifier.size(16.dp)
                                         )
                                         Spacer(modifier = Modifier.width(4.dp))
+                                        Icon(
+                                            Icons.Outlined.NoteAdd,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
                                         Text("Impor File Apa Saja")
                                     }
                                 }
@@ -4603,7 +6248,7 @@ fun SafetyTemplatesScreen(
                                 val dateText = formatCacheDate(info.lastModified)
                                 val targetPath = currentPath(preset)
                                 LocalCacheRow(
-                                    icon = Icons.Default.Description,
+                                    icon = Icons.Outlined.Description,
                                     title = preset.fileName,
                                     subtitle = "Preset · Cache Ada · ${formatSize(info.sizeBytes)}" +
                                         (if (dateText != null) " · $dateText" else "") +
@@ -4627,7 +6272,7 @@ fun SafetyTemplatesScreen(
                                 )
                                 val dateText = info?.let { formatCacheDate(it.lastModified) }
                                 LocalCacheRow(
-                                    icon = Icons.Default.InsertDriveFile,
+                                    icon = Icons.Outlined.InsertDriveFile,
                                     title = item.fileName,
                                     subtitle = if (info == null) {
                                         "File bebas · Cache Kosong (file cache hilang)"
@@ -4654,7 +6299,7 @@ fun SafetyTemplatesScreen(
                                         folderId = folder.id
                                     )
                                     LocalCacheRow(
-                                        icon = Icons.Default.Folder,
+                                        icon = Icons.Outlined.Folder,
                                         title = folder.name,
                                         subtitle = "Folder · Cache ${folder.files.size} file · " +
                                             formatSize(folderSizes[folder.id] ?: 0L) +
@@ -4675,7 +6320,7 @@ fun SafetyTemplatesScreen(
                                         relativePath = file.relativePath
                                     )
                                     LocalCacheRow(
-                                        icon = Icons.Default.Description,
+                                        icon = Icons.Outlined.Description,
                                         title = file.relativePath,
                                         subtitle = "File folder · " +
                                             formatSize(LocalTemplateStore.folderFileSizeBytes(file)),
@@ -4708,10 +6353,10 @@ fun SafetyTemplatesScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            Icons.Default.Visibility,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
+                        MJRFileIcon(
+                            preview.title,
+                            isDir = false,
+                            size = 40
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -4728,7 +6373,7 @@ fun SafetyTemplatesScreen(
                             )
                         }
                         IconButton(onClick = { cachePreview = null }) {
-                            Icon(Icons.Default.Close, contentDescription = "Tutup preview")
+                            Icon(Icons.Outlined.Close, contentDescription = "Tutup preview")
                         }
                     }
                     preview.note?.let { note ->
@@ -4752,7 +6397,15 @@ fun SafetyTemplatesScreen(
                     Button(
                         onClick = { cachePreview = null },
                         modifier = Modifier.fillMaxWidth()
-                    ) { Text("Tutup") }
+                    ) {
+                        Icon(
+                            Icons.Outlined.Close,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Tutup")
+                    }
                 }
             }
         }
@@ -4773,10 +6426,10 @@ fun SafetyTemplatesScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            Icons.Default.Edit,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
+                        MJRFileIcon(
+                            edit.target.title,
+                            isDir = false,
+                            size = 40
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -4794,7 +6447,7 @@ fun SafetyTemplatesScreen(
                             )
                         }
                         IconButton(onClick = { cacheEdit = null }) {
-                            Icon(Icons.Default.Close, contentDescription = "Tutup editor cache lokal")
+                            Icon(Icons.Outlined.Close, contentDescription = "Tutup editor cache lokal")
                         }
                     }
                     OutlinedTextField(
@@ -4802,7 +6455,13 @@ fun SafetyTemplatesScreen(
                         onValueChange = { cacheEditText = it },
                         modifier = Modifier.fillMaxWidth().weight(1f),
                         textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp),
-                        placeholder = { Text("Isi cache lokal") }
+                        placeholder = { Text("Isi cache lokal") },
+                        leadingIcon = {
+                            MJRPlainIcon(
+                                Icons.Outlined.Article,
+                                MJRAccent.Blue
+                            )
+                        }
                     )
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -4816,7 +6475,7 @@ fun SafetyTemplatesScreen(
                             onClick = { saveCacheEdit() },
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Outlined.Save, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
                             Text("Simpan ke Cache Lokal")
                         }
@@ -4830,7 +6489,15 @@ fun SafetyTemplatesScreen(
     cacheDeleteTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { cacheDeleteTarget = null },
-            title = { Text("Hapus cache lokal?") },
+            title = {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    MJRPlainIcon(Icons.Outlined.Delete, MJRAccent.Red)
+                    Text("Hapus cache lokal?")
+                }
+            },
             text = {
                 Text(
                     "Cache lokal ${target.title} akan dihapus dari HP ini saja. " +
@@ -4839,6 +6506,13 @@ fun SafetyTemplatesScreen(
             },
             confirmButton = {
                 TextButton(onClick = { deleteCache(target) }) {
+                    Icon(
+                        Icons.Outlined.Delete,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
                     Text("Hapus Cache Lokal", color = MaterialTheme.colorScheme.error)
                 }
             },

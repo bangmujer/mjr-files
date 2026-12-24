@@ -29,13 +29,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.ClickableText
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -308,9 +310,17 @@ private fun AIMarkdownBlocksView(blocks: List<AIMDBlock>) {
                 }
                 is AIMDBlock.Quote -> Row {
                     Box(Modifier.width(3.dp).heightIn(min = 24.dp)
-                        .background(Color(0xFF2E7CD6).copy(alpha = 0.55f),
+                        .background(
+                            MaterialTheme.colorScheme.onSurface
+                                .copy(alpha = 0.35f),
                             RoundedCornerShape(2.dp)))
-                    Spacer(Modifier.width(9.dp))
+                    Spacer(Modifier.width(7.dp))
+                    MJRPlainIcon(
+                        Icons.Outlined.FormatQuote,
+                        MJRAccent.Purple,
+                        size = 15
+                    )
+                    Spacer(Modifier.width(5.dp))
                     AIParagraphView(block.text, italic = true)
                 }
                 is AIMDBlock.Rule -> HorizontalDivider(
@@ -409,8 +419,12 @@ fun AICollapsibleMarkdownView(text: String,
             Text(if (expanded) "Sembunyikan"
                  else "Lihat selengkapnya",
                 fontWeight = FontWeight.SemiBold)
-            Text(if (expanded) " ⌃" else " ⌄",
-                fontWeight = FontWeight.Bold)
+            Icon(
+                if (expanded) Icons.Outlined.KeyboardArrowUp
+                else Icons.Outlined.KeyboardArrowDown,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp)
+            )
         }
     }
 }
@@ -450,6 +464,19 @@ private fun AICodeBlockView(language: String, code: String) {
                     .padding(horizontal = 12.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                Box(contentAlignment = Alignment.BottomEnd) {
+                    Icon(
+                        Icons.Outlined.Code,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Box(
+                        Modifier.size(5.dp)
+                            .background(MJRAccent.Indigo, CircleShape)
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
                 Text(language.ifEmpty { "kode" },
                     color = Color.White.copy(alpha = 0.75f),
                     fontFamily = FontFamily.Monospace,
@@ -463,7 +490,10 @@ private fun AICodeBlockView(language: String, code: String) {
                     copied = true
                     scope.launch { delay(1600); copied = false }
                 }) {
-                    Icon(Icons.Filled.ContentCopy, contentDescription = null,
+                    Icon(
+                        if (copied) Icons.Outlined.Check
+                        else Icons.Outlined.ContentCopy,
+                        contentDescription = null,
                         tint = Color.White, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(4.dp))
                     Text(if (copied) "Disalin" else "Copy",
@@ -588,19 +618,48 @@ fun AIChatImageView(urlString: String, alt: String) {
         failed -> Surface(shape = RoundedCornerShape(14.dp),
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f),
             modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(12.dp)) {
-                Text("Gambar gagal dimuat", fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Column(
+                Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    MJRIconTile(
+                        Icons.Outlined.BrokenImage,
+                        MJRAccent.Red,
+                        size = 38
+                    )
+                    Text(
+                        "Gambar gagal dimuat",
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 if (alt.isNotBlank()) Text(alt,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (urlString.startsWith("http")) {
-                    Text(urlString, color = Color(0xFF2E7CD6),
-                        style = MaterialTheme.typography.bodySmall,
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.clickable {
                             try { uriHandler.openUri(urlString) }
                             catch (e: Exception) { }
-                        })
+                        }
+                    ) {
+                        MJRPlainIcon(
+                            Icons.Outlined.OpenInNew,
+                            MJRAccent.Blue,
+                            size = 14
+                        )
+                        Text(
+                            urlString,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
                 }
             }
         }
@@ -626,8 +685,17 @@ private fun AIImageZoomDialog(bitmap: Bitmap, urlString: String,
         Surface(shape = RoundedCornerShape(18.dp),
             color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.padding(14.dp)) {
-                Text(alt.ifBlank { "Gambar" }, fontWeight = FontWeight.Bold,
-                    maxLines = 1)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    MJRPlainIcon(Icons.Outlined.Image, MJRAccent.Green)
+                    Text(
+                        alt.ifBlank { "Gambar" },
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
                 Spacer(Modifier.height(10.dp))
                 Image(
                     bitmap = bitmap.asImageBitmap(),
@@ -644,8 +712,30 @@ private fun AIImageZoomDialog(bitmap: Bitmap, urlString: String,
                         })
                 if (status.isNotEmpty()) {
                     Spacer(Modifier.height(8.dp))
-                    Text(status, style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        MJRPlainIcon(
+                            if (status.startsWith("Gagal")) {
+                                Icons.Outlined.Warning
+                            } else {
+                                Icons.Outlined.CheckCircle
+                            },
+                            if (status.startsWith("Gagal")) {
+                                MJRAccent.Red
+                            } else {
+                                MJRAccent.Green
+                            },
+                            size = 15
+                        )
+                        Text(
+                            status,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme
+                                .onSurfaceVariant
+                        )
+                    }
                 }
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -670,7 +760,7 @@ private fun AIImageZoomDialog(bitmap: Bitmap, urlString: String,
                             "Gagal menyimpan: ${e.message}"
                         }
                     }) {
-                        Icon(Icons.Filled.Download, contentDescription = null,
+                        Icon(Icons.Outlined.Download, contentDescription = null,
                             modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Simpan")
@@ -706,13 +796,21 @@ private fun AIImageZoomDialog(bitmap: Bitmap, urlString: String,
                         context.startActivity(
                             Intent.createChooser(send, "Bagikan gambar"))
                     }) {
-                        Icon(Icons.Filled.Share, contentDescription = null,
+                        Icon(Icons.Outlined.Share, contentDescription = null,
                             modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Bagikan")
                     }
                     Spacer(Modifier.weight(1f))
-                    TextButton(onClick = onDismiss) { Text("Tutup") }
+                    TextButton(onClick = onDismiss) {
+                        Icon(
+                            Icons.Outlined.Close,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("Tutup")
+                    }
                 }
             }
         }

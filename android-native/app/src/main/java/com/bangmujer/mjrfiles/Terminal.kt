@@ -25,14 +25,15 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Terminal
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Send
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -657,23 +658,29 @@ fun TerminalSessionScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(
-                        "Terminal · ${profile.name}",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        MJRPlainIcon(Icons.Outlined.Terminal, MJRAccent.Green)
+                        Text(
+                            "Terminal · ${profile.name}",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.Filled.ArrowBack, contentDescription = "Kembali")
+                        Icon(Icons.Outlined.ArrowBack, contentDescription = "Kembali")
                     }
                 },
                 actions = {
                     IconButton(onClick = { sessionTick++ }) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "Reconnect")
+                        Icon(Icons.Outlined.Refresh, contentDescription = "Reconnect")
                     }
                     IconButton(onClick = onBack) {
-                        Icon(Icons.Filled.Close, contentDescription = "Tutup sesi")
+                        Icon(Icons.Outlined.Close, contentDescription = "Tutup sesi")
                     }
                 }
             )
@@ -709,6 +716,7 @@ fun TerminalSessionScreen(
                             }
                         )
                 )
+                MJRPlainIcon(Icons.Outlined.Dns, MJRAccent.Teal, size = 15)
                 Text(
                     profile.detail,
                     fontFamily = FontFamily.Monospace,
@@ -737,13 +745,22 @@ fun TerminalSessionScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    MJRPlainIcon(Icons.Outlined.Warning, MJRAccent.Red)
                     Text(
                         error ?: "",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         modifier = Modifier.weight(1f)
                     )
-                    Button(onClick = { sessionTick++ }) { Text("Coba lagi") }
+                    Button(onClick = { sessionTick++ }) {
+                        Icon(
+                            Icons.Outlined.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Coba lagi")
+                    }
                 }
             }
 
@@ -851,7 +868,11 @@ fun TerminalSessionScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     for (item in store.quickCommands) {
-                        AccessoryChip(item.first) {
+                        AccessoryChip(
+                            item.first,
+                            mjrQuickCommandIconSpec(item.first).first,
+                            mjrQuickCommandIconSpec(item.first).second
+                        ) {
                             sendText(item.second + "\n")
                         }
                     }
@@ -884,7 +905,19 @@ fun TerminalSessionScreen(
                     "-" to "-"
                 )
                 for ((label, sequence) in keys) {
-                    AccessoryChip(label) { sendText(sequence) }
+                    AccessoryChip(
+                        label,
+                        when (label) {
+                            "↑" -> Icons.Outlined.KeyboardArrowUp
+                            "↓" -> Icons.Outlined.KeyboardArrowDown
+                            "←" -> Icons.Outlined.KeyboardArrowLeft
+                            "→" -> Icons.Outlined.KeyboardArrowRight
+                            "Tab" -> Icons.Outlined.KeyboardTab
+                            "Esc" -> Icons.Outlined.Close
+                            else -> Icons.Outlined.Keyboard
+                        },
+                        MJRAccent.Gray
+                    ) { sendText(sequence) }
                 }
             }
 
@@ -901,6 +934,9 @@ fun TerminalSessionScreen(
                     value = commandInput,
                     onValueChange = { commandInput = it },
                     placeholder = { Text("Perintah…") },
+                    leadingIcon = {
+                        MJRPlainIcon(Icons.Outlined.Terminal, MJRAccent.Green)
+                    },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(
                         capitalization = KeyboardCapitalization.None,
@@ -927,7 +963,7 @@ fun TerminalSessionScreen(
                     }
                 ) {
                     Icon(
-                        Icons.Filled.Send,
+                        Icons.Outlined.Send,
                         contentDescription = null,
                         modifier = Modifier.size(17.dp)
                     )
@@ -1006,7 +1042,7 @@ private fun OpeningShellCard(
                 .background(MaterialTheme.colorScheme.surface)
                 .border(
                     1.dp,
-                    Color(0xFF2E7CD6).copy(alpha = 0.45f),
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f),
                     RoundedCornerShape(24.dp)
                 )
                 .verticalScroll(rememberScrollState())
@@ -1017,20 +1053,11 @@ private fun OpeningShellCard(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    Modifier
-                        .size(52.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xFF2E7CD6)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Filled.Terminal,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(28.dp)
-                    )
-                }
+                MJRIconTile(
+                    Icons.Outlined.Terminal,
+                    MJRAccent.Green,
+                    size = 52
+                )
                 Column(Modifier.weight(1f)) {
                     Text(
                         "${profile.name}:1",
@@ -1046,10 +1073,10 @@ private fun OpeningShellCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                val badgeColor = if (error != null) {
+                val badgeColor = if (error != null || closed) {
                     Color(0xFFE53935)
                 } else {
-                    Color(0xFF2E7CD6)
+                    Color(0xFFFB8C00)
                 }
                 Row(
                     Modifier
@@ -1098,7 +1125,7 @@ private fun OpeningShellCard(
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             when {
                                 failedStage == index -> Icon(
-                                    Icons.Filled.Close,
+                                    Icons.Outlined.Close,
                                     contentDescription = "Gagal",
                                     tint = Color(0xFFE53935),
                                     modifier = Modifier.size(28.dp)
@@ -1145,17 +1172,39 @@ private fun OpeningShellCard(
                             }
                         }
                         Column(Modifier.padding(bottom = 14.dp)) {
-                            Text(
-                                row.first,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Row(
+                                horizontalArrangement =
+                                    Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                MJRPlainIcon(
+                                    when (row.first) {
+                                        "Network" -> Icons.Outlined.Hub
+                                        "Auth" -> Icons.Outlined.VpnKey
+                                        "Shell" -> Icons.Outlined.Terminal
+                                        else -> Icons.Outlined.Bolt
+                                    },
+                                    when (row.first) {
+                                        "Network" -> MJRAccent.Teal
+                                        "Auth" -> MJRAccent.Indigo
+                                        "Shell" -> MJRAccent.Green
+                                        else -> MJRAccent.Amber
+                                    },
+                                    size = 15
+                                )
+                                Text(
+                                    row.first,
+                                    style = MaterialTheme.typography
+                                        .titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                             Text(
                                 row.second,
                                 fontFamily = FontFamily.Monospace,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (index == stage && error == null) {
-                                    Color(0xFF2E7CD6)
+                                    MaterialTheme.colorScheme.onSurface
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
                                 }
@@ -1165,12 +1214,18 @@ private fun OpeningShellCard(
                 }
             }
             if (error != null) {
-                Text(
-                    error,
-                    fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFFE53935)
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    MJRPlainIcon(Icons.Outlined.Warning, MJRAccent.Red)
+                    Text(
+                        error,
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFE53935)
+                    )
+                }
             }
             Column(
                 Modifier
@@ -1189,6 +1244,7 @@ private fun OpeningShellCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    MJRPlainIcon(Icons.Outlined.Article, MJRAccent.Gray)
                     Text(
                         "Connection Logs",
                         style = MaterialTheme.typography.titleSmall,
@@ -1209,9 +1265,9 @@ private fun OpeningShellCard(
                     Spacer(Modifier.weight(1f))
                     Icon(
                         if (logsExpanded) {
-                            Icons.Filled.KeyboardArrowUp
+                            Icons.Outlined.KeyboardArrowUp
                         } else {
-                            Icons.Filled.KeyboardArrowDown
+                            Icons.Outlined.KeyboardArrowDown
                         },
                         contentDescription = "Lipat log"
                     )
@@ -1222,11 +1278,10 @@ private fun OpeningShellCard(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(
-                                Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xFF26C6DA))
+                            MJRPlainIcon(
+                                Icons.Outlined.ChevronRight,
+                                MJRAccent.Cyan,
+                                size = 12
                             )
                             Text(
                                 line,
@@ -1243,11 +1298,27 @@ private fun OpeningShellCard(
                     OutlinedButton(
                         onClick = onCancel,
                         modifier = Modifier.weight(1f)
-                    ) { Text("Tutup") }
+                    ) {
+                        Icon(
+                            Icons.Outlined.Close,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Tutup")
+                    }
                     Button(
                         onClick = onRetry,
                         modifier = Modifier.weight(1f)
-                    ) { Text("Coba lagi") }
+                    ) {
+                        Icon(
+                            Icons.Outlined.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Coba lagi")
+                    }
                 }
             } else {
                 OutlinedButton(
@@ -1255,7 +1326,7 @@ private fun OpeningShellCard(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(
-                        Icons.Filled.Close,
+                        Icons.Outlined.Close,
                         contentDescription = null,
                         modifier = Modifier.size(17.dp)
                     )
@@ -1268,14 +1339,29 @@ private fun OpeningShellCard(
 }
 
 @Composable
-private fun AccessoryChip(label: String, onClick: () -> Unit) {
-    Box(
+private fun AccessoryChip(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    accent: Color = MJRAccent.Gray,
+    onClick: () -> Unit
+) {
+    Row(
         Modifier
             .clip(RoundedCornerShape(50))
-            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
+            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+            .border(
+                1.dp,
+                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f),
+                RoundedCornerShape(50)
+            )
             .clickableNoRipple(onClick)
-            .padding(horizontal = 12.dp, vertical = 7.dp)
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
+        if (icon != null) {
+            MJRPlainIcon(icon, accent, size = 14)
+        }
         Text(
             label,
             fontFamily = FontFamily.Monospace,

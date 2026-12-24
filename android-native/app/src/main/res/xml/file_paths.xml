@@ -1,4 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="cache" path="." />
+    <!-- APK pembaruan dari GitHub (More > Pembaruan) disimpan di
+         folder Downloads khusus app / files internal, dibagikan ke
+         installer paket sistem lewat FileProvider. -->
+    <external-files-path name="downloads" path="Download/" />
+    <files-path name="files" path="." />
 </paths>

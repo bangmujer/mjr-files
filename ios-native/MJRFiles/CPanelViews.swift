@@ -825,12 +825,8 @@ struct CPanelDashboardView: View {
 
     var headerCard: some View {
         HStack(spacing: 12) {
-            Image(systemName: "server.rack")
-                .font(.title2)
-                .foregroundStyle(.white)
-                .frame(width: 52, height: 52)
-                .background(Color.teal.gradient,
-                            in: RoundedRectangle(cornerRadius: 14))
+            MJRIconTile(systemName: "rectangle.3.group",
+                        accent: MJRAccent.teal, size: 52)
             VStack(alignment: .leading, spacing: 3) {
                 Text(domain).font(.headline).lineLimit(1)
                 HStack(spacing: 6) {
@@ -853,10 +849,38 @@ struct CPanelDashboardView: View {
         .cpGlass()
     }
 
+    func quotaIcon(_ title: String) -> String {
+        let t = title.lowercased()
+        if t.contains("disk") || t.contains("storage")
+            || t.contains("space") { return "internaldrive" }
+        if t.contains("bandwidth") || t.contains("transfer") {
+            return "arrow.up.arrow.down"
+        }
+        if t.contains("email") || t.contains("mail") {
+            return "envelope"
+        }
+        if t.contains("database") || t.contains("mysql") {
+            return "cylinder"
+        }
+        if t.contains("domain") { return "globe" }
+        if t.contains("inode") || t.contains("file") {
+            return "doc.on.doc"
+        }
+        if t.contains("cpu") { return "cpu" }
+        if t.contains("memory") || t.contains("ram") {
+            return "memorychip"
+        }
+        return "gauge.with.dots.needle.50percent"
+    }
+
     var quotaCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("Kuota Hosting", systemImage: "gauge.with.dots.needle.50percent")
-                .font(.headline)
+            HStack(spacing: 8) {
+                MJRPlainIcon(
+                    systemName: "gauge.with.dots.needle.50percent",
+                    accent: MJRAccent.teal, size: 20)
+                Text("Kuota Hosting").font(.headline)
+            }
             if quotaRows.isEmpty {
                 Text(online == nil ? "Memuat kuota…"
                      : "Kuota tidak terbaca dari API hosting ini.")
@@ -864,10 +888,17 @@ struct CPanelDashboardView: View {
             } else {
                 ForEach(Array(quotaRows.prefix(6).enumerated()),
                         id: \.offset) { _, row in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(cpRowTitle(row)).font(.subheadline.bold())
-                        Text(cpRowSubtitle(row))
-                            .font(.caption).foregroundStyle(.secondary)
+                    HStack(spacing: 10) {
+                        MJRPlainIcon(
+                            systemName: quotaIcon(cpRowTitle(row)),
+                            accent: MJRAccent.teal, size: 18)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(cpRowTitle(row))
+                                .font(.subheadline.bold())
+                            Text(cpRowSubtitle(row))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
             }
@@ -883,7 +914,7 @@ struct CPanelDashboardView: View {
             NavigationLink {
                 CPanelFileManagerView(profile: profile, dir: "public_html")
             } label: {
-                moduleTile(title: "File Manager", icon: "folder.fill",
+                moduleTile(title: "File Manager", icon: "folder",
                            color: .blue)
             }
             .buttonStyle(.plain)
@@ -901,12 +932,7 @@ struct CPanelDashboardView: View {
 
     func moduleTile(title: String, icon: String, color: Color) -> some View {
         VStack(spacing: 8) {
-            Image(systemName: icon)
-                .font(.title3)
-                .foregroundStyle(.white)
-                .frame(width: 46, height: 46)
-                .background(color.gradient,
-                            in: RoundedRectangle(cornerRadius: 13))
+            MJRIconTile(systemName: icon, accent: color, size: 46)
             Text(title)
                 .font(.caption.bold())
                 .multilineTextAlignment(.center)
@@ -1155,7 +1181,7 @@ struct CPanelActionForm: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section(action.title) {
+                Section(header: MJRSectionHeader(title: action.title, systemName: "wrench.and.screwdriver", accent: MJRAccent.teal)) {
                     ForEach(action.fields) { field in
                         if field.secure {
                             SecureField(field.label, text: binding(field))
@@ -1232,14 +1258,67 @@ struct CPFileEntry: Identifiable {
     let name: String
     let isDir: Bool
     let sizeText: String
+    var sizeBytes: Int64 = 0
     let perms: String
     let mtime: String
     var id: String { name }
 }
 
+let cpBinaryExtensions: Set<String> = [
+    "zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "iso",
+    "img", "dmg", "exe", "dll", "so", "dylib", "apk", "ipa", "pdf",
+    "jpg", "jpeg", "png", "gif", "webp", "heic", "mp4", "mov",
+    "mkv", "avi", "mp3", "wav", "flac", "ogg", "bin", "dat", "db",
+    "sqlite", "sqlite3", "keystore", "p12", "der", "docx", "xlsx",
+    "pptx", "odt", "epub", "mobi", "woff", "woff2", "ttf", "otf",
+]
+
+/// File biner atau besar: jangan lewat get_file_content cPanel
+/// (teks, merusak biner); arahkan ke FTP/SFTP.
+func cpIsBinaryOrLarge(name: String, sizeBytes: Int64) -> Bool {
+    let ext = (name as NSString).pathExtension.lowercased()
+    return cpBinaryExtensions.contains(ext)
+        || sizeBytes > 2 * 1024 * 1024
+}
+
+func cpHostMatches(_ profileHost: String,
+                   _ targetHost: String) -> Bool {
+    let a = panelCleanHost(profileHost).lowercased()
+    let b = panelCleanHost(targetHost).lowercased()
+    if a.isEmpty || b.isEmpty { return false }
+    return a == b || a.hasSuffix("." + b) || b.hasSuffix("." + a)
+}
+
+/// Petakan folder cPanel (relatif home, mis. public_html/sub) ke
+/// path awal profile FTP/SFTP tujuan.
+func cpMappedPath(target: HostProfile, cpanelDir: String) -> String {
+    let dir = cpanelDir.trimmingCharacters(
+        in: CharacterSet(charactersIn: "/"))
+    if target.type == .ftp { return dir }
+    var base = target.path.trimmingCharacters(in: .whitespaces)
+    while base.hasSuffix("/") && base.count > 1 {
+        base.removeLast()
+    }
+    if base.isEmpty || base == "/" { return "/" + dir }
+    if base.hasSuffix("/" + dir) || base == dir { return base }
+    return base + "/" + dir
+}
+
 struct CPanelFileManagerView: View {
+    @EnvironmentObject var store: Store
     let profile: HostProfile
     @State var dir: String
+    @State var binaryPromptName: String?
+    @State var binaryPromptDir = ""
+    @State var openTarget: HostProfile?
+    @State var creatingFtp: HostProfile?
+
+    var matchingProfiles: [HostProfile] {
+        store.profiles.filter {
+            ($0.type == .ftp || $0.isSSH)
+                && cpHostMatches($0.host, profile.host)
+        }
+    }
     @State var entries: [CPFileEntry] = []
     @State var loading = true
     @State var error: String?
@@ -1266,10 +1345,13 @@ struct CPanelFileManagerView: View {
                     ProgressView("Memuat \(dir)…")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if let error {
-                    ContentUnavailableView(
-                        "Tidak bisa membuka folder",
-                        systemImage: "folder.badge.questionmark",
-                        description: Text(error))
+                    MJREmptyState(
+                        title: "Tidak bisa membuka folder",
+                        systemName: "folder.badge.questionmark",
+                        accent: MJRAccent.red,
+                        message: error)
+                        .frame(maxWidth: .infinity,
+                               maxHeight: .infinity)
                 } else {
                     ScrollViewReader { proxy in
                     ScrollView {
@@ -1278,9 +1360,13 @@ struct CPanelFileManagerView: View {
                                 fileRow(entry).id(entry.name)
                             }
                             if entries.isEmpty {
-                                Text("Folder kosong.")
-                                    .foregroundStyle(.secondary)
-                                    .padding(.top, 40)
+                                MJREmptyState(
+                                    title: "Folder kosong",
+                                    systemName: "folder",
+                                    accent: MJRAccent.orange,
+                                    message: "Upload file atau buat "
+                                        + "folder baru dari menu di "
+                                        + "kanan atas.")
                             }
                         }
                         .padding(.horizontal, 16)
@@ -1312,15 +1398,86 @@ struct CPanelFileManagerView: View {
                     Image(systemName: "arrow.up.doc")
                 }
                 Menu {
-                    Button("Folder Baru") { promptKind = "folder" }
-                    Button("File Baru") { promptKind = "file" }
-                    Button("Muat Ulang") { Task { await load() } }
+                    Button { promptKind = "folder" } label: {
+                        Label("Folder Baru",
+                              systemImage: "folder.badge.plus")
+                    }
+                    Button { promptKind = "file" } label: {
+                        Label("File Baru",
+                              systemImage: "doc.badge.plus")
+                    }
+                    Button { Task { await load() } } label: {
+                        Label("Muat Ulang",
+                              systemImage: "arrow.clockwise")
+                    }
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
             }
         }
         .task { await load() }
+        .confirmationDialog(
+            "File biner / besar",
+            isPresented: Binding(
+                get: { binaryPromptName != nil },
+                set: { if !$0 { binaryPromptName = nil } }),
+            titleVisibility: .visible
+        ) {
+            ForEach(matchingProfiles) { target in
+                Button("Buka \(target.name) ("
+                       + (target.type == .ftp
+                            ? target.ftpModeLabel : "SFTP")
+                       + ") di \(binaryPromptDir)") {
+                    openTarget = target
+                    binaryPromptName = nil
+                }
+            }
+            Button("Buat profile FTP (FTPS eksplisit)…") {
+                var draft = HostProfile(
+                    name: "FTP \(profile.host)", type: .ftp)
+                draft.host = panelCleanHost(profile.host)
+                draft.port = 21
+                draft.user = profile.user
+                draft.path = binaryPromptDir
+                draft.ftpMode = "explicit"
+                draft.ftpProt = "P"
+                creatingFtp = draft
+                binaryPromptName = nil
+            }
+            Button("Batal", role: .cancel) {
+                binaryPromptName = nil
+            }
+        } message: {
+            Text("\(binaryPromptName ?? "File ini") tidak "
+                 + "diunduh/diunggah lewat get_file_content "
+                 + "cPanel karena jalur itu teks dan merusak file "
+                 + "biner. Pakai FTP/SFTP ke folder "
+                 + "\(binaryPromptDir)."
+                 + (matchingProfiles.isEmpty
+                    ? " Belum ada profile FTP/SFTP dengan host "
+                        + "cocok (\(profile.host)); buat profile "
+                        + "FTP terisi host cPanel ini, password "
+                        + "FTP diisi sendiri di editor."
+                    : ""))
+        }
+        .navigationDestination(item: $openTarget) { target in
+            if target.type == .ftp {
+                RemoteBrowserView(
+                    profile: target,
+                    initialPath: cpMappedPath(
+                        target: target,
+                        cpanelDir: binaryPromptDir))
+            } else {
+                BrowserView(
+                    profile: target,
+                    path: cpMappedPath(
+                        target: target,
+                        cpanelDir: binaryPromptDir))
+            }
+        }
+        .sheet(item: $creatingFtp) { draft in
+            ProfileEditor(profile: draft)
+        }
         .fileImporter(isPresented: $showUpload,
                       allowedContentTypes: [.item],
                       allowsMultipleSelection: true) { result in
@@ -1393,7 +1550,7 @@ struct CPanelFileManagerView: View {
                 Image(systemName: "chevron.up")
             }
             .disabled(dir == "public_html" || dir.isEmpty)
-            Image(systemName: "folder.fill").foregroundStyle(.blue)
+            MJRPlainIcon(systemName: "folder", accent: MJRAccent.orange, size: 18)
             Text(dir).font(.subheadline.monospaced()).lineLimit(1)
             Spacer()
             Button { Task { await load() } } label: {
@@ -1423,11 +1580,8 @@ struct CPanelFileManagerView: View {
 
     func fileRow(_ entry: CPFileEntry) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: entry.isDir ? "folder.fill" : fileIcon(entry.name))
-                .foregroundStyle(entry.isDir ? .blue : .orange)
-                .frame(width: 38, height: 38)
-                .background(.white.opacity(0.55),
-                            in: RoundedRectangle(cornerRadius: 10))
+            MJRFileIconView(name: entry.name, isDir: entry.isDir,
+                            size: 38)
             VStack(alignment: .leading, spacing: 2) {
                 Text(entry.name).font(.subheadline.bold()).lineLimit(1)
                 Text([entry.sizeText, entry.perms, entry.mtime]
@@ -1438,37 +1592,49 @@ struct CPanelFileManagerView: View {
             Spacer()
             Menu {
                 if !entry.isDir {
-                    Button("Edit") { Task { await openEdit(entry) } }
-                    Button("Download ke HP") {
-                        Task { await download(entry) }
+                    Button { Task { await openEdit(entry) } } label: {
+                        Label("Edit", systemImage: "pencil")
+                    }
+                    Button { Task { await download(entry) } } label: {
+                        Label("Download ke HP",
+                              systemImage: "arrow.down.circle")
                     }
                 }
-                Button("Ganti Nama") {
+                Button {
                     newName = entry.name
                     promptKind = "rename:\(entry.name)"
+                } label: {
+                    Label("Ganti Nama",
+                          systemImage: "pencil.line")
                 }
-                Button("Permission") {
+                Button {
                     newName = entry.perms
                     promptKind = "chmod:\(entry.name)"
+                } label: {
+                    Label("Permission", systemImage: "lock.shield")
                 }
-                Button("Kompres ZIP") {
-                    Task { await compress(entry) }
+                Button { Task { await compress(entry) } } label: {
+                    Label("Kompres ZIP", systemImage: "archivebox")
                 }
                 if entry.name.hasSuffix(".zip")
                     || entry.name.hasSuffix(".tar.gz")
                     || entry.name.hasSuffix(".tgz") {
-                    Button("Ekstrak di Sini") {
-                        Task { await extract(entry) }
+                    Button { Task { await extract(entry) } } label: {
+                        Label("Ekstrak di Sini",
+                              systemImage: "archivebox")
                     }
                 }
-                Button("Hapus", role: .destructive) {
+                Button(role: .destructive) {
                     Task { await delete(entry) }
+                } label: {
+                    Label("Hapus", systemImage: "trash")
                 }
             } label: {
-                Image(systemName: "ellipsis")
+                Image(systemName: "ellipsis.circle")
                     .foregroundStyle(.secondary)
                     .frame(width: 32, height: 32)
             }
+            .accessibilityLabel("Menu \(entry.name)")
         }
         .padding(10)
         .cpGlass(radius: 16)
@@ -1486,19 +1652,6 @@ struct CPanelFileManagerView: View {
                 Task { await openEdit(entry) }
             }
         }
-    }
-
-    func fileIcon(_ name: String) -> String {
-        let lower = name.lowercased()
-        if lower.hasSuffix(".php") { return "chevron.left.forwardslash.chevron.right" }
-        if lower.hasSuffix(".zip") || lower.hasSuffix(".gz")
-            || lower.hasSuffix(".tgz") { return "archivebox" }
-        if lower.hasSuffix(".jpg") || lower.hasSuffix(".png")
-            || lower.hasSuffix(".gif") || lower.hasSuffix(".webp") {
-            return "photo"
-        }
-        if lower.hasSuffix(".sql") { return "cylinder.split.1x2" }
-        return "doc.text"
     }
 
     func load() async {
@@ -1522,6 +1675,8 @@ struct CPanelFileManagerView: View {
                     isDir: type == "dir",
                     sizeText: cpString(row["humansize"])
                         ?? cpString(row["size"]) ?? "",
+                    sizeBytes: Int64(cpString(row["size"]) ?? "")
+                        ?? 0,
                     perms: cpString(row["nicemode"])
                         ?? cpString(row["mode"]) ?? "",
                     mtime: cpString(row["humantime"])
@@ -1552,6 +1707,16 @@ struct CPanelFileManagerView: View {
     func upload(_ urls: [URL]) async {
         var done: [String] = []
         for url in urls {
+            let size = (try? FileManager.default
+                .attributesOfItem(atPath: url.path)[.size]
+                as? NSNumber)?.int64Value ?? 0
+            if cpIsBinaryOrLarge(name: url.lastPathComponent,
+                                 sizeBytes: size)
+                || size > 5 * 1024 * 1024 {
+                binaryPromptName = url.lastPathComponent
+                binaryPromptDir = dir
+                continue
+            }
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             do {
@@ -1571,6 +1736,12 @@ struct CPanelFileManagerView: View {
     }
 
     func openEdit(_ entry: CPFileEntry) async {
+        if cpIsBinaryOrLarge(name: entry.name,
+                             sizeBytes: entry.sizeBytes) {
+            binaryPromptName = entry.name
+            binaryPromptDir = dir
+            return
+        }
         editing = entry
         editLoading = true
         editText = ""
@@ -1605,6 +1776,12 @@ struct CPanelFileManagerView: View {
     }
 
     func download(_ entry: CPFileEntry) async {
+        if cpIsBinaryOrLarge(name: entry.name,
+                             sizeBytes: entry.sizeBytes) {
+            binaryPromptName = entry.name
+            binaryPromptDir = dir
+            return
+        }
         do {
             let data = try await client.call(
                 "Fileman", "get_file_content",
@@ -1622,9 +1799,8 @@ struct CPanelFileManagerView: View {
             }
             try Data(content.utf8).write(
                 to: docs.appendingPathComponent(entry.name))
-            message = "\(entry.name) terdownload ke Local. "
-                + "Catatan: jalur ini untuk file teks; file biner "
-                + "besar lebih aman lewat FTP/SFTP hosting."
+            message = "\(entry.name) terdownload ke Local "
+                + "(file teks kecil lewat get_file_content)."
         } catch {
             message = "Download gagal: " + error.localizedDescription
         }

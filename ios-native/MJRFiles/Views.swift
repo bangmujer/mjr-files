@@ -3,33 +3,72 @@ import UniformTypeIdentifiers
 import UIKit
 
 struct RootView: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.scenePhase) var scenePhase
+    @ObservedObject var updates = UpdateManager.shared
+    @ObservedObject var tabOrder = TabOrderStore.shared
+    @ObservedObject var metricsSettings = MetricsSettingsStore.shared
+    @State var selection = AppDestination.sftp.rawValue
+
     var body: some View {
-        TabView {
-            MetricsView()
-                .tabItem {
-                    Image(systemName: "cpu").symbolVariant(.none)
-                    Text("Metrics")
-                }
-            TerminalListView()
-                .tabItem {
-                    Image(systemName: "terminal").symbolVariant(.none)
-                    Text("Terminal")
-                }
-            HostsView()
-                .tabItem {
-                    Image(systemName: "folder").symbolVariant(.none)
-                    Text("SFTP")
-                }
-            ContainerView()
-                .tabItem {
-                    Image(systemName: "cube").symbolVariant(.none)
-                    Text("Container")
-                }
-            SettingsView()
-                .tabItem {
-                    Image(systemName: "ellipsis").symbolVariant(.none)
-                    Text("More")
-                }
+        ZStack {
+            // Semua tab teratas + More tetap hidup supaya state
+            // navigasi/terminal/chat tidak hilang saat pindah tab.
+            ForEach(tabOrder.tabDestinations) { destination in
+                DestinationContentView(destination: destination, isTab: true)
+                    .opacity(selection == destination.rawValue ? 1 : 0)
+                    .allowsHitTesting(selection == destination.rawValue)
+                    .accessibilityHidden(selection != destination.rawValue)
+            }
+            MoreMenuView()
+                .opacity(selection == "more" ? 1 : 0)
+                .allowsHitTesting(selection == "more")
+                .accessibilityHidden(selection != "more")
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            OutlineTabBar(
+                destinations: tabOrder.tabDestinations,
+                selection: $selection,
+                hasUpdate: updates.hasUpdate)
+        }
+        .onAppear {
+            if selection != "more",
+               !tabOrder.tabDestinations.contains(
+                   where: { $0.rawValue == selection }) {
+                selection = tabOrder.tabDestinations.first?.rawValue ?? "more"
+            }
+        }
+        .task {
+            updates.autoCheckIfNeeded()
+            MetricsCollector.shared.configure(profiles: store.profiles)
+            // Forward auto-start jalan saat launch.
+            ForwardManager.shared.configure(
+                profiles: store.profiles, foregroundResume: false)
+            if metricsSettings.startOnLaunch {
+                MetricsCollector.shared.start(profiles: store.profiles)
+            }
+        }
+        .onChange(of: store.profiles) { _, profiles in
+            MetricsCollector.shared.configure(profiles: profiles)
+            ForwardManager.shared.configure(
+                profiles: profiles, foregroundResume: false)
+        }
+        .onChange(of: tabOrder.order) { _, order in
+            // Destinasi yang sedang dibuka jatuh ke More: pindah ke
+            // More supaya tidak menatap layar kosong.
+            if selection != "more",
+               !order.prefix(4).contains(where: { $0.rawValue == selection }) {
+                selection = "more"
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            MetricsCollector.shared.setAppActive(phase == .active)
+            if phase == .active {
+                // iOS bisa menghentikan tunnel saat background;
+                // rule auto-start/yang tadi jalan disambung ulang.
+                ForwardManager.shared.configure(
+                    profiles: store.profiles, foregroundResume: true)
+            }
         }
         // Scroll daftar/form/pesan menurunkan keyboard secara interaktif
         // di semua tab (AI Chat, tambah profil/panel, editor script,
@@ -39,18 +78,11 @@ struct RootView: View {
 }
 
 func profileIcon(_ profile: HostProfile) -> (String, Color) {
-    switch profile.type {
-    case .api: return ("cloud", .blue)
-    case .vps: return ("server.rack", .green)
-    case .sftp: return ("folder", .orange)
-    case .cpanel: return ("server.rack", .teal)
-    case .directadmin: return ("server.rack", .blue)
-    case .plesk: return ("server.rack", .purple)
-    case .ftp: return ("arrow.up.arrow.down.circle", .indigo)
-    case .webdav: return ("externaldrive.connected.to.line.below", .cyan)
-    case .s3: return ("archivebox", .orange)
-    case .cloudflare: return ("cloud.fill", .orange)
-    }
+    // Satu definisi glyph+aksen per tipe profile (MJRIcons):
+    // cPanel/DirectAdmin/Plesk/FTP/WebDAV/S3/Cloudflare/Backend/
+    // VPS semua beda, bukan server.rack untuk semua.
+    let spec = mjrProfileIconSpec(profile.type)
+    return (spec.symbol, spec.accent)
 }
 
 struct ProfileRow: View {
@@ -59,16 +91,16 @@ struct ProfileRow: View {
         let (icon, color) = profileIcon(profile)
         HStack(spacing: 12) {
             if profile.isApi || profile.isPanel {
-                Image(systemName: icon)
-                    .foregroundStyle(.white)
-                    .frame(width: 46, height: 46)
-                    .background(color.gradient, in: RoundedRectangle(cornerRadius: 12))
+                MJRIconTile(systemName: icon, accent: color, size: 44)
             } else {
                 OSLogoView(osId: UserDefaults.standard
                     .string(forKey: "osid_\(profile.id)") ?? "")
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(profile.name).font(.headline)
+                HStack(spacing: 6) {
+                    Text(profile.name).font(.headline)
+                    if profile.hasBastion { JumpBadge() }
+                }
                 Text(profile.detail)
                     .font(.subheadline.monospaced())
                     .foregroundStyle(.secondary)
@@ -82,11 +114,8 @@ struct LocalFilesView: View {
     var body: some View {
         List(files, id: \.path) { url in
             HStack(spacing: 12) {
-                Image(systemName: "doc")
-                    .foregroundStyle(.blue)
-                    .frame(width: 40, height: 40)
-                    .background(Color.blue.opacity(0.12),
-                                in: RoundedRectangle(cornerRadius: 10))
+                MJRFileIconView(name: url.lastPathComponent,
+                                isDir: false, size: 40)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(url.lastPathComponent).lineLimit(1)
                     Text(sizeText(url)).font(.caption)
@@ -96,9 +125,10 @@ struct LocalFilesView: View {
         }
         .overlay {
             if files.isEmpty {
-                ContentUnavailableView("Local kosong",
-                    systemImage: "folder",
-                    description: Text("File unduhan dari app muncul di sini."))
+                MJREmptyState(
+                    title: "Local kosong", systemName: "folder",
+                    accent: MJRAccent.orange,
+                    message: "File unduhan dari app muncul di sini.")
             }
         }
         .navigationTitle("Local")
@@ -174,11 +204,9 @@ struct HostsView: View {
                         LocalFilesView()
                     } label: {
                         HStack(spacing: 12) {
-                            Image(systemName: "laptopcomputer.and.iphone")
-                                .foregroundStyle(.blue)
-                                .frame(width: 46, height: 46)
-                                .background(Color.blue.opacity(0.15),
-                                            in: RoundedRectangle(cornerRadius: 12))
+                            MJRIconTile(
+                                systemName: "laptopcomputer.and.iphone",
+                                accent: MJRAccent.blue, size: 44)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Local").font(.headline)
                                 Text("Downloads and files on this device")
@@ -205,12 +233,22 @@ struct HostsView: View {
                             ProfileRow(profile: profile)
                         }
                         .contextMenu {
-                            Button("Ganti Nama") {
+                            Button {
                                 renameName = profile.name
                                 renaming = profile
+                            } label: {
+                                Label("Ganti Nama",
+                                      systemImage: "pencil")
                             }
-                            Button("Atur ulang") { editing = profile }
-                            Button("Hapus", role: .destructive) { store.delete(profile) }
+                            Button { editing = profile } label: {
+                                Label("Atur ulang",
+                                      systemImage: "slider.horizontal.3")
+                            }
+                            Button(role: .destructive) {
+                                store.delete(profile)
+                            } label: {
+                                Label("Hapus", systemImage: "trash")
+                            }
                         }
                     }
                 } header: {
@@ -251,10 +289,16 @@ struct HostsView: View {
             }
             .overlay {
                 if store.profiles.isEmpty {
-                    ContentUnavailableView(
-                        "Belum ada akun",
-                        systemImage: "server.rack",
-                        description: Text("Ketuk + untuk menambah Backend API, SFTP, VPS, cPanel, DirectAdmin, Plesk, FTP, WebDAV, S3, atau Cloudflare."))
+                    MJREmptyState(
+                        title: "Belum ada akun",
+                        systemName: "server.rack",
+                        accent: MJRAccent.teal,
+                        message: "Ketuk + untuk menambah Backend "
+                            + "API, SFTP, VPS, cPanel, DirectAdmin, "
+                            + "Plesk, FTP/FTPS, WebDAV, S3, atau "
+                            + "Cloudflare.",
+                        actionTitle: "Akun baru",
+                        action: { adding = true })
                 }
             }
         }
@@ -270,84 +314,323 @@ struct ProfileEditor: View {
     @State var busy = false
     @State var testing = false
     @State var testResult: String?
+    // 0 Password, 1 Private Key. Awal mengikuti yang efektif sekarang:
+    // privateKey terisi berarti auth memang memakai key.
+    @State var authMode: Int
+    @State var savedKeys: [SavedKey] = []
+    @State var selectedKeyId: String
+    @State var tofuPrompt: FtpCertTofuError?
+    @State var wakeMessage: String?
+    @State var wakeFailed = false
+    @State var waking = false
+    @State var confirmDelete = false
 
     init(profile: HostProfile?) {
-        _draft = State(initialValue: profile
-            ?? HostProfile(name: "SFTP", type: .sftp))
+        let initial = profile ?? HostProfile(name: "SFTP", type: .sftp)
+        _draft = State(initialValue: initial)
+        _authMode = State(initialValue: initial.privateKey
+            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? 0 : 1)
+        _selectedKeyId = State(initialValue: initial.privateKeyId ?? "")
+    }
+
+    var isExistingProfile: Bool {
+        store.profiles.contains { $0.id == draft.id }
+    }
+
+    // Baris field form Mono Ring: ikon outline + titik aksen di
+    // kiri field, sama untuk Edit Server dan editor panel.
+    func fieldRow<Content: View>(
+        icon: String, accent: Color,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        HStack(spacing: 10) {
+            MJRPlainIcon(systemName: icon, accent: accent, size: 20)
+            content()
+        }
     }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("Jenis") {
-                    Picker("Jenis", selection: $draft.type) {
-                        Text("Backend API").tag(ProfileType.api)
-                        Text("SFTP").tag(ProfileType.sftp)
-                        Text("VPS").tag(ProfileType.vps)
-                        Text("cPanel").tag(ProfileType.cpanel)
-                        Text("DirectAdmin").tag(ProfileType.directadmin)
-                        Text("Plesk").tag(ProfileType.plesk)
-                        Text("FTP / FTPS").tag(ProfileType.ftp)
-                        Text("WebDAV").tag(ProfileType.webdav)
-                        Text("S3-compatible").tag(ProfileType.s3)
-                        Text("Cloudflare").tag(ProfileType.cloudflare)
+                Section {
+                    Picker(selection: $draft.type) {
+                        Label("Backend API",
+                              systemImage: mjrProfileIconSpec(.api)
+                                  .symbol)
+                            .tag(ProfileType.api)
+                        Label("SFTP",
+                              systemImage: mjrProfileIconSpec(.sftp)
+                                  .symbol)
+                            .tag(ProfileType.sftp)
+                        Label("VPS",
+                              systemImage: mjrProfileIconSpec(.vps)
+                                  .symbol)
+                            .tag(ProfileType.vps)
+                        Label("cPanel",
+                              systemImage: mjrProfileIconSpec(.cpanel)
+                                  .symbol)
+                            .tag(ProfileType.cpanel)
+                        Label("DirectAdmin",
+                              systemImage:
+                                  mjrProfileIconSpec(.directadmin)
+                                      .symbol)
+                            .tag(ProfileType.directadmin)
+                        Label("Plesk",
+                              systemImage: mjrProfileIconSpec(.plesk)
+                                  .symbol)
+                            .tag(ProfileType.plesk)
+                        Label("FTP / FTPS",
+                              systemImage: mjrProfileIconSpec(.ftp)
+                                  .symbol)
+                            .tag(ProfileType.ftp)
+                        Label("WebDAV",
+                              systemImage: mjrProfileIconSpec(.webdav)
+                                  .symbol)
+                            .tag(ProfileType.webdav)
+                        Label("S3-compatible",
+                              systemImage: mjrProfileIconSpec(.s3)
+                                  .symbol)
+                            .tag(ProfileType.s3)
+                        Label("Cloudflare",
+                              systemImage:
+                                  mjrProfileIconSpec(.cloudflare)
+                                      .symbol)
+                            .tag(ProfileType.cloudflare)
+                    } label: {
+                        Label("Jenis",
+                              systemImage:
+                                  mjrProfileIconSpec(draft.type).symbol)
                     }
                     .pickerStyle(.menu)
-                    TextField("Nama", text: $draft.name)
+                    fieldRow(icon: "tag", accent: MJRAccent.blue) {
+                        TextField("Nama", text: $draft.name)
+                    }
+                } header: {
+                    MJRSectionHeader(title: "Jenis",
+                                     systemName: "square.grid.2x2",
+                                     accent: MJRAccent.indigo)
                 }
                 if draft.isPanel {
-                    Section(panelSectionTitle) {
+                    Section {
+
+                        if draft.type == .ftp {
+                            Picker(selection: Binding(
+                                get: { draft.resolvedFtpMode },
+                                set: { mode in
+                                    draft.ftpMode = mode
+                                    if [21, 990, 22, 0]
+                                        .contains(draft.port) {
+                                        draft.port = mode == "implicit"
+                                            ? 990 : 21
+                                    }
+                                })) {
+                                Label("FTP biasa",
+                                      systemImage: "lock.open")
+                                    .tag("plain")
+                                Label("FTPS eksplisit (AUTH TLS)",
+                                      systemImage: "lock.shield")
+                                    .tag("explicit")
+                                Label("FTPS implisit",
+                                      systemImage: "lock")
+                                    .tag("implicit")
+                            } label: {
+                                Label("Mode koneksi",
+                                      systemImage: "lock.shield")
+                            }
+                            if draft.resolvedFtpMode != "plain" {
+                                Picker(selection: Binding(
+                                        get: { draft.resolvedFtpProt },
+                                        set: { draft.ftpProt = $0 })) {
+                                    Label(
+                                        "PROT P — data TLS (disarankan)",
+                                        systemImage: "lock.shield")
+                                        .tag("P")
+                                    Label("PROT C — data polos",
+                                          systemImage: "lock.open")
+                                        .tag("C")
+                                } label: {
+                                    Label("Proteksi data (PROT)",
+                                          systemImage: "shield")
+                                }
+                                if draft.resolvedFtpProt == "C" {
+                                    Text("PROT C: login tetap TLS, "
+                                         + "tapi isi file lewat data "
+                                         + "channel TIDAK terenkripsi. "
+                                         + "Hanya pakai bila server "
+                                         + "menolak PROT P dan risikonya "
+                                         + "diterima.")
+                                        .font(.caption)
+                                        .foregroundStyle(.red)
+                                }
+                                if let pin = draft.ftpCertPin,
+                                   !pin.isEmpty {
+                                    HStack(spacing: 8) {
+                                        MJRPlainIcon(
+                                            systemName: "touchid",
+                                            accent: MJRAccent.orange,
+                                            size: 20)
+                                        Text("Pin sertifikat TOFU: "
+                                             + String(pin.prefix(16))
+                                             + "…")
+                                            .font(.caption.monospaced())
+                                        Spacer()
+                                        Button {
+                                            draft.ftpCertPin = nil
+                                        } label: {
+                                            Label("Hapus pin",
+                                                  systemImage: "trash")
+                                        }
+                                        .font(.caption)
+                                    }
+                                }
+                            }
+                        }
                         ForEach(panelFields) { field in
                             panelFieldRow(field)
                         }
                         Text(panelNote)
                             .font(.caption).foregroundStyle(.secondary)
-                        Button(testing ? "Menghubungi…"
-                               : "Tes Koneksi") { testPanel() }
-                            .disabled(testing)
+                        Button { testPanel() } label: {
+                            if testing {
+                                HStack(spacing: 8) {
+                                    ProgressView()
+                                    Text("Menghubungi…")
+                                }
+                            } else {
+                                Label(
+                                    "Tes Koneksi",
+                                    systemImage:
+                                        "antenna.radiowaves.left.and.right")
+                            }
+                        }
+                        .disabled(testing)
                         if let testResult {
                             Text(testResult).font(.caption)
                                 .foregroundStyle(.green)
                         }
+                    } header: {
+                        MJRSectionHeader(
+                            title: panelSectionTitle,
+                            systemName:
+                                mjrProfileIconSpec(draft.type).symbol,
+                            accent:
+                                mjrProfileIconSpec(draft.type).accent)
                     }
                 } else if draft.isApi {
-                    Section("Backend API") {
-                        TextField("Alamat", text: $draft.apiBase)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        TextField("Kode pairing 6 digit", text: $pairCode)
-                            .keyboardType(.numberPad)
+                    Section {
+                        fieldRow(icon: "link",
+                                 accent: MJRAccent.blue) {
+                            TextField("Alamat", text: $draft.apiBase)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                        }
+                        fieldRow(icon: "number",
+                                 accent: MJRAccent.indigo) {
+                            TextField("Kode pairing 6 digit",
+                                      text: $pairCode)
+                                .keyboardType(.numberPad)
+                        }
                         if !draft.apiToken.isEmpty {
-                            Label("Sudah terhubung", systemImage: "checkmark.circle.fill")
+                            Label("Sudah terhubung",
+                                  systemImage: "checkmark.circle")
                                 .foregroundStyle(.green)
                         }
+                    } header: {
+                        MJRSectionHeader(title: "Backend API",
+                                         systemName: "curlybraces",
+                                         accent: MJRAccent.blue)
                     }
                 } else {
-                    Section("SSH") {
-                        TextField("Host", text: $draft.host)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        TextField("Port", text: Binding(
-                            get: { String(draft.port) },
-                            set: { draft.port = Int($0.filter { $0.isNumber }) ?? 22 }))
-                            .keyboardType(.numberPad)
-                        TextField("User", text: $draft.user)
-                            .textInputAutocapitalization(.never)
-                        SecureField("Password (kosongkan bila pakai key)", text: $draft.password)
-                        TextField("Folder awal", text: $draft.path)
-                            .textInputAutocapitalization(.never)
-                    }
-                    Section("Private key PEM") {
-                        TextEditor(text: $draft.privateKey)
-                            .font(.caption.monospaced())
-                            .frame(minHeight: 120)
-                    }
+                    sshSections
                 }
                 if let error {
                     Text(error).foregroundStyle(.red)
                 }
+                if isExistingProfile {
+                    Section {
+                        Button(role: .destructive) {
+                            confirmDelete = true
+                        } label: {
+                            Label("Hapus Server", systemImage: "trash")
+                        }
+                    } footer: {
+                        Text("Referensi bastion/failover dari server "
+                             + "lain ke server ini ikut dibersihkan.")
+                    }
+                }
             }
-            .navigationTitle(draft.name)
+            .navigationTitle(draft.name.isEmpty ? "Profile" : draft.name)
+            .alert(
+                tofuPrompt?.pinMismatch == true
+                    ? "Sertifikat FTPS berubah"
+                    : "Sertifikat FTPS tidak terpercaya",
+                isPresented: Binding(
+                    get: { tofuPrompt != nil },
+                    set: { if !$0 { tofuPrompt = nil } })
+            ) {
+                Button("Batal", role: .cancel) { tofuPrompt = nil }
+                Button("Percaya & simpan pin") {
+                    if let prompt = tofuPrompt {
+                        draft.ftpCertPin = prompt.fingerprint
+                        if isExistingProfile {
+                            // Pin langsung persisten, tidak
+                            // menunggu tombol Simpan.
+                            var saved = normalizedDraft()
+                            saved.ftpCertPin = prompt.fingerprint
+                            store.upsert(saved)
+                        }
+                    }
+                    tofuPrompt = nil
+                    testPanel()
+                }
+            } message: {
+                if let prompt = tofuPrompt {
+                    Text(prompt.reason + "\n\nSubjek: "
+                         + prompt.subject + "\nSHA-256:\n"
+                         + prompt.fingerprint
+                         + "\n\nPercaya sertifikat ini dan simpan "
+                         + "pin-nya di profile? Koneksi berikutnya "
+                         + "hanya lolos bila sertifikatnya sama "
+                         + "persis.")
+                }
+            }
+            .task { loadSavedKeys() }
+            .onChange(of: selectedKeyId) { _, keyId in
+                if let key = savedKeys.first(where: { $0.id == keyId }) {
+                    draft.privateKey = key.pem
+                    draft.privateKeyId = key.id
+                    draft.privateKeyName = key.name
+                }
+            }
+            .onChange(of: draft.privateKey) { _, pem in
+                // PEM diedit manual sesudah memilih SavedKey: kaitannya
+                // putus, jangan mengaku masih key tersimpan itu.
+                if let key = savedKeys.first(
+                    where: { $0.id == selectedKeyId }),
+                   pem.trimmingCharacters(in: .whitespacesAndNewlines)
+                       != key.pem.trimmingCharacters(
+                           in: .whitespacesAndNewlines) {
+                    selectedKeyId = ""
+                    draft.privateKeyId = nil
+                    draft.privateKeyName = nil
+                }
+            }
+            .confirmationDialog(
+                "Hapus server \(draft.name)?",
+                isPresented: $confirmDelete, titleVisibility: .visible
+            ) {
+                Button("Hapus Server", role: .destructive) {
+                    store.delete(draft)
+                    dismiss()
+                }
+                Button("Batal", role: .cancel) {}
+            } message: {
+                Text("Kredensial server ini ikut terhapus dari "
+                     + "Keychain. Server lain yang memakai server ini "
+                     + "sebagai bastion/failover bastion kehilangan "
+                     + "referensi itu.")
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Batal") { dismiss() }
@@ -357,6 +640,543 @@ struct ProfileEditor: View {
                         .disabled(busy)
                 }
             }
+        }
+    }
+
+    // MARK: Editor SSH lengkap (Server/Jump ala NeoServer)
+
+    var sshCandidates: [HostProfile] {
+        store.profiles.filter { $0.isSSH && $0.id != draft.id }
+    }
+
+    func bastionCandidates(currentId: String?) -> [HostProfile] {
+        sshCandidates.filter { candidate in
+            candidate.id == currentId
+                || !bastionWouldCycle(profileId: draft.id,
+                                      candidateId: candidate.id,
+                                      profiles: store.profiles)
+        }
+    }
+
+    func optionalStringBinding(
+        get: @escaping () -> String?,
+        set: @escaping (String?) -> Void
+    ) -> Binding<String> {
+        Binding(get: { get() ?? "" },
+                set: { set($0.isEmpty ? nil : $0) })
+    }
+
+    @ViewBuilder
+    var sshSections: some View {
+        Section {
+            fieldRow(icon: "globe", accent: MJRAccent.teal) {
+                TextField("Host", text: $draft.host)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            }
+            fieldRow(icon: "number", accent: MJRAccent.indigo) {
+                TextField("Port", text: Binding(
+                    get: { String(draft.port) },
+                    set: { draft.port = Int($0.filter { $0.isNumber })
+                        ?? 22 }))
+                    .keyboardType(.numberPad)
+            }
+            fieldRow(icon: "person", accent: MJRAccent.blue) {
+                TextField("User", text: $draft.user)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            }
+        } header: {
+            MJRSectionHeader(title: "SSH", systemName: "terminal",
+                             accent: MJRAccent.green)
+        }
+
+        Section {
+            Picker("", selection: $authMode) {
+                Text("Password").tag(0)
+                Text("Private Key").tag(1)
+            }
+            .pickerStyle(.segmented)
+            if authMode == 0 {
+                fieldRow(icon: "key", accent: MJRAccent.teal) {
+                    SecureField("Password", text: $draft.password)
+                }
+            } else {
+                Picker(selection: $selectedKeyId) {
+                    Label("Manual (editor PEM di bawah)",
+                          systemImage: "doc.text").tag("")
+                    ForEach(savedKeys) { key in
+                        Label(key.name, systemImage: "key")
+                            .tag(key.id)
+                    }
+                    if !selectedKeyId.isEmpty,
+                       !savedKeys.contains(where: {
+                           $0.id == selectedKeyId }) {
+                        Label(draft.privateKeyName
+                              ?? "Key tersimpan (tidak ada di daftar)",
+                              systemImage: "key")
+                            .tag(selectedKeyId)
+                    }
+                } label: {
+                    Label("Saved Key", systemImage: "key")
+                }
+                HStack(alignment: .top, spacing: 10) {
+                    MJRPlainIcon(systemName: "doc.text",
+                                 accent: MJRAccent.teal, size: 20)
+                    TextEditor(text: $draft.privateKey)
+                        .font(.caption.monospaced())
+                        .frame(minHeight: 120)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                }
+            }
+        } header: {
+            MJRSectionHeader(title: "Authentication",
+                             systemName: "lock.shield",
+                             accent: MJRAccent.teal)
+        } footer: {
+            Text(authMode == 0
+                 ? "Mode Password: private key dikosongkan saat "
+                   + "disimpan supaya auth benar-benar memakai password."
+                 : "Pilih Saved Key dari menu Private Key untuk "
+                   + "mengisi PEM otomatis, atau tempel PEM manual "
+                   + "(OpenSSH ed25519/RSA tanpa passphrase).")
+        }
+
+        Section {
+            fieldRow(icon: "folder", accent: MJRAccent.orange) {
+                TextField("SFTP Default DIR", text: $draft.path)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            }
+        } header: {
+            MJRSectionHeader(title: "SFTP", systemName: "folder",
+                             accent: MJRAccent.orange)
+        } footer: {
+            Text("Folder awal saat SFTP server ini dibuka.")
+        }
+
+        Section {
+            Toggle(isOn: Binding(
+                get: { draft.agentForwarding ?? false },
+                set: { draft.agentForwarding = $0 })) {
+                Label("Agent Forwarding",
+                      systemImage: "arrow.triangle.branch")
+            }
+            .disabled(true)
+            Text("Agent forwarding belum bisa diaktifkan: Citadel/"
+                 + "NIOSSH tidak punya channel auth-agent@openssh.com "
+                 + "dan tidak ada API publik untuk mengirim channel "
+                 + "request auth-agent-req@openssh.com di session "
+                 + "TTY/exec; butuh fork Citadel/NIOSSH. Toggle ini "
+                 + "sengaja mati daripada pura-pura bekerja.")
+                .font(.caption).foregroundStyle(.secondary)
+
+            Toggle(isOn: Binding(
+                get: { draft.metricsEnabled },
+                set: { draft.enableMetrics = $0 })) {
+                Label("Enable Metrics", systemImage: "chart.bar")
+            }
+            Toggle(isOn: Binding(
+                get: { draft.containerEnabled },
+                set: { draft.enableContainer = $0 })) {
+                Label("Enable Container", systemImage: "cube")
+            }
+            Picker(selection: Binding(
+                get: { draft.resolvedContainerType },
+                set: { draft.containerType = $0 })) {
+                Label("Docker", systemImage: "cube").tag("docker")
+                Label("Podman", systemImage: "cube.transparent")
+                    .tag("podman")
+            } label: {
+                Label("Container Type", systemImage: "cube")
+            }
+            .disabled(!draft.containerEnabled)
+
+            Picker(selection: optionalStringBinding(
+                get: { draft.groupId },
+                set: { draft.groupId = $0 })) {
+                Label("None", systemImage: "minus.circle").tag("")
+                ForEach(store.groups) { group in
+                    Label(group.name,
+                          systemImage: "square.stack.3d.up")
+                        .tag(group.id)
+                }
+                if let groupId = draft.groupId, !groupId.isEmpty,
+                   !store.groups.contains(where: { $0.id == groupId }) {
+                    Label("Group tidak ditemukan",
+                          systemImage: "questionmark.circle")
+                        .tag(groupId)
+                }
+            } label: {
+                Label("Group", systemImage: "square.stack.3d.up")
+            }
+
+            Picker(selection: Binding(
+                get: { draft.resolvedProxyType },
+                set: { draft.proxyType = $0 })) {
+                Label("None", systemImage: "minus.circle").tag("none")
+                Label("SOCKS5", systemImage: "network")
+                    .tag("socks5")
+                Label("HTTP CONNECT", systemImage: "globe")
+                    .tag("http")
+            } label: {
+                Label("Proxy", systemImage: "network")
+            }
+            if draft.resolvedProxyType != "none" {
+                fieldRow(icon: "globe", accent: MJRAccent.cyan) {
+                    TextField("Proxy Host",
+                              text: optionalStringBinding(
+                                  get: { draft.proxyHost },
+                                  set: { draft.proxyHost = $0 }))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+                fieldRow(icon: "number", accent: MJRAccent.indigo) {
+                    TextField(draft.resolvedProxyType == "socks5"
+                              ? "Proxy Port (kosong = 1080)"
+                              : "Proxy Port (kosong = 8080)",
+                              text: Binding(
+                                  get: { draft.proxyPort
+                                      .map(String.init) ?? "" },
+                                  set: {
+                                      let digits = $0.filter {
+                                          $0.isNumber
+                                      }
+                                      draft.proxyPort = digits.isEmpty
+                                          ? nil : Int(digits)
+                                  }))
+                        .keyboardType(.numberPad)
+                }
+                fieldRow(icon: "person", accent: MJRAccent.blue) {
+                    TextField("Proxy User (boleh kosong)",
+                              text: optionalStringBinding(
+                                  get: { draft.proxyUser },
+                                  set: { draft.proxyUser = $0 }))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+                fieldRow(icon: "key", accent: MJRAccent.teal) {
+                    SecureField("Proxy Password", text: Binding(
+                        get: { draft.proxyPassword ?? "" },
+                        set: { draft.proxyPassword = $0.isEmpty
+                            ? nil : $0 }))
+                }
+                Text("Proxy hanya untuk koneksi langsung pertama: ke "
+                     + "bastion terluar bila server ini memakai "
+                     + "bastion, atau ke server ini langsung bila "
+                     + "tidak. Hop jump berikutnya lewat direct-tcpip "
+                     + "seperti biasa. Password proxy disimpan di "
+                     + "Keychain bersama kredensial server.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        } header: {
+            MJRSectionHeader(title: "Advanced",
+                             systemName: "slider.horizontal.3",
+                             accent: MJRAccent.gray)
+        }
+
+        Section {
+            Picker(selection: optionalStringBinding(
+                get: { draft.bastionId },
+                set: { draft.bastionId = $0 })) {
+                Label("None (langsung)",
+                      systemImage: "arrow.right").tag("")
+                ForEach(bastionCandidates(currentId: draft.bastionId)) {
+                    candidate in
+                    Label("\(candidate.name) · \(candidate.host)"
+                          + ":\(candidate.port)",
+                          systemImage: "arrowshape.turn.up.right")
+                        .tag(candidate.id)
+                }
+            } label: {
+                Label("Bastion (Jump Host)",
+                      systemImage: "arrowshape.turn.up.right")
+            }
+        } header: {
+            MJRSectionHeader(title: "Bastion / Jump",
+                             systemName: "arrowshape.turn.up.right",
+                             accent: MJRAccent.orange)
+        } footer: {
+            Text("Server ini disambung lewat bastion terpilih "
+                 + "(channel direct-tcpip, badge Jump). Bastion login "
+                 + "dengan kredensialnya sendiri dan boleh berantai "
+                 + "ke bastion lain; pilihan yang membentuk siklus "
+                 + "tidak ditampilkan dan ditolak saat simpan. "
+                 + "Berlaku untuk SFTP, Terminal, Metrics, Container, "
+                 + "Script, dan AI.")
+        }
+
+        Section {
+            fieldRow(icon: "globe", accent: MJRAccent.amber) {
+                TextField("Host backup (boleh kosong)",
+                          text: optionalStringBinding(
+                              get: { draft.failoverHost },
+                              set: { draft.failoverHost = $0 }))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            }
+            fieldRow(icon: "number", accent: MJRAccent.indigo) {
+                TextField("Port backup (kosong = 22)", text: Binding(
+                    get: { draft.failoverPort.map(String.init) ?? "" },
+                    set: {
+                        let digits = $0.filter { $0.isNumber }
+                        draft.failoverPort = digits.isEmpty
+                            ? nil : Int(digits)
+                    }))
+                    .keyboardType(.numberPad)
+            }
+            Picker(selection: optionalStringBinding(
+                get: { draft.failoverBastionId },
+                set: { draft.failoverBastionId = $0 })) {
+                Label("None (langsung)",
+                      systemImage: "arrow.right").tag("")
+                ForEach(bastionCandidates(
+                    currentId: draft.failoverBastionId)) { candidate in
+                    Label("\(candidate.name) · \(candidate.host)"
+                          + ":\(candidate.port)",
+                          systemImage: "arrowshape.turn.up.right")
+                        .tag(candidate.id)
+                }
+            } label: {
+                Label("Bastion failover",
+                      systemImage: "arrowshape.turn.up.right")
+            }
+        } header: {
+            MJRSectionHeader(title: "Failover",
+                             systemName: "arrow.triangle.2.circlepath",
+                             accent: MJRAccent.amber)
+        } footer: {
+            Text("Failover dicoba sekali hanya bila jalur utama gagal "
+                 + "karena network/timeout/channel — bukan auth, host "
+                 + "key, atau private key. Host backup kosong berarti "
+                 + "host+port utama yang sama, tetapi lewat bastion "
+                 + "failover. Host backup terisi berarti host itu "
+                 + "dengan port backup (kosong = 22), lewat bastion "
+                 + "failover bila dipilih. Kosongkan host dan bastion "
+                 + "failover untuk mematikan failover.")
+        }
+
+        Section {
+            HStack(spacing: 10) {
+                MJRPlainIcon(
+                    systemName: "antenna.radiowaves.left.and.right",
+                    accent: MJRAccent.orange, size: 20)
+                TextField("MAC Address (AA:BB:CC:DD:EE:FF)",
+                          text: optionalStringBinding(
+                              get: { draft.wolMAC },
+                              set: { draft.wolMAC = $0 }))
+                    .textInputAutocapitalization(.characters)
+                    .autocorrectionDisabled()
+                Button { wake() } label: {
+                    Label(waking ? "Mengirim…" : "Wake",
+                          systemImage: "bolt")
+                }
+                    .disabled(waking
+                              || (draft.wolMAC ?? "")
+                                  .trimmingCharacters(in: .whitespaces)
+                                  .isEmpty)
+            }
+            if let wakeMessage {
+                Text(wakeMessage)
+                    .font(.caption)
+                    .foregroundStyle(wakeFailed ? .red : .green)
+            }
+        } header: {
+            MJRSectionHeader(title: "Wake-on-LAN",
+                             systemName: "bolt",
+                             accent: MJRAccent.orange)
+        } footer: {
+            Text("Wake mengirim magic packet UDP broadcast port 9. "
+                 + "Perangkat harus satu LAN dengan iPhone dan WOL "
+                 + "aktif di BIOS/OS-nya.")
+        }
+
+        Section {
+            Toggle(isOn: Binding(
+                get: { draft.tmuxAttachEnabled },
+                set: { draft.tmuxAttach = $0 })) {
+                Label("tmux auto-attach (pengganti praktis Mosh)",
+                      systemImage: "rectangle.split.3x1")
+            }
+            HStack(alignment: .top, spacing: 10) {
+                MJRPlainIcon(systemName: "scroll",
+                             accent: MJRAccent.green, size: 20)
+                TextEditor(text: optionalStringBinding(
+                    get: { draft.startupScript },
+                    set: { draft.startupScript = $0 }))
+                    .font(.caption.monospaced())
+                    .frame(minHeight: 90)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+            }
+        } header: {
+            MJRSectionHeader(title: "Startup Script",
+                             systemName: "scroll",
+                             accent: MJRAccent.green)
+        } footer: {
+            Text("Startup script dijalankan sekali setiap sesi "
+                 + "Terminal dibuka, begitu PTY siap. tmux "
+                 + "auto-attach menyambung sesi tmux persisten "
+                 + "bernama mjr di server (dibuat bila belum ada), "
+                 + "jadi reconnect kembali ke sesi yang sama. Ini "
+                 + "bukan Mosh: tetap TCP/SSH dan butuh tmux "
+                 + "terpasang di server; keluar dari tmux kembali "
+                 + "ke shell biasa. Bila keduanya aktif, perintah "
+                 + "attach dikirim dulu lalu startup script berjalan "
+                 + "di dalam tmux setiap Terminal dibuka — hati-hati "
+                 + "bila sesi tmux sedang menjalankan program lain.")
+        }
+    }
+
+    func loadSavedKeys() {
+        if let data = UserDefaults.standard.data(forKey: "keys_v1"),
+           let decoded = try? JSONDecoder().decode(
+               [SavedKey].self, from: data) {
+            savedKeys = decoded
+        }
+    }
+
+    func wake() {
+        let mac = (draft.wolMAC ?? "")
+            .trimmingCharacters(in: .whitespaces)
+        waking = true
+        wakeMessage = nil
+        Task {
+            do {
+                try await WakeOnLAN.send(mac: mac)
+                wakeMessage = "Magic packet terkirim ke \(mac) "
+                    + "(UDP broadcast port 9)."
+                wakeFailed = false
+            } catch {
+                wakeMessage = error.localizedDescription
+                wakeFailed = true
+            }
+            waking = false
+        }
+    }
+
+    // Validasi khusus SSH sebelum simpan. Mengembalikan pesan error
+    // atau nil bila lolos.
+    func sshValidationError() -> String? {
+        if draft.name.trimmingCharacters(in: .whitespaces).isEmpty {
+            return "Nama server kosong"
+        }
+        if draft.host.trimmingCharacters(in: .whitespaces).isEmpty {
+            return "Host kosong"
+        }
+        if draft.user.trimmingCharacters(in: .whitespaces).isEmpty {
+            return "User kosong"
+        }
+        if !(1...65535).contains(draft.port) {
+            return "Port harus 1–65535"
+        }
+        if let failoverPort = draft.failoverPort,
+           !(1...65535).contains(failoverPort) {
+            return "Port backup harus 1–65535"
+        }
+        if let bastionId = draft.bastionId, !bastionId.isEmpty {
+            if bastionId == draft.id {
+                return "Server tidak bisa jadi bastion untuk dirinya "
+                    + "sendiri"
+            }
+            if bastionWouldCycle(profileId: draft.id,
+                                 candidateId: bastionId,
+                                 profiles: store.profiles) {
+                return "Bastion terpilih membentuk siklus rantai jump"
+            }
+        }
+        if let failoverBastionId = draft.failoverBastionId,
+           !failoverBastionId.isEmpty {
+            if failoverBastionId == draft.id {
+                return "Server tidak bisa jadi bastion failover untuk "
+                    + "dirinya sendiri"
+            }
+            if bastionWouldCycle(profileId: draft.id,
+                                 candidateId: failoverBastionId,
+                                 profiles: store.profiles) {
+                return "Bastion failover terpilih membentuk siklus "
+                    + "rantai jump"
+            }
+        }
+        if let mac = draft.wolMAC,
+           !mac.trimmingCharacters(in: .whitespaces).isEmpty,
+           WakeOnLAN.parseMAC(mac) == nil {
+            return "MAC address WOL tidak valid: pakai format "
+                + "AA:BB:CC:DD:EE:FF"
+        }
+        if draft.resolvedProxyType != "none" {
+            if (draft.proxyHost ?? "")
+                .trimmingCharacters(in: .whitespaces).isEmpty {
+                return "Proxy dipilih tetapi Proxy Host kosong"
+            }
+            if let proxyPort = draft.proxyPort,
+               !(1...65535).contains(proxyPort) {
+                return "Proxy Port harus 1–65535"
+            }
+            if draft.resolvedProxyType == "socks5",
+               (draft.proxyUser ?? "").utf8.count > 255
+                   || (draft.proxyPassword ?? "").utf8.count > 255 {
+                return "User/password proxy SOCKS5 maksimal 255 byte"
+            }
+        }
+        if authMode == 1,
+           draft.privateKey
+               .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "Mode Private Key dipilih tetapi PEM kosong"
+        }
+        return nil
+    }
+
+    // Normalisasi field opsional SSH: string kosong jadi nil supaya
+    // JSON bersih dan makna default-nya jelas.
+    func normalizeSSHDraft() {
+        func clean(_ value: String?) -> String? {
+            let trimmed = (value ?? "")
+                .trimmingCharacters(in: .whitespaces)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        draft.host = draft.host.trimmingCharacters(in: .whitespaces)
+        draft.user = draft.user.trimmingCharacters(in: .whitespaces)
+        draft.name = draft.name.trimmingCharacters(in: .whitespaces)
+        draft.bastionId = clean(draft.bastionId)
+        draft.failoverHost = clean(draft.failoverHost)
+        draft.failoverBastionId = clean(draft.failoverBastionId)
+        draft.wolMAC = clean(draft.wolMAC)
+        draft.groupId = clean(draft.groupId)
+        draft.proxyType = draft.resolvedProxyType
+        draft.proxyHost = clean(draft.proxyHost)
+        draft.proxyUser = clean(draft.proxyUser)
+        if (draft.proxyPassword ?? "").isEmpty {
+            draft.proxyPassword = nil
+        }
+        if (draft.startupScript ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            draft.startupScript = nil
+        }
+        draft.containerType = draft.resolvedContainerType
+        // Agent forwarding belum didukung library; jangan simpan
+        // seolah aktif.
+        draft.agentForwarding = nil
+        if authMode == 0 {
+            draft.privateKey = ""
+            draft.privateKeyId = nil
+            draft.privateKeyName = nil
+            selectedKeyId = ""
+        } else if let key = savedKeys.first(
+            where: { $0.id == selectedKeyId }),
+                  draft.privateKey
+                      .trimmingCharacters(in: .whitespacesAndNewlines)
+                      == key.pem.trimmingCharacters(
+                          in: .whitespacesAndNewlines) {
+            draft.privateKeyId = key.id
+            draft.privateKeyName = key.name
+        } else if selectedKeyId.isEmpty {
+            draft.privateKeyId = nil
+            draft.privateKeyName = nil
+        }
+        if draft.path.trimmingCharacters(in: .whitespaces).isEmpty {
+            draft.path = "/"
         }
     }
 
@@ -392,8 +1212,13 @@ struct ProfileEditor: View {
             return "API key dibuat di Plesk → Tools & Settings "
                 + "→ API Keys. Disimpan di Keychain."
         case .ftp:
-            return "FTP biasa port 21, FTPS implicit port 990. "
-                + "FTPS explicit AUTH TLS belum didukung."
+            return "FTP biasa port 21 tanpa enkripsi. FTPS "
+                + "eksplisit: AUTH TLS di port 21, login sesudah "
+                + "TLS, PBSZ 0 + PROT P. FTPS implisit: TLS sejak "
+                + "connect, port 990. Sertifikat self-signed "
+                + "diminta konfirmasi pin SHA-256 (TOFU) saat Tes "
+                + "Koneksi; mode eksplisit tidak pernah turun "
+                + "diam-diam ke plain."
         case .webdav:
             return "URL WebDAV penuh, mis. https://contoh.com/remote.php/"
                 + "dav/files/user. Password disimpan di Keychain."
@@ -446,7 +1271,7 @@ struct ProfileEditor: View {
                 PanelFieldSpec(key: "password", label: "Password",
                                secure: true),
                 PanelFieldSpec(key: "port",
-                               label: "Port (21 FTP / 990 FTPS)"),
+                               label: "Port (21 biasa/eksplisit · 990 implisit)"),
                 PanelFieldSpec(key: "path", label: "Folder awal"),
             ]
         case .webdav:
@@ -496,15 +1321,31 @@ struct ProfileEditor: View {
         }
     }
 
+    func panelFieldIcon(_ key: String) -> String {
+        switch key {
+        case "host": return "globe"
+        case "user": return "person"
+        case "password", "apiToken": return "key"
+        case "port": return "number"
+        case "apiBase": return "link"
+        case "path": return draft.type == .s3 ? "cylinder" : "folder"
+        default: return "doc.text"
+        }
+    }
+
     @ViewBuilder
     func panelFieldRow(_ field: PanelFieldSpec) -> some View {
-        if field.secure {
-            SecureField(field.label, text: panelBinding(field.key))
-        } else {
-            TextField(field.label, text: panelBinding(field.key))
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .keyboardType(field.key == "port" ? .numberPad : .default)
+        fieldRow(icon: panelFieldIcon(field.key),
+                 accent: mjrProfileIconSpec(draft.type).accent) {
+            if field.secure {
+                SecureField(field.label, text: panelBinding(field.key))
+            } else {
+                TextField(field.label, text: panelBinding(field.key))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(field.key == "port"
+                                  ? .numberPad : .default)
+            }
         }
     }
 
@@ -515,7 +1356,9 @@ struct ProfileEditor: View {
             case .cpanel: probe.port = 2083
             case .directadmin: probe.port = 2222
             case .plesk: probe.port = 8443
-            case .ftp: probe.port = 21
+            case .ftp:
+                probe.port = probe.resolvedFtpMode == "implicit"
+                    ? 990 : 21
             default: break
             }
         }
@@ -538,6 +1381,8 @@ struct ProfileEditor: View {
         Task {
             do {
                 testResult = try await panelTestConnection(probe)
+            } catch let tofu as FtpCertTofuError {
+                tofuPrompt = tofu
             } catch {
                 self.error = error.localizedDescription
             }
@@ -563,6 +1408,13 @@ struct ProfileEditor: View {
     }
 
     func save() {
+        if draft.isSSH {
+            if let validation = sshValidationError() {
+                error = validation
+                return
+            }
+            normalizeSSHDraft()
+        }
         busy = true
         Task {
             do {
@@ -977,8 +1829,9 @@ struct SafetyTemplatesSheet: View {
                         openCachePanel(.all)
                     } label: {
                         HStack(spacing: 10) {
-                            Image(systemName: "internaldrive.fill")
-                                .foregroundStyle(.blue)
+                            MJRPlainIcon(systemName: "internaldrive",
+                                         accent: MJRAccent.blue,
+                                         size: 20)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(hasAnyLocalCache
                                         ? "Cache lokal: Ada"
@@ -1050,15 +1903,15 @@ struct SafetyTemplatesSheet: View {
                 }
 
                 // Kartu preset kompak.
-                Section("Preset Safety Bindmount") {
+                Section(header: MJRSectionHeader(title: "Preset Safety Bindmount", systemName: "shield", accent: MJRAccent.teal)) {
                     ForEach(SafetyBindmountPreset.allCases, id: \.rawValue) { preset in
                         let status = items.first(where: { $0.key == preset.rawValue })
                         let hasLocal = localFlags[preset.rawValue] ?? false
                         let check = pathChecks[preset.rawValue]
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 6) {
-                                Image(systemName: "doc.text.fill")
-                                    .foregroundStyle(.blue)
+                                MJRPlainIcon(systemName: "doc.text",
+                                         accent: MJRAccent.blue, size: 18)
                                 Text(preset.title)
                                     .font(.subheadline.bold())
                                     .lineLimit(1)
@@ -1123,7 +1976,7 @@ struct SafetyTemplatesSheet: View {
                 }
 
                 // Kartu folder template.
-                Section("Folder Template") {
+                Section(header: MJRSectionHeader(title: "Folder Template", systemName: "folder", accent: MJRAccent.orange)) {
                     if folderTemplate.files.isEmpty {
                         Button {
                             openCachePanel(.folder)
@@ -1142,8 +1995,8 @@ struct SafetyTemplatesSheet: View {
                     } else {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 6) {
-                                Image(systemName: "folder.fill")
-                                    .foregroundStyle(.orange)
+                                MJRPlainIcon(systemName: "folder",
+                                         accent: MJRAccent.orange, size: 18)
                                 Text(folderTemplate.folderName)
                                     .font(.subheadline.bold())
                                     .lineLimit(1)
@@ -1229,7 +2082,7 @@ struct SafetyTemplatesSheet: View {
                 }
 
                 // Kartu file bebas kompak.
-                Section("File Bebas") {
+                Section(header: MJRSectionHeader(title: "File Bebas", systemName: "doc", accent: MJRAccent.blue)) {
                     if customFiles.isEmpty {
                         Text("Belum ada file bebas. Pakai Impor File Apa Saja di atas.")
                             .font(.caption).foregroundStyle(.secondary)
@@ -1243,8 +2096,8 @@ struct SafetyTemplatesSheet: View {
                         let check = pathChecks["custom:\(item.id)"]
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 6) {
-                                Image(systemName: "doc.fill")
-                                    .foregroundStyle(.green)
+                                MJRPlainIcon(systemName: "doc",
+                                         accent: MJRAccent.green, size: 18)
                                 Text(item.fileName)
                                     .font(.subheadline.bold())
                                     .lineLimit(1)
@@ -1377,7 +2230,7 @@ struct SafetyTemplatesSheet: View {
             .sheet(item: $browseTarget) { target in
                 NavigationStack {
                     List {
-                        Section("Direktori aktif") {
+                        Section(header: MJRSectionHeader(title: "Direktori aktif", systemName: "folder", accent: MJRAccent.orange)) {
                             Text(browsePath).font(.caption.monospaced())
                             if browsePath != "/" {
                                 Button(".. (Naik)") { loadBrowser(parentDirPath(of: browsePath)) }
@@ -1396,7 +2249,7 @@ struct SafetyTemplatesSheet: View {
                         if let browseError {
                             Section { Text(browseError).foregroundStyle(.red).font(.caption) }
                         }
-                        Section("Isi direktori") {
+                        Section(header: MJRSectionHeader(title: "Isi direktori", systemName: "list.bullet", accent: MJRAccent.gray)) {
                             if browseLoading { ProgressView() }
                             ForEach(browseEntries) { entry in
                                 Button {
@@ -1407,7 +2260,7 @@ struct SafetyTemplatesSheet: View {
                                         browseTarget = nil
                                     }
                                 } label: {
-                                    Label(entry.name, systemImage: entry.isDir ? "folder.fill" : "doc.text")
+                                    Label(entry.name, systemImage: entry.isDir ? "folder" : "doc.text")
                                         .font(.body.monospaced())
                                 }
                             }
@@ -1792,7 +2645,7 @@ struct SafetyTemplatesSheet: View {
     private func cachePresetSection(
         focus: LocalCacheFocus
     ) -> some View {
-        Section("Preset Safety Bindmount") {
+        Section(header: MJRSectionHeader(title: "Preset Safety Bindmount", systemName: "shield", accent: MJRAccent.teal)) {
             ForEach(SafetyBindmountPreset.allCases,
                     id: \.rawValue) { preset in
                 let hasLocal = localFlags[preset.rawValue] ?? false
@@ -1804,8 +2657,8 @@ struct SafetyTemplatesSheet: View {
                 }()
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
-                        Image(systemName: "doc.text.fill")
-                            .foregroundStyle(.blue)
+                        MJRPlainIcon(systemName: "doc.text",
+                                     accent: MJRAccent.blue, size: 18)
                         Text(preset.title)
                             .font(.subheadline.bold())
                             .lineLimit(1)
@@ -1841,7 +2694,7 @@ struct SafetyTemplatesSheet: View {
     private func cacheCustomSection(
         focus: LocalCacheFocus
     ) -> some View {
-        Section("File Bebas") {
+        Section(header: MJRSectionHeader(title: "File Bebas", systemName: "doc", accent: MJRAccent.blue)) {
             if customFiles.isEmpty {
                 Text("Belum ada file bebas di cache lokal.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -1864,8 +2717,8 @@ struct SafetyTemplatesSheet: View {
                 }()
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
-                        Image(systemName: "doc.fill")
-                            .foregroundStyle(.green)
+                        MJRPlainIcon(systemName: "doc",
+                                     accent: MJRAccent.green, size: 18)
                         Text(item.fileName)
                             .font(.subheadline.bold())
                             .lineLimit(1)
@@ -1891,7 +2744,7 @@ struct SafetyTemplatesSheet: View {
     private func cacheFolderSection(
         focus: LocalCacheFocus
     ) -> some View {
-        Section("Folder Template") {
+        Section(header: MJRSectionHeader(title: "Folder Template", systemName: "folder", accent: MJRAccent.orange)) {
             if folderTemplate.files.isEmpty {
                 Text("Belum ada folder template di cache lokal.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -1911,8 +2764,8 @@ struct SafetyTemplatesSheet: View {
                     Int64(0)) { $0 + Int64($1.content.utf8.count) }
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
-                        Image(systemName: "folder.fill")
-                            .foregroundStyle(.orange)
+                        MJRPlainIcon(systemName: "folder",
+                                     accent: MJRAccent.orange, size: 18)
                         Text(folderTemplate.folderName)
                             .font(.subheadline.bold())
                             .lineLimit(1)
@@ -2657,7 +3510,7 @@ struct BrowserView: View {
                         .font(.largeTitle.bold())
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    Image(systemName: "chevron.down.circle.fill")
+                    Image(systemName: "chevron.down.circle")
                         .font(.title3).foregroundStyle(.secondary)
                     Spacer(minLength: 0)
                 }
@@ -2704,7 +3557,7 @@ struct BrowserView: View {
                 .disabled(searching)
             }
             if let searchResults {
-                Section("Hasil pencarian (\(searchResults.count))") {
+                Section(header: MJRSectionHeader(title: "Hasil pencarian (\(searchResults.count))", systemName: "doc.text", accent: MJRAccent.gray)) {
                     ForEach(searchResults) { entry in
                         row(entry, subtitle: searchSnippets[entry.path])
                             .id(entry.path)
@@ -2886,10 +3739,10 @@ struct BrowserView: View {
         .sheet(item: $restoreEntry) { entry in
             NavigationStack {
                 Form {
-                    Section("Sumber") {
+                    Section(header: MJRSectionHeader(title: "Sumber", systemName: "square.and.arrow.down", accent: MJRAccent.blue)) {
                         Text(entry.path).font(.caption.monospaced())
                     }
-                    Section("Path folder target (EROFS)") {
+                    Section(header: MJRSectionHeader(title: "Path folder target (EROFS)", systemName: "doc.text", accent: MJRAccent.gray)) {
                         TextField("/path/folder/target", text: $restoreTarget)
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
@@ -2934,12 +3787,12 @@ struct BrowserView: View {
         .sheet(item: $sendEntry) { entry in
             NavigationStack {
                 List {
-                    Section("Folder tujuan") {
+                    Section(header: MJRSectionHeader(title: "Folder tujuan", systemName: "folder", accent: MJRAccent.orange)) {
                         TextField("/root", text: $sendPath)
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
                     }
-                    Section("Akun tujuan") {
+                    Section(header: MJRSectionHeader(title: "Akun tujuan", systemName: "person", accent: MJRAccent.blue)) {
                         ForEach(store.profiles.filter { $0.id != profile.id }) { target in
                             Button(target.name) {
                                 sendEntry = nil
@@ -3192,14 +4045,16 @@ struct BrowserView: View {
 
     func label(_ entry: FileEntry, _ bookmarked: Bool, _ subtitle: String? = nil) -> some View {
         HStack(spacing: 12) {
-            ZStack(alignment: .bottomTrailing) {
-                Image(systemName: entry.isDir ? "folder.fill" : "doc.text")
-                    .foregroundStyle(entry.isDir ? .blue : .secondary)
-                    .font(.title3)
+            ZStack(alignment: .topTrailing) {
+                MJRFileIconView(name: entry.name, isDir: entry.isDir,
+                                size: 38)
+                // Titik legenda keamanan tetap terpisah dari titik
+                // aksen tipe file (kanan atas vs kanan bawah).
                 Circle().fill(safetyColor(safetyFor(entry.path)))
                     .frame(width: 9, height: 9)
-                    .overlay(Circle().stroke(.background, lineWidth: 1.5))
-                    .offset(x: 4, y: 4)
+                    .overlay(Circle().stroke(
+                        Color(.systemBackground), lineWidth: 1.5))
+                    .offset(x: 3, y: -3)
             }
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
@@ -3271,9 +4126,8 @@ struct BrowserView: View {
     @ViewBuilder
     func gridCell(_ entry: FileEntry) -> some View {
         let cell = VStack(spacing: 6) {
-            Image(systemName: entry.isDir ? "folder.fill" : "doc.fill")
-                .font(.system(size: 34))
-                .foregroundStyle(entry.isDir ? .blue : .secondary)
+            MJRFileIconView(name: entry.name, isDir: entry.isDir,
+                            size: 56)
             Text(entry.name).font(.caption).lineLimit(2)
                 .multilineTextAlignment(.center)
         }
@@ -3699,8 +4553,9 @@ struct BookmarksSheet: View {
                         }
                     } label: {
                         HStack(spacing: 12) {
-                            Image(systemName: bookmark.isDir ? "folder" : "doc.text")
-                                .foregroundStyle(.blue)
+                            MJRFileIconView(name: bookmark.name,
+                                            isDir: bookmark.isDir,
+                                            size: 38)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(bookmark.name)
                                 Text(bookmark.path)
@@ -3773,7 +4628,13 @@ struct LegendView: View {
 
     func legend(_ safety: Safety, _ title: String, _ text: String) -> some View {
         HStack(alignment: .top, spacing: 12) {
-            Circle().fill(safetyColor(safety)).frame(width: 16, height: 16)
+            MJRIconTile(
+                systemName: safety == .green
+                    ? "checkmark.shield"
+                    : safety == .yellow
+                        ? "exclamationmark.shield"
+                        : "hand.raised",
+                accent: safetyColor(safety), size: 40)
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.headline)
                 Text(text).font(.subheadline).foregroundStyle(.secondary)

@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -47,36 +48,37 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.AttachFile
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Cloud
-import androidx.compose.material.icons.filled.Dns
-import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.PhotoCamera
-import androidx.compose.material.icons.filled.Videocam
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material.icons.automirrored.outlined.List
+import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.Terminal
-import androidx.compose.material.icons.filled.MoreHoriz
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.ThumbUp
-import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material3.AlertDialog
@@ -1802,17 +1804,25 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBack) {
-                Icon(Icons.Filled.ArrowBack, contentDescription = "Kembali")
+                Icon(Icons.Outlined.ArrowBack, contentDescription = "Kembali")
             }
             IconButton(onClick = { dialog = "history" }) {
-                Icon(Icons.Filled.History, contentDescription = "Riwayat")
+                Icon(Icons.Outlined.History, contentDescription = "Riwayat")
             }
+            MJRProviderTile(
+                settings.provider, aiPreset(settings).name, size = 36
+            )
+            Spacer(Modifier.width(8.dp))
             Column(
                 Modifier.weight(1f).clickable { dialog = "model" }
             ) {
                 Text(modelName, fontWeight = FontWeight.Bold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    MJRPlainIcon(
+                        Icons.Outlined.Dns, MJRAccent.Teal, size = 13
+                    )
+                    Spacer(Modifier.width(4.dp))
                     Box(Modifier.size(7.dp).background(Color(0xFF43A047),
                         CircleShape))
                     Spacer(Modifier.width(4.dp))
@@ -1826,36 +1836,47 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                 loadSession(AISession(serverId = server?.id ?: "",
                     serverName = server?.name ?: "", model = settings.model))
             }) {
-                Icon(Icons.Filled.Edit, contentDescription = "New Chat")
+                Icon(
+                    Icons.Outlined.ChatBubbleOutline,
+                    contentDescription = "New Chat"
+                )
             }
             Box {
                 var menuOpen by remember { mutableStateOf(false) }
                 IconButton(onClick = { menuOpen = true }) {
-                    Icon(Icons.Filled.MoreVert, contentDescription = "Menu")
+                    Icon(Icons.Outlined.MoreVert, contentDescription = "Menu")
                 }
                 DropdownMenu(expanded = menuOpen,
                     onDismissRequest = { menuOpen = false }) {
-                    DropdownMenuItem(text = { Text("New Chat") }, onClick = {
+                    DropdownMenuItem(
+leadingIcon = { MJRPlainIcon(Icons.Outlined.ChatBubbleOutline, MJRAccent.Purple) },text = { Text("New Chat") }, onClick = {
                         menuOpen = false
                         loadSession(AISession(serverId = server?.id ?: "",
                             serverName = server?.name ?: "",
                             model = settings.model))
                     })
-                    DropdownMenuItem(text = { Text("Open Chats") },
+                    DropdownMenuItem(
+leadingIcon = { MJRPlainIcon(Icons.Outlined.OpenInNew, MJRAccent.Blue) },text = { Text("Open Chats") },
                         onClick = { menuOpen = false; dialog = "history" })
-                    DropdownMenuItem(text = { Text("Chat History") },
+                    DropdownMenuItem(
+leadingIcon = { MJRPlainIcon(Icons.Outlined.History, MJRAccent.Purple) },text = { Text("Chat History") },
                         onClick = { menuOpen = false; dialog = "history" })
-                    DropdownMenuItem(text = { Text("Sent Messages") },
+                    DropdownMenuItem(
+leadingIcon = { MJRPlainIcon(Icons.Outlined.Send, MJRAccent.Teal) },text = { Text("Sent Messages") },
                         onClick = { menuOpen = false; dialog = "sent" })
                     HorizontalDivider()
-                    DropdownMenuItem(text = { Text("Model Settings") },
+                    DropdownMenuItem(
+leadingIcon = { MJRPlainIcon(Icons.Outlined.Settings, MJRAccent.Gray) },text = { Text("Model Settings") },
                         onClick = { menuOpen = false; dialog = "modelSettings" })
-                    DropdownMenuItem(text = { Text("Chat Settings") },
+                    DropdownMenuItem(
+leadingIcon = { MJRPlainIcon(Icons.Outlined.Settings, MJRAccent.Gray) },text = { Text("Chat Settings") },
                         onClick = { menuOpen = false; dialog = "chatSettings" })
-                    DropdownMenuItem(text = { Text("Skills") },
+                    DropdownMenuItem(
+leadingIcon = { MJRPlainIcon(Icons.Outlined.AutoAwesome, MJRAccent.Purple) },text = { Text("Skills") },
                         onClick = { menuOpen = false; dialog = "skills" })
                     HorizontalDivider()
                     DropdownMenuItem(
+leadingIcon = { MJRPlainIcon(Icons.Outlined.BarChart, MJRAccent.Purple) },
                         text = { Text("Token Usage chat ini: " +
                             aiUsageChipText(usage)) },
                         onClick = { menuOpen = false; dialog = "usage" })
@@ -1872,11 +1893,15 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         ) {
             if (items.isEmpty() && !running) {
                 item {
-                    Text("Tanya apa saja tentang ${server?.name ?: "server"} " +
-                        "— AI bisa menjalankan perintah lewat SFTP/Backend " +
-                        "dengan persetujuanmu.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 24.dp))
+                    MJREmptyState(
+                        "Mulai chat",
+                        Icons.Outlined.AutoAwesome,
+                        MJRAccent.Purple,
+                        "Tanya apa saja tentang " +
+                            "${server?.name ?: "server"} — AI bisa " +
+                            "menjalankan perintah lewat SFTP/Backend " +
+                            "dengan persetujuanmu."
+                    )
                 }
             }
             items(items.size, key = { items[it].id }) { idx ->
@@ -1945,9 +1970,19 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                 streamingReasoning.isEmpty()) {
                 item(key = "thinking") {
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        MJRPlainIcon(
+                            Icons.Outlined.AutoAwesome,
+                            MJRAccent.Purple,
+                            size = 16
+                        )
+                        Spacer(Modifier.width(6.dp))
                         repeat(3) {
                             Box(Modifier.size(7.dp)
-                                .background(Color(0xFF2E7CD6), CircleShape))
+                                .background(
+                                    MaterialTheme.colorScheme.onSurface
+                                        .copy(alpha = 0.55f),
+                                    CircleShape
+                                ))
                             Spacer(Modifier.width(4.dp))
                         }
                         Text("Thinking...",
@@ -1974,7 +2009,8 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                         for (att in attachments) {
                             Surface(
                                 shape = RoundedCornerShape(50),
-                                color = Color(0xFF0D8A8A).copy(alpha = 0.15f)
+                                color = MaterialTheme.colorScheme.onSurface
+                                    .copy(alpha = 0.06f)
                             ) {
                                 Row(
                                     Modifier.padding(horizontal = 10.dp,
@@ -1982,15 +2018,19 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                                     verticalAlignment =
                                         Alignment.CenterVertically
                                 ) {
-                                    Icon(
+                                    MJRPlainIcon(
                                         when (att.kind) {
-                                            "photo" -> Icons.Filled.Image
-                                            "video" -> Icons.Filled.Videocam
-                                            else -> Icons.Filled.AttachFile
+                                            "photo" -> Icons.Outlined.Image
+                                            "video" -> Icons.Outlined.Videocam
+                                            else -> Icons.Outlined.AttachFile
                                         },
-                                        contentDescription = null,
-                                        tint = Color(0xFF0D8A8A),
-                                        modifier = Modifier.size(16.dp))
+                                        when (att.kind) {
+                                            "photo" -> MJRAccent.Green
+                                            "video" -> MJRAccent.Purple
+                                            else -> MJRAccent.Blue
+                                        },
+                                        size = 16
+                                    )
                                     Spacer(Modifier.width(6.dp))
                                     Column {
                                         Text(att.name, maxLines = 1,
@@ -2007,7 +2047,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                                         onClick = { attachments.remove(att) },
                                         modifier = Modifier.size(24.dp)
                                     ) {
-                                        Icon(Icons.Filled.Close,
+                                        Icon(Icons.Outlined.Close,
                                             contentDescription = "Hapus lampiran",
                                             modifier = Modifier.size(16.dp))
                                     }
@@ -2015,6 +2055,12 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                             }
                         }
                         if (uploading) {
+                            MJRPlainIcon(
+                                Icons.Outlined.Upload,
+                                MJRAccent.Blue,
+                                size = 15
+                            )
+                            Spacer(Modifier.width(5.dp))
                             Text("Mengupload ke AI workdir…",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme
@@ -2028,6 +2074,12 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                     placeholder = {
                         Text("Ask about ${server?.name ?: "server"}...")
                     },
+                    leadingIcon = {
+                        MJRPlainIcon(
+                            Icons.Outlined.AutoAwesome,
+                            MJRAccent.Purple
+                        )
+                    },
                     modifier = Modifier.fillMaxWidth(),
                     maxLines = 5
                 )
@@ -2039,7 +2091,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     IconButton(onClick = { dialog = "attach" }) {
-                        Icon(Icons.Filled.Add,
+                        Icon(Icons.Outlined.Add,
                             contentDescription = "Lampiran")
                     }
                     Row(
@@ -2069,51 +2121,65 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                         AIChip("/") { slashOpen = true }
                         DropdownMenu(expanded = slashOpen,
                             onDismissRequest = { slashOpen = false }) {
-                            DropdownMenuItem(text = { Text("/new — chat baru") },
+                            DropdownMenuItem(
+leadingIcon = { MJRPlainIcon(Icons.Outlined.ChatBubbleOutline, MJRAccent.Purple) },text = { Text("/new — chat baru") },
                                 onClick = { slashOpen = false; send("/new") })
                             DropdownMenuItem(
+leadingIcon = { MJRPlainIcon(Icons.Outlined.FormatListBulleted, MJRAccent.Indigo) },
                                 text = { Text("/plan — mode rencana") },
                                 onClick = { slashOpen = false; send("/plan") })
                             DropdownMenuItem(
+leadingIcon = { MJRPlainIcon(Icons.Outlined.Memory, MJRAccent.Purple) },
                                 text = { Text("/model — pilih model") },
                                 onClick = { slashOpen = false; dialog = "model" })
                             DropdownMenuItem(
+leadingIcon = { MJRPlainIcon(Icons.Outlined.AutoAwesome, MJRAccent.Purple) },
                                 text = { Text("/skills — kelola skills") },
                                 onClick = { slashOpen = false; dialog = "skills" })
                             DropdownMenuItem(
+leadingIcon = { MJRPlainIcon(Icons.Outlined.BarChart, MJRAccent.Purple) },
                                 text = { Text("/usage — token usage") },
                                 onClick = { slashOpen = false; dialog = "usage" })
                         }
                     }
-                    AIChip("Plan", active = planMode) {
+                    AIChip("Plan", active = planMode,
+                        icon = Icons.Outlined.FormatListBulleted,
+                        accent = MJRAccent.Indigo) {
                         planMode = !planMode
                     }
                     AIChip(
                         if (activeSkills().isEmpty()) "Skills"
                         else "Skills ${activeSkills().size}: " +
                             activeSkills().joinToString(", ") { it.name },
-                        active = activeSkills().isNotEmpty()) {
+                        active = activeSkills().isNotEmpty(),
+                        icon = Icons.Outlined.AutoAwesome,
+                        accent = MJRAccent.Purple) {
                         dialog = "skills"
                     }
                     Box {
                         var serverOpen by remember { mutableStateOf(false) }
                         Surface(
                             shape = RoundedCornerShape(50),
-                            color = Color(0xFF0D8A8A).copy(alpha = 0.18f),
+                            color = MaterialTheme.colorScheme
+                                .surfaceVariant,
                             modifier = Modifier.clickable { serverOpen = true }
                         ) {
                             Row(
                                 Modifier.padding(horizontal = 12.dp,
                                     vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement =
+                                    Arrangement.spacedBy(5.dp)
                             ) {
+                                MJRPlainIcon(
+                                    Icons.Outlined.Dns, MJRAccent.Teal,
+                                    size = 16
+                                )
                                 Text(server?.name ?: "Pilih server",
-                                    color = Color(0xFF0D8A8A),
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1)
-                                Icon(Icons.Filled.KeyboardArrowDown,
+                                Icon(Icons.Outlined.KeyboardArrowDown,
                                     contentDescription = null,
-                                    tint = Color(0xFF0D8A8A),
                                     modifier = Modifier.size(16.dp))
                             }
                         }
@@ -2121,6 +2187,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                             onDismissRequest = { serverOpen = false }) {
                             if (store.profiles.isEmpty()) {
                                 DropdownMenuItem(
+leadingIcon = { MJRPlainIcon(Icons.Outlined.Dns, MJRAccent.Teal) },
                                     text = { Text("Belum ada profil server") },
                                     onClick = { serverOpen = false })
                             }
@@ -2129,8 +2196,17 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                                     text = { Text(profile.name) },
                                     leadingIcon = {
                                         if (profile.id == server?.id) {
-                                            Icon(Icons.Filled.Check,
+                                            Icon(Icons.Outlined.Check,
                                                 contentDescription = null)
+                                        } else {
+                                            MJRPlainIcon(
+                                                mjrProfileIconSpec(
+                                                    profile.type
+                                                ).first,
+                                                mjrProfileIconSpec(
+                                                    profile.type
+                                                ).second
+                                            )
                                         }
                                     },
                                     onClick = {
@@ -2140,7 +2216,9 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                             }
                         }
                     }
-                    AIChip(aiUsageChipText(usage)) { dialog = "usage" }
+                    AIChip(aiUsageChipText(usage),
+                        icon = Icons.Outlined.BarChart,
+                        accent = MJRAccent.Purple) { dialog = "usage" }
                     }
                     if (running) {
                         IconButton(onClick = {
@@ -2148,8 +2226,11 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                             browser.cancel()
                             job?.cancel()
                         }) {
-                            Icon(Icons.Filled.Stop, contentDescription = "Stop",
-                                tint = Color(0xFF2E7CD6))
+                            Icon(
+                                Icons.Filled.Stop,
+                                contentDescription = "Stop",
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
                         }
                     } else {
                         val canSend = !uploading &&
@@ -2157,13 +2238,35 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                         IconButton(
                             onClick = { val t = input; input = ""; send(t) },
                             enabled = canSend,
-                            modifier = Modifier.background(
-                                if (canSend) Color(0xFF2E7CD6)
-                                else Color(0xFFB9C4D0), CircleShape)
+                            modifier = Modifier.border(
+                                1.dp,
+                                MaterialTheme.colorScheme.onSurface.copy(
+                                    alpha = if (canSend) 0.45f else 0.15f
+                                ),
+                                CircleShape
+                            )
                         ) {
-                            Icon(Icons.AutoMirrored.Filled.Send,
-                                contentDescription = "Kirim",
-                                tint = Color.White)
+                            Box(contentAlignment = Alignment.BottomEnd) {
+                                Icon(
+                                    Icons.Outlined.Send,
+                                    contentDescription = "Kirim",
+                                    tint = if (canSend) {
+                                        MaterialTheme.colorScheme.onSurface
+                                    } else {
+                                        MaterialTheme.colorScheme
+                                            .onSurfaceVariant
+                                    }
+                                )
+                                if (canSend) {
+                                    Box(
+                                        Modifier.size(6.dp)
+                                            .background(
+                                                MJRAccent.Purple,
+                                                CircleShape
+                                            )
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -2174,7 +2277,16 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
     approval?.let { (toolName, script, deferred) ->
         AlertDialog(
             onDismissRequest = { deferred.complete(false) },
-            title = { Text(when (toolName) {
+            title = {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    MJRPlainIcon(
+                        mjrToolIconSpec(toolName).first,
+                        mjrToolIconSpec(toolName).second
+                    )
+                    Text(when (toolName) {
                 "web_search" -> "Search the web?"
                 "web_fetch" -> "Fetch this URL?"
                 "browser_action" -> "Browser action?"
@@ -2183,13 +2295,32 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                 "plesk_action" -> "Plesk action?"
                 "cloudflare_action" -> "Cloudflare action?"
                 else -> "Run this command?"
-            }) },
+                    })
+                }
+            },
             text = {
                 Column {
-                    Text(if (toolName.startsWith("web_") ||
-                            toolName == "browser_action")
-                            "Browser (dari HP)" else server?.name ?: "-",
-                        fontWeight = FontWeight.Bold)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        MJRPlainIcon(
+                            if (toolName.startsWith("web_") ||
+                                toolName == "browser_action"
+                            ) {
+                                Icons.Outlined.Language
+                            } else {
+                                Icons.Outlined.Dns
+                            },
+                            MJRAccent.Teal,
+                            size = 15
+                        )
+                        Text(if (toolName.startsWith("web_") ||
+                                toolName == "browser_action")
+                                "Browser (dari HP)"
+                            else server?.name ?: "-",
+                            fontWeight = FontWeight.Bold)
+                    }
                     Spacer(Modifier.height(8.dp))
                     Text(script, fontFamily = FontFamily.Monospace,
                         style = MaterialTheme.typography.bodySmall)
@@ -2209,6 +2340,12 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
             confirmButton = {
                 Column(horizontalAlignment = Alignment.End) {
                     Button(onClick = { deferred.complete(true) }) {
+                        Icon(
+                            Icons.Outlined.PlayCircle,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
                         Text(if (toolName == "run_script")
                             "Run (tanya setiap kali)"
                             else "Jalankan (tanya setiap kali)")
@@ -2219,11 +2356,25 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                                 settings.alwaysAllowedTools + toolName
                         }
                         deferred.complete(true)
-                    }) { Text("Selalu izinkan tool ini ($toolName)") }
+                    }) {
+                        Icon(
+                            Icons.Outlined.VerifiedUser,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Selalu izinkan tool ini ($toolName)")
+                    }
                 }
             },
             dismissButton = {
                 TextButton(onClick = { deferred.complete(false) }) {
+                    Icon(
+                        Icons.Outlined.Close,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
                     Text("Cancel")
                 }
             }
@@ -2235,7 +2386,15 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
     editTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { editTarget = null },
-            title = { Text("Edit pesan") },
+            title = {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    MJRPlainIcon(Icons.Outlined.Edit, MJRAccent.Blue)
+                    Text("Edit pesan")
+                }
+            },
             text = {
                 Column(verticalArrangement =
                     Arrangement.spacedBy(10.dp)) {
@@ -2248,6 +2407,12 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                     OutlinedTextField(
                         value = editText,
                         onValueChange = { editText = it },
+                        leadingIcon = {
+                            MJRPlainIcon(
+                                Icons.Outlined.ChatBubbleOutline,
+                                MJRAccent.Purple
+                            )
+                        },
                         minLines = 3,
                         modifier = Modifier.fillMaxWidth())
                 }
@@ -2260,6 +2425,12 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                         editAndResend(target.first, edited)
                     },
                     enabled = editText.isNotBlank() && !running) {
+                    Icon(
+                        Icons.Outlined.Send,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
                     Text("Kirim ulang")
                 }
             },
@@ -2288,30 +2459,38 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         }) { dialog = "" }
         "attach" -> AlertDialog(
             onDismissRequest = { dialog = "" },
-            title = { Text("Lampiran") },
+            title = {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    MJRPlainIcon(Icons.Outlined.Warning, MJRAccent.Red)
+                    Text("Lampiran")
+                }
+            },
             text = {
                 Column {
-                    AIAttachRow(Icons.Filled.AttachFile, Color(0xFF2E7CD6),
+                    AIAttachRow(Icons.Outlined.Description, MJRAccent.Blue,
                         "File", "Copy a file into the AI workdir") {
                         dialog = ""
                         fileLauncher.launch(arrayOf("*/*"))
                     }
-                    AIAttachRow(Icons.Filled.Image, Color(0xFF43A047),
+                    AIAttachRow(Icons.Outlined.Image, MJRAccent.Green,
                         "Photo", "Choose an image from Photos") {
                         dialog = ""
                         photoLauncher.launch("image/*")
                     }
-                    AIAttachRow(Icons.Filled.Videocam, Color(0xFF8E24AA),
+                    AIAttachRow(Icons.Outlined.Videocam, MJRAccent.Purple,
                         "Video", "Choose a video from Photos") {
                         dialog = ""
                         videoLauncher.launch("video/*")
                     }
-                    AIAttachRow(Icons.Filled.PhotoCamera, Color(0xFFFB8C00),
+                    AIAttachRow(Icons.Outlined.PhotoCamera, MJRAccent.Orange,
                         "Camera", "Take a photo") {
                         dialog = ""
                         cameraPhotoLauncher.launch(null)
                     }
-                    AIAttachRow(Icons.Filled.Videocam, Color(0xFFFB8C00),
+                    AIAttachRow(Icons.Outlined.Videocam, MJRAccent.Orange,
                         "Camera Video", "Record a video") {
                         dialog = ""
                         val values = ContentValues().apply {
@@ -2331,7 +2510,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                         }
                     }
                     HorizontalDivider(Modifier.padding(vertical = 6.dp))
-                    AIAttachRow(Icons.Filled.Edit, Color(0xFF0D8A8A),
+                    AIAttachRow(Icons.Outlined.ChatBubbleOutline, MJRAccent.Teal,
                         "Sent Messages",
                         "Reuse a message you sent before") {
                         dialog = "sent"
@@ -2383,11 +2562,7 @@ private fun AIAttachRow(
             .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Surface(shape = RoundedCornerShape(12.dp),
-            color = color.copy(alpha = 0.18f)) {
-            Icon(icon, contentDescription = null, tint = color,
-                modifier = Modifier.padding(10.dp).size(24.dp))
-        }
+        MJRIconTile(icon, color, size = 44)
         Spacer(Modifier.width(14.dp))
         Column {
             Text(title, fontWeight = FontWeight.Bold)
@@ -2399,18 +2574,38 @@ private fun AIAttachRow(
 }
 
 @Composable
-private fun AIChip(text: String, active: Boolean = false,
-                   onClick: () -> Unit) {
+private fun AIChip(
+    text: String, active: Boolean = false,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    accent: Color = MJRAccent.Purple,
+    onClick: () -> Unit
+) {
     Surface(
         shape = RoundedCornerShape(50),
-        color = if (active) Color(0xFF2E7CD6)
-            else MaterialTheme.colorScheme.surfaceVariant,
+        color = if (active) {
+            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant
+        },
+        border = androidx.compose.foundation.BorderStroke(
+            1.dp,
+            MaterialTheme.colorScheme.onSurface.copy(
+                alpha = if (active) 0.45f else 0.12f
+            )
+        ),
         modifier = Modifier.clickable(onClick = onClick)
     ) {
-        Text(text,
-            color = if (active) Color.White
-                else MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+        Row(
+            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            if (icon != null) {
+                MJRPlainIcon(icon, accent, size = 16)
+            }
+            Text(text,
+                color = MaterialTheme.colorScheme.onSurface)
+        }
     }
 }
 
@@ -2467,8 +2662,15 @@ private fun AIItemRow(item: AIItem,
                                 Text(if (userExpanded) "Sembunyikan"
                                      else "Lihat selengkapnya",
                                     fontWeight = FontWeight.SemiBold)
-                                Text(if (userExpanded) " ⌃" else " ⌄",
-                                    fontWeight = FontWeight.Bold)
+                                Icon(
+                                    if (userExpanded) {
+                                        Icons.Outlined.KeyboardArrowUp
+                                    } else {
+                                        Icons.Outlined.KeyboardArrowDown
+                                    },
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
                             }
                         }
                     }
@@ -2477,6 +2679,7 @@ private fun AIItemRow(item: AIItem,
                     onDismissRequest = { userMenu = false }) {
                     if (onEdit != null) {
                         DropdownMenuItem(
+leadingIcon = { MJRPlainIcon(Icons.Outlined.Edit, MJRAccent.Blue) },
                             text = { Text("Edit pesan") },
                             enabled = actionsEnabled,
                             onClick = {
@@ -2485,6 +2688,7 @@ private fun AIItemRow(item: AIItem,
                             })
                     }
                     DropdownMenuItem(
+leadingIcon = { MJRPlainIcon(Icons.Outlined.ContentCopy, MJRAccent.Gray) },
                         text = { Text("Salin") },
                         onClick = {
                             userMenu = false
@@ -2496,6 +2700,7 @@ private fun AIItemRow(item: AIItem,
                         })
                     for (emoji in AI_REACTION_EMOJIS) {
                         DropdownMenuItem(
+leadingIcon = { MJRPlainIcon(Icons.Outlined.SentimentSatisfied, MJRAccent.Amber) },
                             text = { Text("Reaksi $emoji") },
                             onClick = {
                                 userMenu = false
@@ -2506,6 +2711,7 @@ private fun AIItemRow(item: AIItem,
                     }
                     if (item.reaction.isNotEmpty()) {
                         DropdownMenuItem(
+leadingIcon = { MJRPlainIcon(Icons.Outlined.Delete, MJRAccent.Red) },
                             text = { Text("Hapus reaksi") },
                             onClick = {
                                 userMenu = false
@@ -2521,7 +2727,7 @@ private fun AIItemRow(item: AIItem,
                         IconButton(onClick = onEdit,
                             enabled = actionsEnabled,
                             modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Filled.Edit,
+                            Icon(Icons.Outlined.Edit,
                                 contentDescription = "Edit pesan",
                                 tint = MaterialTheme.colorScheme
                                     .onSurfaceVariant,
@@ -2544,7 +2750,17 @@ private fun AIItemRow(item: AIItem,
             modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(11.dp),
                 verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                Text(item.text, color = Color(0xFFD64545))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    MJRPlainIcon(Icons.Outlined.Warning, MJRAccent.Red)
+                    Text(
+                        item.text,
+                        color = Color(0xFFD64545),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
                 if (onRetry != null || onEdit != null) {
                     Row(horizontalArrangement =
                         Arrangement.spacedBy(8.dp),
@@ -2553,7 +2769,7 @@ private fun AIItemRow(item: AIItem,
                         if (onRetry != null) {
                             Button(onClick = onRetry,
                                 enabled = actionsEnabled) {
-                                Icon(Icons.Filled.Refresh,
+                                Icon(Icons.Outlined.Refresh,
                                     contentDescription = null,
                                     modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
@@ -2563,7 +2779,7 @@ private fun AIItemRow(item: AIItem,
                         if (onEdit != null) {
                             TextButton(onClick = onEdit,
                                 enabled = actionsEnabled) {
-                                Icon(Icons.Filled.Edit,
+                                Icon(Icons.Outlined.Edit,
                                     contentDescription = null,
                                     tint = Color(0xFFD64545),
                                     modifier = Modifier.size(16.dp))
@@ -2694,7 +2910,7 @@ private fun AIAssistantActionBar(
     var copied by remember(item.id) { mutableStateOf(false) }
     var menuOpen by remember(item.id) { mutableStateOf(false) }
     val gray = MaterialTheme.colorScheme.onSurfaceVariant
-    val blue = MaterialTheme.colorScheme.primary
+    val blue = MaterialTheme.colorScheme.onSurface
     fun copyText() {
         val cm = context.getSystemService(
             Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -2710,8 +2926,8 @@ private fun AIAssistantActionBar(
     Row(verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = { copyText() },
             modifier = Modifier.size(32.dp)) {
-            Icon(if (copied) Icons.Filled.Check
-                 else Icons.Filled.ContentCopy,
+            Icon(if (copied) Icons.Outlined.Check
+                 else Icons.Outlined.ContentCopy,
                 contentDescription = "Salin jawaban",
                 tint = if (copied) blue else gray,
                 modifier = Modifier.size(18.dp))
@@ -2745,7 +2961,7 @@ private fun AIAssistantActionBar(
             onClick = { AISpeaker.toggle(context, item.id, item.text) },
             modifier = Modifier.size(32.dp)) {
             Icon(if (speaking) Icons.Filled.Stop
-                 else Icons.Filled.VolumeUp,
+                 else Icons.Outlined.VolumeUp,
                 contentDescription = if (speaking)
                     "Berhenti membaca" else "Dengarkan jawaban",
                 tint = if (speaking) blue else gray,
@@ -2761,14 +2977,14 @@ private fun AIAssistantActionBar(
                     Intent.createChooser(send, "Bagikan jawaban"))
             },
             modifier = Modifier.size(32.dp)) {
-            Icon(Icons.Filled.Share,
+            Icon(Icons.Outlined.Share,
                 contentDescription = "Bagikan jawaban",
                 tint = gray, modifier = Modifier.size(18.dp))
         }
         Box {
             IconButton(onClick = { menuOpen = true },
                 modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Filled.MoreHoriz,
+                Icon(Icons.Outlined.MoreHoriz,
                     contentDescription = "Menu jawaban",
                     tint = gray, modifier = Modifier.size(18.dp))
             }
@@ -2776,6 +2992,7 @@ private fun AIAssistantActionBar(
                 onDismissRequest = { menuOpen = false }) {
                 for (emoji in AI_REACTION_EMOJIS) {
                     DropdownMenuItem(
+leadingIcon = { MJRPlainIcon(Icons.Outlined.SentimentSatisfied, MJRAccent.Amber) },
                         text = {
                             Text(if (item.reaction == emoji)
                                 "Reaksi $emoji ✓" else "Reaksi $emoji")
@@ -2789,6 +3006,7 @@ private fun AIAssistantActionBar(
                 }
                 if (item.reaction.isNotEmpty()) {
                     DropdownMenuItem(
+leadingIcon = { MJRPlainIcon(Icons.Outlined.Delete, MJRAccent.Red) },
                         text = { Text("Hapus reaksi") },
                         onClick = {
                             menuOpen = false
@@ -2798,6 +3016,7 @@ private fun AIAssistantActionBar(
                 HorizontalDivider()
                 if (onRegenerate != null) {
                     DropdownMenuItem(
+leadingIcon = { MJRPlainIcon(Icons.Outlined.Refresh, MJRAccent.Gray) },
                         text = { Text("Buat ulang jawaban") },
                         onClick = {
                             menuOpen = false
@@ -2805,12 +3024,14 @@ private fun AIAssistantActionBar(
                         })
                 }
                 DropdownMenuItem(
+leadingIcon = { MJRPlainIcon(Icons.Outlined.ContentCopy, MJRAccent.Gray) },
                     text = { Text("Salin markdown") },
                     onClick = {
                         menuOpen = false
                         copyText()
                     })
                 DropdownMenuItem(
+leadingIcon = { MJRPlainIcon(Icons.Outlined.IosShare, MJRAccent.Indigo) },
                     text = { Text("Ekspor .md") },
                     onClick = {
                         menuOpen = false
@@ -2849,7 +3070,7 @@ private fun AIAssistantActionBar(
         if (onRegenerate != null) {
             IconButton(onClick = onRegenerate,
                 modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Filled.Refresh,
+                Icon(Icons.Outlined.Refresh,
                     contentDescription =
                         "Kirim ulang, buat ulang jawaban",
                     tint = gray, modifier = Modifier.size(18.dp))
@@ -2880,13 +3101,18 @@ private fun AIReasoningView(text: String, duration: Double,
             Row(Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                MJRPlainIcon(
+                    Icons.Outlined.Psychology,
+                    MJRAccent.Purple,
+                    size = 15
+                )
                 Text(label,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Icon(
-                    if (expanded) Icons.Filled.KeyboardArrowDown
-                    else Icons.Filled.KeyboardArrowRight,
+                    if (expanded) Icons.Outlined.KeyboardArrowDown
+                    else Icons.Outlined.KeyboardArrowRight,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(16.dp))
@@ -2990,15 +3216,8 @@ private fun AIToolCard(item: AIItem, liveState: String) {
                 Box(Modifier.size(11.dp).background(
                     Color(0xFF28C840), CircleShape))
                 Spacer(Modifier.width(12.dp))
-                Icon(when (item.tool) {
-                    "web_search" -> Icons.Filled.Search
-                    "web_fetch" -> Icons.Filled.Language
-                    "browser_action" -> Icons.Filled.Language
-                    "cpanel_action", "directadmin_action",
-                    "plesk_action" -> Icons.Filled.Dns
-                    "cloudflare_action" -> Icons.Filled.Cloud
-                    else -> Icons.Filled.Terminal
-                }, contentDescription = null,
+                Icon(
+                    mjrToolIconSpec(item.tool ?: "run_script").first, contentDescription = null,
                     tint = Color.White.copy(alpha = 0.75f),
                     modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
@@ -3014,10 +3233,10 @@ private fun AIToolCard(item: AIItem, liveState: String) {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(when {
-                            liveState == "waiting" -> Icons.Filled.History
-                            liveState == "running" -> Icons.Filled.Terminal
-                            item.state == "done" -> Icons.Filled.Check
-                            else -> Icons.Filled.Close
+                            liveState == "waiting" -> Icons.Outlined.Schedule
+                            liveState == "running" -> Icons.Outlined.Terminal
+                            item.state == "done" -> Icons.Outlined.Check
+                            else -> Icons.Outlined.Close
                         }, contentDescription = null, tint = statusColor,
                             modifier = Modifier.size(12.dp))
                         Spacer(Modifier.width(4.dp))
@@ -3069,7 +3288,7 @@ private fun AIToolCard(item: AIItem, liveState: String) {
                     .padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.AutoMirrored.Filled.List,
+                Icon(Icons.Outlined.FormatListBulleted,
                     contentDescription = null,
                     tint = Color.White.copy(alpha = 0.65f),
                     modifier = Modifier.size(16.dp))
@@ -3082,8 +3301,8 @@ private fun AIToolCard(item: AIItem, liveState: String) {
                     color = Color.White.copy(alpha = 0.5f),
                     style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.weight(1f))
-                Icon(if (expanded) Icons.Filled.KeyboardArrowDown
-                    else Icons.Filled.KeyboardArrowRight,
+                Icon(if (expanded) Icons.Outlined.KeyboardArrowDown
+                    else Icons.Outlined.KeyboardArrowRight,
                     contentDescription = null,
                     tint = Color.White.copy(alpha = 0.65f),
                     modifier = Modifier.size(18.dp))
@@ -3097,8 +3316,8 @@ private fun AIToolCard(item: AIItem, liveState: String) {
                         item.output.ifEmpty { item.script }))
                     copied = true
                 }) {
-                    Icon(if (copied) Icons.Filled.Check
-                        else Icons.Filled.ContentCopy,
+                    Icon(if (copied) Icons.Outlined.Check
+                        else Icons.Outlined.ContentCopy,
                         contentDescription = null,
                         tint = Color.White,
                         modifier = Modifier.size(15.dp))
@@ -3122,8 +3341,19 @@ private fun AIModelPopup(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("${aiPreset(settings).name} · " +
-            settings.providerHost) },
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                MJRProviderTile(
+                    settings.provider, aiPreset(settings).name,
+                    size = 36
+                )
+                Text("${aiPreset(settings).name} · " +
+                    settings.providerHost)
+            }
+        },
         text = {
             Column {
                 for (name in settings.models) {
@@ -3133,31 +3363,48 @@ private fun AIModelPopup(
                             .padding(vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (name == current) {
-                            Icon(Icons.Filled.Check, contentDescription = null,
-                                tint = Color(0xFF2E7CD6))
-                        } else {
-                            Spacer(Modifier.width(24.dp))
-                        }
+                        MJRPlainIcon(
+                            Icons.Outlined.Memory, MJRAccent.Purple
+                        )
                         Spacer(Modifier.width(8.dp))
-                        Text(name)
+                        Text(name, Modifier.weight(1f))
+                        if (name == current) {
+                            Icon(Icons.Outlined.Check,
+                                contentDescription = "Model aktif",
+                                tint = MaterialTheme.colorScheme.onSurface)
+                        }
                     }
                 }
                 HorizontalDivider()
                 Box {
                     var open by remember { mutableStateOf(false) }
                     TextButton(onClick = { open = true }) {
+                        MJRPlainIcon(Icons.Outlined.Dns, MJRAccent.Teal)
+                        Spacer(Modifier.width(6.dp))
                         Text("Target Server: $serverName")
                     }
                     DropdownMenu(expanded = open,
                         onDismissRequest = { open = false }) {
                         for (profile in profiles) {
-                            DropdownMenuItem(text = { Text(profile.name) },
+                            DropdownMenuItem(
+                                leadingIcon = {
+                                    MJRPlainIcon(
+                                        mjrProfileIconSpec(profile.type)
+                                            .first,
+                                        mjrProfileIconSpec(profile.type)
+                                            .second
+                                    )
+                                },
+                                text = { Text(profile.name) },
                                 onClick = { onServer(profile); open = false })
                         }
                     }
                 }
-                TextButton(onClick = onSettings) { Text("Model Settings") }
+                TextButton(onClick = onSettings) {
+                    MJRPlainIcon(Icons.Outlined.Tune, MJRAccent.Gray)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Model Settings")
+                }
             }
         },
         confirmButton = {
@@ -3178,7 +3425,15 @@ private fun AIHistoryDialog(
         text = {
             LazyColumn {
                 if (sessions.isEmpty()) {
-                    item { Text("Belum ada chat tersimpan.") }
+                    item {
+                        MJREmptyState(
+                            title = "Belum ada chat tersimpan",
+                            icon = Icons.Outlined.History,
+                            accent = MJRAccent.Purple,
+                            message = "Chat yang kamu mulai akan "
+                                + "muncul di sini."
+                        )
+                    }
                 }
                 items(sessions, key = { it.id + refresh }) { session ->
                     Row(
@@ -3187,6 +3442,11 @@ private fun AIHistoryDialog(
                             .padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        MJRIconTile(
+                            Icons.Outlined.ChatBubbleOutline,
+                            MJRAccent.Purple, size = 38
+                        )
+                        Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
                             Text(session.title, maxLines = 1,
                                 overflow = TextOverflow.Ellipsis)
@@ -3198,7 +3458,7 @@ private fun AIHistoryDialog(
                         IconButton(onClick = {
                             onDelete(session); refresh++
                         }) {
-                            Icon(Icons.Filled.Delete,
+                            Icon(Icons.Outlined.Delete,
                                 contentDescription = "Hapus")
                         }
                     }
@@ -3224,16 +3484,37 @@ private fun AISentDialog(sessions: List<AISession>,
         text = {
             LazyColumn {
                 if (sent.isEmpty()) {
-                    item { Text("Belum ada pesan terkirim.") }
+                    item {
+                        MJREmptyState(
+                            title = "Belum ada pesan terkirim",
+                            icon = Icons.Outlined.Send,
+                            accent = MJRAccent.Teal,
+                            message = "Pesan yang pernah kamu "
+                                + "kirim bisa dipakai ulang "
+                                + "dari sini."
+                        )
+                    }
                 }
                 items(sent) { pair ->
-                    Column(Modifier.fillMaxWidth()
-                        .clickable { onPick(pair.second) }
-                        .padding(vertical = 6.dp)) {
-                        Text(pair.second)
-                        Text(pair.first,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clickable { onPick(pair.second) }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        MJRIconTile(
+                            Icons.Outlined.Send, MJRAccent.Teal,
+                            size = 38
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(pair.second)
+                            Text(pair.first,
+                                style = MaterialTheme.typography
+                                    .bodySmall,
+                                color = MaterialTheme.colorScheme
+                                    .onSurfaceVariant)
+                        }
                     }
                 }
             }
@@ -3289,7 +3570,12 @@ private fun AIModelSettingsDialog(
         title = { Text("Model Settings") },
         text = {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                item { Text("Provider", fontWeight = FontWeight.Bold) }
+                item {
+                    MJRSectionHeader(
+                        "Provider", Icons.Outlined.AutoAwesome,
+                        MJRAccent.Purple
+                    )
+                }
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         for (preset in AI_PROVIDERS) {
@@ -3299,15 +3585,17 @@ private fun AIModelSettingsDialog(
                                     .padding(vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                MJRProviderTile(
+                                    preset.id, preset.name, size = 36
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Text(preset.name, Modifier.weight(1f))
                                 if (preset.id == provider) {
-                                    Icon(Icons.Filled.Check,
-                                        contentDescription = null,
-                                        tint = Color(0xFF2E7CD6))
-                                } else {
-                                    Spacer(Modifier.width(24.dp))
+                                    Icon(Icons.Outlined.Check,
+                                        contentDescription =
+                                            "Provider aktif",
+                                        tint = MaterialTheme.colorScheme.onSurface)
                                 }
-                                Spacer(Modifier.width(8.dp))
-                                Text(preset.name)
                             }
                         }
                         Text(aiPreset(settings).note,
@@ -3318,7 +3606,7 @@ private fun AIModelSettingsDialog(
                 }
                 item {
                     OutlinedTextField(baseUrl, { baseUrl = it },
-                        label = { Text("Base URL") }, singleLine = true,
+                        label = { Text("Base URL") }, leadingIcon = { MJRPlainIcon(Icons.Outlined.Link, MJRAccent.Blue) }, singleLine = true,
                         modifier = Modifier.fillMaxWidth())
                 }
                 item {
@@ -3326,6 +3614,11 @@ private fun AIModelSettingsDialog(
                         label = {
                             Text(if (hasKey) "API Key (tersimpan, isi untuk ganti)"
                                 else "API Key")
+                        },
+                        leadingIcon = {
+                            MJRPlainIcon(
+                                Icons.Outlined.VpnKey, MJRAccent.Teal
+                            )
                         },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
@@ -3336,7 +3629,15 @@ private fun AIModelSettingsDialog(
                         Button(onClick = {
                             saveBasics()
                             status = "Tersimpan. Key hanya di penyimpanan terenkripsi."
-                        }) { Text("Simpan") }
+                        }) {
+                            Icon(
+                                Icons.Outlined.Check,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Simpan")
+                        }
                         Button(enabled = !loading, onClick = {
                             saveBasics()
                             loading = true
@@ -3359,7 +3660,15 @@ private fun AIModelSettingsDialog(
                                     loading = false
                                 }
                             }
-                        }) { Text(if (loading) "Memuat..." else "Muat model") }
+                        }) {
+                            Icon(
+                                Icons.Outlined.CloudDownload,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (loading) "Memuat..." else "Muat model")
+                        }
                     }
                 }
                 if (status.isNotBlank()) {
@@ -3369,7 +3678,12 @@ private fun AIModelSettingsDialog(
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                item { Text("Model aktif", fontWeight = FontWeight.Bold) }
+                item {
+                    MJRSectionHeader(
+                        "Model aktif", Icons.Outlined.Memory,
+                        MJRAccent.Purple
+                    )
+                }
                 items(models, key = { it }) { name ->
                     Row(
                         Modifier.fillMaxWidth()
@@ -3381,16 +3695,20 @@ private fun AIModelSettingsDialog(
                             .padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        MJRPlainIcon(
+                            Icons.Outlined.Memory, MJRAccent.Purple
+                        )
+                        Spacer(Modifier.width(8.dp))
                         Text(name, Modifier.weight(1f))
                         if (name == current) {
-                            Icon(Icons.Filled.Check, contentDescription = null,
-                                tint = Color(0xFF2E7CD6))
+                            Icon(Icons.Outlined.Check, contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurface)
                         }
                         IconButton(onClick = {
                             models = models.filter { it != name }
                             settings.models = models
                         }) {
-                            Icon(Icons.Filled.Delete,
+                            Icon(Icons.Outlined.Delete,
                                 contentDescription = "Hapus model")
                         }
                     }
@@ -3398,7 +3716,7 @@ private fun AIModelSettingsDialog(
                 item {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         OutlinedTextField(newModel, { newModel = it },
-                            label = { Text("Tambah model manual") },
+                            label = { Text("Tambah model manual") }, leadingIcon = { MJRPlainIcon(Icons.Outlined.AddCircle, MJRAccent.Green) },
                             singleLine = true, modifier = Modifier.weight(1f))
                         Spacer(Modifier.width(8.dp))
                         Button(onClick = {
@@ -3408,7 +3726,15 @@ private fun AIModelSettingsDialog(
                                 settings.models = models
                                 newModel = ""
                             }
-                        }) { Text("Tambah") }
+                        }) {
+                            Icon(
+                                Icons.Outlined.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Tambah")
+                        }
                     }
                 }
             }
@@ -3429,12 +3755,19 @@ private fun AIChatSettingsDialog(settings: AISettings, onDismiss: () -> Unit) {
         title = { Text("Chat Settings") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Persetujuan perintah", fontWeight = FontWeight.Bold)
+                MJRSectionHeader(
+                    "Persetujuan perintah",
+                    Icons.Outlined.VerifiedUser, MJRAccent.Green
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AIChip("Tanya dulu", active = mode == "ask") {
+                    AIChip("Tanya dulu", active = mode == "ask",
+                        icon = Icons.Outlined.VerifiedUser,
+                        accent = MJRAccent.Green) {
                         mode = "ask"; settings.approvalMode = "ask"
                     }
-                    AIChip("Gas sendiri", active = mode == "auto") {
+                    AIChip("Gas sendiri", active = mode == "auto",
+                        icon = Icons.Outlined.Bolt,
+                        accent = MJRAccent.Amber) {
                         mode = "auto"; settings.approvalMode = "auto"
                     }
                 }
@@ -3449,7 +3782,10 @@ private fun AIChatSettingsDialog(settings: AISettings, onDismiss: () -> Unit) {
                         "Selalu izinkan tool ini — berlaku per tool.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("Tool selalu diizinkan", fontWeight = FontWeight.Bold)
+                MJRSectionHeader(
+                    "Tool selalu diizinkan",
+                    Icons.Outlined.Construction, MJRAccent.Gray
+                )
                 if (alwaysAllowed.isEmpty()) {
                     Text("Belum ada. Semua tool ditanya setiap kali.",
                         style = MaterialTheme.typography.bodySmall,
@@ -3457,23 +3793,52 @@ private fun AIChatSettingsDialog(settings: AISettings, onDismiss: () -> Unit) {
                 } else {
                     for (tool in alwaysAllowed) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            MJRPlainIcon(
+                                mjrToolIconSpec(tool).first,
+                                mjrToolIconSpec(tool).second
+                            )
+                            Spacer(Modifier.width(8.dp))
                             Text(tool, Modifier.weight(1f),
                                 fontFamily = FontFamily.Monospace)
                             TextButton(onClick = {
                                 alwaysAllowed =
                                     alwaysAllowed.filter { it != tool }
                                 settings.alwaysAllowedTools = alwaysAllowed
-                            }) { Text("Cabut") }
+                            }) {
+                                Icon(
+                                    Icons.Outlined.Block,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Cabut")
+                            }
                         }
                     }
                     TextButton(onClick = {
                         alwaysAllowed = emptyList()
                         settings.alwaysAllowedTools = emptyList()
-                    }) { Text("Reset: tanya lagi semua tool") }
+                    }) {
+                        Icon(
+                            Icons.Outlined.RestartAlt,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Reset: tanya lagi semua tool")
+                    }
                 }
                 TextButton(onClick = {
                     settings.saveUsage(LongArray(7))
-                }) { Text("Reset Total Token Semua Chat") }
+                }) {
+                    Icon(
+                        Icons.Outlined.BarChart,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Reset Total Token Semua Chat")
+                }
             }
         },
         confirmButton = {
@@ -3513,13 +3878,22 @@ private fun AISkillsDialog(
                 }
                 if (skills.isEmpty()) {
                     item {
-                        Text("Belum ada skill. Tambah di bawah, mis. " +
-                            "\"Jawab singkat\".",
-                            style = MaterialTheme.typography.bodySmall)
+                        MJREmptyState(
+                            title = "Belum ada skill",
+                            icon = Icons.Outlined.AutoAwesome,
+                            accent = MJRAccent.Purple,
+                            message = "Tambah di bawah, mis. "
+                                + "\"Jawab singkat\"."
+                        )
                     }
                 }
                 items(skills, key = { it.id }) { skill ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        MJRIconTile(
+                            Icons.Outlined.AutoAwesome,
+                            MJRAccent.Purple, size = 38
+                        )
+                        Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
                             Text(skill.name, fontWeight = FontWeight.Bold)
                             Text(skill.instruction,
@@ -3532,13 +3906,25 @@ private fun AISkillsDialog(
                                     editName = skill.name
                                     editInstruction = skill.instruction
                                     editEnabled = skill.enabled
-                                }) { Text("Edit") }
+                                }) {
+                                    Icon(
+                                        Icons.Outlined.Edit,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Edit")
+                                }
                                 TextButton(onClick = {
                                     skills.removeAll { it.id == skill.id }
                                     activeIds.remove(skill.id)
                                     settings.saveSkills(skills)
                                     onActiveChange(activeIds.toList())
-                                }) { Text("Hapus") }
+                                }) {
+                                    Icon(Icons.Outlined.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Hapus")
+                                }
                             }
                         }
                         Switch(
@@ -3557,13 +3943,13 @@ private fun AISkillsDialog(
                 }
                 item {
                     OutlinedTextField(name, { name = it },
-                        label = { Text("Nama skill custom") },
+                        label = { Text("Nama skill custom") }, leadingIcon = { MJRPlainIcon(Icons.Outlined.Label, MJRAccent.Purple) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth())
                 }
                 item {
                     OutlinedTextField(instruction, { instruction = it },
-                        label = { Text("Instruksi") },
+                        label = { Text("Instruksi") }, leadingIcon = { MJRPlainIcon(Icons.Outlined.Article, MJRAccent.Indigo) },
                         modifier = Modifier.fillMaxWidth())
                 }
                 item {
@@ -3578,7 +3964,11 @@ private fun AISkillsDialog(
                             onActiveChange(activeIds.toList())
                             name = ""; instruction = ""
                         }
-                    }) { Text("Tambah") }
+                    }) {
+                        Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Tambah")
+                    }
                 }
             }
         },
@@ -3593,11 +3983,11 @@ private fun AISkillsDialog(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(editName, { editName = it },
-                        label = { Text("Nama") }, singleLine = true,
+                        label = { Text("Nama") }, leadingIcon = { MJRPlainIcon(Icons.Outlined.Label, MJRAccent.Blue) }, singleLine = true,
                         modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(editInstruction,
                         { editInstruction = it },
-                        label = { Text("Instruksi") },
+                        label = { Text("Instruksi") }, leadingIcon = { MJRPlainIcon(Icons.Outlined.Article, MJRAccent.Indigo) },
                         modifier = Modifier.fillMaxWidth())
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Enabled global (chat baru)",
@@ -3621,7 +4011,11 @@ private fun AISkillsDialog(
                         }
                     }
                     editing = null
-                }) { Text("Simpan") }
+                }) {
+                    Icon(Icons.Outlined.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Simpan")
+                }
             },
             dismissButton = {
                 TextButton(onClick = { editing = null }) {
@@ -3656,7 +4050,10 @@ private fun AIUsageDialog(
         title = { Text("Token Usage") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Chat ini", fontWeight = FontWeight.Bold)
+                MJRSectionHeader(
+                    "Chat ini", Icons.Outlined.ChatBubbleOutline,
+                    MJRAccent.Purple
+                )
                 if (usage[4] == 0L &&
                     (usage.size <= 6 || usage[6] == 0L)) {
                     Text("Belum ada data usage dari server untuk " +
@@ -3666,7 +4063,28 @@ private fun AIUsageDialog(
                             .onSurfaceVariant)
                 } else {
                     for ((label, value) in rows(usage)) {
-                        Row(Modifier.fillMaxWidth()) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            MJRPlainIcon(
+                                when (label) {
+                                    "Total" -> Icons.Outlined.Functions
+                                    "Input" ->
+                                        Icons.Outlined.ArrowDownward
+                                    "Cached Input" ->
+                                        Icons.Outlined.Storage
+                                    "Output" ->
+                                        Icons.Outlined.ArrowUpward
+                                    "Requests" ->
+                                        Icons.Outlined.SwapHoriz
+                                    "Konteks terakhir" ->
+                                        Icons.Outlined.Article
+                                    else -> Icons.Outlined.HelpOutline
+                                },
+                                MJRAccent.Purple, size = 18
+                            )
+                            Spacer(Modifier.width(8.dp))
                             Text(label, Modifier.weight(1f))
                             Text(value, color = MaterialTheme
                                 .colorScheme.onSurfaceVariant)
@@ -3674,9 +4092,29 @@ private fun AIUsageDialog(
                     }
                 }
                 HorizontalDivider()
-                Text("Semua chat", fontWeight = FontWeight.Bold)
+                MJRSectionHeader(
+                    "Semua chat", Icons.Outlined.Forum,
+                    MJRAccent.Indigo
+                )
                 for ((label, value) in rows(all)) {
-                    Row(Modifier.fillMaxWidth()) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        MJRPlainIcon(
+                            when (label) {
+                                "Total" -> Icons.Outlined.Functions
+                                "Input" -> Icons.Outlined.ArrowDownward
+                                "Cached Input" -> Icons.Outlined.Storage
+                                "Output" -> Icons.Outlined.ArrowUpward
+                                "Requests" -> Icons.Outlined.SwapHoriz
+                                "Konteks terakhir" ->
+                                    Icons.Outlined.Article
+                                else -> Icons.Outlined.HelpOutline
+                            },
+                            MJRAccent.Purple, size = 18
+                        )
+                        Spacer(Modifier.width(8.dp))
                         Text(label, Modifier.weight(1f))
                         Text(value, color = MaterialTheme
                             .colorScheme.onSurfaceVariant)

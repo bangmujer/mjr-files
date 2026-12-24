@@ -128,25 +128,39 @@ struct DiffSheet: View {
         NavigationStack {
             List {
                 Section {
-                    Text("\(hunks.count) blok perubahan. Centang blok yang jadi disimpan, yang tidak dicentang dibatalkan.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        MJRPlainIcon(
+                            systemName: "arrow.left.arrow.right",
+                            accent: MJRAccent.purple, size: 15)
+                        Text("\(hunks.count) blok perubahan. Centang blok yang jadi disimpan, yang tidak dicentang dibatalkan.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                     HStack {
-                        Button("Pilih semua") {
+                        Button {
                             accepted = Set(hunks.map(\.id))
+                        } label: {
+                            Label("Pilih semua",
+                                  systemImage: "checkmark.circle")
                         }
                         Spacer()
-                        Button("Batalkan semua") { accepted = [] }
+                        Button { accepted = [] } label: {
+                            Label("Batalkan semua",
+                                  systemImage: "xmark.circle")
+                        }
                     }
                 }
                 ForEach(hunks) { hunk in
                     Section {
-                        Toggle("Simpan blok ini", isOn: Binding(
+                        Toggle(isOn: Binding(
                             get: { accepted.contains(hunk.id) },
                             set: { on in
                                 if on { accepted.insert(hunk.id) }
                                 else { accepted.remove(hunk.id) }
-                            }))
+                            })) {
+                            Label("Simpan blok ini",
+                                  systemImage: "doc.text")
+                        }
                         if let before = hunk.contextBefore {
                             diffLine(" ", before, .secondary)
                         }
@@ -166,13 +180,19 @@ struct DiffSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Batal") { dismiss() }
+                    Button { dismiss() } label: {
+                        Label("Batal", systemImage: "xmark.circle")
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Simpan \(accepted.count)/\(hunks.count)") {
+                    Button {
+
                         onSave(DiffEngine.apply(old: old, new: new,
                                                 accepted: accepted))
                         dismiss()
+                    } label: {
+                        Label("Simpan \(accepted.count)/\(hunks.count)",
+                              systemImage: "square.and.arrow.down")
                     }
                     .disabled(accepted.isEmpty)
                 }
@@ -217,6 +237,11 @@ struct EditorView: View {
         VStack(spacing: 0) {
             if safetyFor(entry.path) != .green {
                 HStack {
+                    MJRPlainIcon(
+                        systemName: safetyFor(entry.path) == .red
+                            ? "hand.raised" : "exclamationmark.shield",
+                        accent: safetyColor(safetyFor(entry.path)),
+                        size: 15)
                     Circle().fill(safetyColor(safetyFor(entry.path)))
                         .frame(width: 10, height: 10)
                     Text(safetyFor(entry.path) == .red
@@ -230,12 +255,20 @@ struct EditorView: View {
             }
             if showFind {
                 HStack {
+                    MJRPlainIcon(systemName: "magnifyingglass",
+                                 accent: MJRAccent.blue, size: 15)
                     TextField("Cari", text: $find).textFieldStyle(.roundedBorder)
+                    MJRPlainIcon(
+                        systemName: "arrow.triangle.2.circlepath",
+                        accent: MJRAccent.purple, size: 15)
                     TextField("Ganti", text: $replace).textFieldStyle(.roundedBorder)
-                    Button("Semua") {
+                    Button {
+
                         if !find.isEmpty {
                             text = text.replacingOccurrences(of: find, with: replace)
                         }
+                    } label: {
+                        Label("Semua", systemImage: "checkmark.circle")
                     }
                 }
                 .padding(8)
@@ -243,11 +276,20 @@ struct EditorView: View {
             CodeEditorView(text: $text, fontSize: fontSize, wrap: wrap)
             symbolRow
             HStack {
+                MJRPlainIcon(systemName: "text.alignleft",
+                             accent: MJRAccent.gray, size: 13)
                 Text("Ln \(lineCol.0), Col \(lineCol.1)")
                 Spacer()
+                MJRPlainIcon(
+                    systemName: dirty ? "pencil.circle"
+                        : "checkmark.circle",
+                    accent: dirty ? MJRAccent.amber : MJRAccent.green,
+                    size: 13)
                 Circle().fill(dirty ? .orange : .green).frame(width: 8, height: 8)
                 Text(dirty ? "Belum disimpan" : "Tersimpan")
                 Spacer()
+                MJRPlainIcon(systemName: "character.cursor.ibeam",
+                             accent: MJRAccent.gray, size: 13)
                 Text("UTF-8")
             }
             .font(.caption)
@@ -259,25 +301,48 @@ struct EditorView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                Button("Done") { dismiss() }
+                Button { dismiss() } label: {
+                    Label("Done", systemImage: "checkmark.circle")
+                }
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Button(saving ? "Menyimpan…" : "Save") { showDiff = true }
-                    .disabled(!dirty || saving)
+                Button { showDiff = true } label: {
+                    Label(saving ? "Menyimpan…" : "Save",
+                          systemImage: "square.and.arrow.down")
+                }
+                .disabled(!dirty || saving)
                 Menu {
-                    Button("Pilih semua") {
+                    Button {
+
                         UIApplication.shared.sendAction(
                             #selector(UIResponder.selectAll(_:)),
                             to: nil, from: nil, for: nil)
+                    } label: {
+                        Label("Pilih semua",
+                              systemImage: "checkmark.circle")
                     }
-                    Button("Salin semua") {
+                    Button {
                         UIPasteboard.general.string = text
+                    } label: {
+                        Label("Salin semua", systemImage: "doc.on.doc")
                     }
-                    Button("Cari & ganti") { showFind.toggle() }
-                    Toggle("Wrap baris", isOn: $wrap)
-                    Button("Font +") { fontSize = min(22, fontSize + 1) }
-                    Button("Font −") { fontSize = max(10, fontSize - 1) }
-                } label: { Image(systemName: "ellipsis.circle") }
+                    Button { showFind.toggle() } label: {
+                        Label("Cari & ganti",
+                              systemImage: "magnifyingglass")
+                    }
+                    Toggle(isOn: $wrap) {
+                        Label("Wrap baris", systemImage: "text.alignleft")
+                    }
+                    Button { fontSize = min(22, fontSize + 1) } label: {
+                        Label("Font +", systemImage: "textformat.size.larger")
+                    }
+                    Button { fontSize = max(10, fontSize - 1) } label: {
+                        Label("Font −", systemImage: "textformat.size.smaller")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .accessibilityLabel("Menu editor")
+                }
             }
         }
         .sheet(isPresented: $showDiff) {
@@ -353,14 +418,42 @@ let quickCommands: [(String, String)] = [
     ("clear", "clear"),
 ]
 
+// Ikon Mono Ring per quick command terminal (chip + daftar
+// Terminal Settings memakai peta yang sama).
+func quickCommandIcon(_ name: String) -> (String, Color) {
+    switch name {
+    case "Status service": return ("gearshape", MJRAccent.blue)
+    case "who", "w": return ("person.2", MJRAccent.teal)
+    case "last": return ("clock", MJRAccent.gray)
+    case "Disk": return ("internaldrive", MJRAccent.orange)
+    case "Memori": return ("memorychip", MJRAccent.green)
+    case "Uptime": return ("clock.arrow.circlepath", MJRAccent.cyan)
+    case "Proses CPU": return ("cpu", MJRAccent.indigo)
+    case "Proses RAM": return ("chart.bar", MJRAccent.purple)
+    case "Port listen": return ("network", MJRAccent.cyan)
+    case "IP": return ("globe", MJRAccent.blue)
+    case "Log error": return ("list.bullet.rectangle", MJRAccent.red)
+    case "Isi home": return ("folder", MJRAccent.orange)
+    case "Cron": return ("calendar.badge.clock", MJRAccent.amber)
+    case "Versi OS": return ("info.circle", MJRAccent.gray)
+    case "Hostname": return ("server.rack", MJRAccent.teal)
+    case "Koneksi aktif":
+        return ("arrow.left.arrow.right", MJRAccent.pink)
+    case "Route": return ("arrow.triangle.branch", MJRAccent.indigo)
+    case "clear": return ("xmark.circle", MJRAccent.gray)
+    default: return ("terminal", MJRAccent.green)
+    }
+}
+
 struct EmptyAccountsView: View {
     let title: String
     var body: some View {
-        ContentUnavailableView {
-            Label(title, systemImage: "server.rack")
-        } description: {
-            Text("Belum ada akun SFTP/VPS. Tambah akun di tab SFTP lewat tombol +, lalu tab ini terisi otomatis.")
-        }
+        MJREmptyState(
+            title: title,
+            systemName: "server.rack",
+            accent: MJRAccent.teal,
+            message: "Belum ada akun SFTP/VPS. Tambah akun di tab "
+                + "SFTP lewat tombol +, lalu tab ini terisi otomatis.")
     }
 }
 
@@ -425,8 +518,10 @@ struct TerminalListView: View {
                     List {
                         Section {
                             if activeServers.isEmpty {
-                                Text("Belum ada sesi aktif")
-                                    .font(.caption).foregroundStyle(.secondary)
+                                Label("Belum ada sesi aktif",
+                                      systemImage: "terminal")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                             }
                             if !closeMessage.isEmpty {
                                 Text(closeMessage)
@@ -456,7 +551,9 @@ struct TerminalListView: View {
                             }
                         } header: {
                             HStack(spacing: 6) {
-                                Circle().fill(.green).frame(width: 8, height: 8)
+                                MJRPlainIcon(systemName: "terminal",
+                                             accent: MJRAccent.green,
+                                             size: 16)
                                 Text("Active Session")
                                 Text("\(activeServers.count)")
                                     .font(.caption.bold())
@@ -478,8 +575,9 @@ struct TerminalListView: View {
                             }
                         } header: {
                             HStack(spacing: 6) {
-                                Image(systemName: "list.bullet.rectangle")
-                                    .foregroundStyle(.blue)
+                                MJRPlainIcon(
+                                    systemName: "list.bullet.rectangle",
+                                    accent: MJRAccent.blue, size: 16)
                                 Text("Servers")
                                 Text("\(servers.count)")
                                     .font(.caption.bold())
@@ -511,10 +609,13 @@ struct TerminalListView: View {
                 }
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(active
-                     ? "\(profile.name) :\(registry.activeCounts[profile.id] ?? 1)"
-                     : profile.name)
-                    .font(.headline)
+                HStack(spacing: 6) {
+                    Text(active
+                         ? "\(profile.name) :\(registry.activeCounts[profile.id] ?? 1)"
+                         : profile.name)
+                        .font(.headline)
+                    if profile.hasBastion { JumpBadge() }
+                }
                 Text(profile.detail)
                     .font(.caption.monospaced())
                     .foregroundStyle(.secondary)
@@ -522,11 +623,8 @@ struct TerminalListView: View {
             }
             Spacer()
             if !active {
-                Image(systemName: "terminal")
-                    .font(.callout)
-                    .foregroundStyle(.blue)
-                    .padding(9)
-                    .background(Color.blue.opacity(0.15), in: Circle())
+                MJRIconTile(systemName: "terminal",
+                            accent: MJRAccent.green, size: 34)
             }
         }
         .padding(.vertical, 4)
@@ -555,7 +653,8 @@ struct TerminalSessionsView: View {
                     sessions.append(nextId)
                     active = nextId
                     nextId += 1
-                } label: { Image(systemName: "plus.circle.fill") }
+                } label: { Image(systemName: "plus.circle") }
+                .accessibilityLabel("Sesi terminal baru")
                 Spacer()
             }
             .padding(.horizontal, 12)
@@ -581,18 +680,30 @@ final class TerminalSessionController: NSObject, ObservableObject,
     var cols = 80
     var rows = 24
     var client: SSHClient?
+    // Remote ditahan selama sesi: client bastion tiap hop jump hidup
+    // di dalamnya, melepasnya memutus channel target.
+    var remote: Remote?
     var task: Task<Void, Never>?
     @Published var externallyClosed = false
 
-    // Disconnect nyata: batalkan task koneksi + tutup SSHClient.
+    // Disconnect nyata: batalkan task koneksi + tutup SSHClient
+    // target dan rantai bastionnya.
     func disconnect() {
         externallyClosed = true
         task?.cancel()
         task = nil
         writer = nil
+        let closingRemote = remote
+        remote = nil
         let closing = client
         client = nil
-        Task.detached { try? await closing?.close() }
+        Task.detached {
+            if let closingRemote {
+                await closingRemote.close()
+            } else {
+                try? await closing?.close()
+            }
+        }
     }
 
     func feed(_ bytes: [UInt8]) {
@@ -686,7 +797,9 @@ struct TerminalView: View {
             .isEmpty ? "Password" : "Key"
     }
     var stageRows: [(String, String)] {
-        [("Network", "\(profile.host):\(profile.port)"),
+        [("Network", profile.hasBastion
+            ? "Jump → \(profile.host):\(profile.port)"
+            : "\(profile.host):\(profile.port)"),
          ("Auth", authLabel),
          ("Shell", "PTY"),
          ("Initialize", "Ready")]
@@ -719,11 +832,8 @@ struct TerminalView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(spacing: 12) {
-                    Image(systemName: "terminal.fill")
-                        .font(.title2).foregroundStyle(.white)
-                        .frame(width: 52, height: 52)
-                        .background(Color.blue,
-                                    in: RoundedRectangle(cornerRadius: 14))
+                    MJRIconTile(systemName: "terminal",
+                                accent: MJRAccent.green, size: 52)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("\(profile.name):\(sessionId)")
                             .font(.headline)
@@ -952,14 +1062,40 @@ struct TerminalView: View {
                 await MainActor.run {
                     log("Connecting to \(profile.host):\(profile.port)")
                 }
-                try await checkNetwork()
+                if profile.hasBastion {
+                    // Target di belakang bastion sering IP privat yang
+                    // memang tidak terjangkau langsung; cek TCP mentah
+                    // ke target akan selalu gagal palsu. Jalur jump
+                    // dibuktikan connectSSH itu sendiri.
+                    await MainActor.run {
+                        log("Jump lewat bastion: cek TCP langsung "
+                            + "dilewati")
+                    }
+                } else {
+                    do {
+                        try await checkNetwork()
+                    } catch {
+                        // Ada failover: jangan berhenti di cek mentah,
+                        // connectSSH mencoba utama lalu failover.
+                        if !profile.hasFailover { throw error }
+                        await MainActor.run {
+                            log("Network utama tidak terjangkau, "
+                                + "mencoba jalur failover")
+                        }
+                    }
+                }
                 try Task.checkCancellation()
                 await MainActor.run {
                     stage = 1
                     log("Network reachable")
                     log("Authenticating (\(authLabel))")
                 }
-                let client = try await Remote(profile: profile).connectSSH()
+                let remote = Remote(profile: profile)
+                await MainActor.run { controller.remote = remote }
+                let client = try await remote.connectSSH()
+                if let route = remote.lastRouteDescription {
+                    await MainActor.run { log(route) }
+                }
                 try Task.checkCancellation()
                 await MainActor.run {
                     controller.client = client
@@ -993,10 +1129,46 @@ struct TerminalView: View {
                         log("Shell PTY open (\(cols)x\(rows))")
                         log("Initializing shell")
                     }
-                    var boot = ByteBufferAllocator().buffer(capacity: 64)
-                    boot.writeString(
-                        "clear; command -v zsh >/dev/null 2>&1 && exec zsh -l\n")
+                    var boot = ByteBufferAllocator().buffer(capacity: 256)
+                    if profile.tmuxAttachEnabled {
+                        // tmux auto-attach (bukan Mosh): sesi persisten
+                        // bernama mjr, dibuat bila belum ada. Tanpa
+                        // exec supaya keluar tmux kembali ke shell;
+                        // startup script sesudah ini berjalan di dalam
+                        // tmux. tmux tidak ada -> shell login biasa.
+                        boot.writeString(
+                            "clear; if command -v tmux >/dev/null 2>&1; "
+                            + "then tmux new-session -A -s mjr; "
+                            + "else command -v zsh >/dev/null 2>&1 "
+                            + "&& exec zsh -l; fi\n")
+                        await MainActor.run {
+                            log("tmux auto-attach sesi mjr "
+                                + "(bukan Mosh)")
+                        }
+                    } else {
+                        boot.writeString(
+                            "clear; command -v zsh >/dev/null 2>&1 "
+                            + "&& exec zsh -l\n")
+                    }
                     try? await outbound.write(boot)
+                    // Startup script sekali per sesi, begitu PTY siap.
+                    // Byte-nya antre di PTY dan dijalankan shell login
+                    // yang baru exec; newline penutup memastikan baris
+                    // terakhir ikut dieksekusi.
+                    if let script = profile.startupScript,
+                       !script.trimmingCharacters(
+                           in: .whitespacesAndNewlines).isEmpty {
+                        var startup = ByteBufferAllocator()
+                            .buffer(capacity: script.utf8.count + 1)
+                        startup.writeString(script)
+                        if !script.hasSuffix("\n") {
+                            startup.writeString("\n")
+                        }
+                        try? await outbound.write(startup)
+                        await MainActor.run {
+                            log("Startup script dijalankan")
+                        }
+                    }
                     for try await chunk in inbound {
                         let buffer: ByteBuffer
                         switch chunk {
@@ -1018,6 +1190,7 @@ struct TerminalView: View {
                         }
                     }
                 }
+                await controller.remote?.close()
                 await MainActor.run {
                     if !controller.externallyClosed {
                         controller.feed(
@@ -1025,6 +1198,7 @@ struct TerminalView: View {
                     }
                     controller.writer = nil
                     controller.client = nil
+                    controller.remote = nil
                     if registered {
                         TerminalSessionRegistry.shared
                             .unregister(profile.id, token: token)
@@ -1037,8 +1211,17 @@ struct TerminalView: View {
                     }
                 }
             } catch {
-                if error is CancellationError { return }
+                if error is CancellationError {
+                    await controller.remote?.close()
+                    await MainActor.run { controller.remote = nil }
+                    return
+                }
+                // Gagal sesudah tersambung (mis. PTY): tutup target +
+                // rantai bastion supaya retry tidak membocorkan hop.
+                await controller.remote?.close()
                 await MainActor.run {
+                    controller.remote = nil
+                    controller.client = nil
                     if controller.externallyClosed {
                         loginState = "closed"
                     } else if loginState == "checking" {
@@ -1083,13 +1266,22 @@ struct TerminalView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(quickCommands, id: \.0) { item in
-                        Button(item.0) { run(item.1) }
-                            .font(.caption.monospaced())
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(Color.secondary.opacity(0.14),
-                                        in: Capsule())
-                            .foregroundStyle(.primary)
+                        Button { run(item.1) } label: {
+                            HStack(spacing: 5) {
+                                MJRPlainIcon(
+                                    systemName:
+                                        quickCommandIcon(item.0).0,
+                                    accent: quickCommandIcon(item.0).1,
+                                    size: 14)
+                                Text(item.0)
+                            }
+                        }
+                        .font(.caption.monospaced())
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(Color.secondary.opacity(0.14),
+                                    in: Capsule())
+                        .foregroundStyle(.primary)
                     }
                 }
                 .padding(.horizontal, 12)
@@ -1130,80 +1322,639 @@ struct TerminalView: View {
 
 // MARK: - Metrics / VPS / Container
 
+// Breakdown CPU persen dari delta dua snapshot /proc/stat.
+// guest/guestnice tidak dihitung terpisah: kernel sudah memasukkannya
+// ke user/nice, jadi total = 8 field pertama (user..steal).
+struct CPUBreakdown {
+    var user: Double?
+    var nice: Double?
+    var system: Double?
+    var idle: Double?
+    var iowait: Double?
+    var irq: Double?
+    var softirq: Double?
+    var steal: Double?
+
+    // Terpakai = semua selain idle (iowait ikut terhitung, seperti top).
+    var totalUsed: Double? {
+        guard let idle else { return nil }
+        return min(max(100 - idle, 0), 100)
+    }
+}
+
+struct CoreCPU: Identifiable {
+    let name: String
+    let breakdown: CPUBreakdown
+    var id: String { name }
+    var total: Double? { breakdown.totalUsed }
+}
+
+struct MountInfo: Identifiable {
+    let path: String
+    let device: String
+    let fstype: String
+    let totalBytes: Double
+    let usedBytes: Double
+    let availBytes: Double
+    var id: String { path }
+    // Seperti Use% df: used/(used+avail), bukan used/total
+    // (reserved blocks root tidak ikut penyebut).
+    var percent: Double? {
+        let denom = usedBytes + availBytes
+        guard denom > 0 else { return nil }
+        return min(max(usedBytes / denom * 100, 0), 100)
+    }
+}
+
+struct DiskIOInfo: Identifiable {
+    let name: String
+    var readIOPS: Double?
+    var writeIOPS: Double?
+    var readWaitMs: Double?
+    var writeWaitMs: Double?
+    var readSpeed: Double?
+    var writeSpeed: Double?
+    var readTotalBytes: Double?
+    var writeTotalBytes: Double?
+    var id: String { name }
+}
+
+struct NetInterfaceInfo: Identifiable {
+    let name: String
+    var downRate: Double?
+    var upRate: Double?
+    var rxTotalBytes: Double?
+    var txTotalBytes: Double?
+    var isDefault = false
+    var mac: String?
+    var mtu: Int?
+    var state: String?
+    var ipv4: [String] = []
+    var ipv6: [String] = []
+    var id: String { name }
+}
+
+// Satu sampel riwayat collector (maks 60/server) untuk grafik detail
+// dan sparkline kartu. Persen memori relatif total.
+struct MetricsSample {
+    var cpu: CPUBreakdown?
+    var memUsedPercent: Double?
+    var memBuffCachePercent: Double?
+    var memFreePercent: Double?
+    var netDown: Double?
+    var netUp: Double?
+    var ioRead: Double?
+    var ioWrite: Double?
+}
+
 struct Stats {
     var os = "-", osId = "", uptimeSec: Double?
     var cpu: Double?, cores = "-"
     var mem: Double?, memTotal = "-", disk: Double?, diskTotal = "-"
+    var memTotalBytes: Double?, diskTotalBytes: Double?
+    var tempC: Double?
     var netDown: Double?, netUp: Double?
     var ioRead: Double?, ioWrite: Double?
 
-    var uptimeText: String {
-        guard let s = uptimeSec else { return "Uptime —" }
+    // Perluasan detail ala NeoServer. Nilai yang tidak terdeteksi
+    // nil (tampil "-"), bukan nol palsu.
+    var hostname: String?
+    var load1: Double?, load5: Double?, load15: Double?
+    var cpuModel: String?
+    var coresCount: Int?
+    var cpuBreakdown: CPUBreakdown?
+    var perCore: [CoreCPU] = []
+    var memUsedBytes: Double?, memBuffCacheBytes: Double?
+    var memFreeBytes: Double?, memAvailableBytes: Double?
+    var swapUsedBytes: Double?, swapTotalBytes: Double?
+    var mounts: [MountInfo] = []
+    var diskIO: [DiskIOInfo] = []
+    var diskReadIOPS: Double?, diskWriteIOPS: Double?
+    var diskReadWaitMs: Double?, diskWriteWaitMs: Double?
+    var diskReadTotalBytes: Double?, diskWriteTotalBytes: Double?
+    var interfaces: [NetInterfaceInfo] = []
+    // Delta counter /proc/net/snmp per interval snapshot nyata
+    // (protocolInterval detik, ±1 dtk), plus nilai sekarang untuk
+    // gauge seperti Tcp CurrEstab yang delta-nya tidak bermakna.
+    var protocolDelta: [String: [String: Double]] = [:]
+    var protocolCurrent: [String: [String: Double]] = [:]
+    var protocolInterval: Double?
+    var egressIP: String?
+    var defaultInterface: String?
+    var isLinux = true
+    var uname: String?
+
+    var uptimeDurationText: String {
+        guard let s = uptimeSec else { return "—" }
         let total = Int(s)
         let d = total / 86400, h = total % 86400 / 3600, m = total % 3600 / 60
-        if d > 0 { return "Uptime \(d)d \(h)h \(m)m" }
-        if h > 0 { return "Uptime \(h)h \(m)m" }
-        return "Uptime \(m)m"
+        if d > 0 { return "\(d)d \(h)h \(m)m" }
+        if h > 0 { return "\(h)h \(m)m" }
+        return "\(m)m"
+    }
+
+    var uptimeText: String { "Uptime \(uptimeDurationText)" }
+
+    // Mount ringkasan Disk: total terbesar di luar tmpfs/devtmpfs
+    // (overlay / container yang kecil menyesatkan), fallback "/",
+    // lalu mount terbesar apa pun yang tersisa.
+    var summaryMount: MountInfo? {
+        let real = mounts.filter {
+            $0.fstype != "tmpfs" && $0.fstype != "devtmpfs"
+        }
+        // Seri total (bind mount device sama): yang pertama di
+        // urutan mounts menang, deterministik.
+        var biggest: MountInfo?
+        for mount in real
+        where biggest == nil || mount.totalBytes > biggest!.totalBytes {
+            biggest = mount
+        }
+        if let biggest { return biggest }
+        if let root = mounts.first(where: { $0.path == "/" }) {
+            return root
+        }
+        return mounts.first
+    }
+
+    var memBuffCachePercent: Double? {
+        guard let buff = memBuffCacheBytes, let total = memTotalBytes,
+              total > 0 else { return nil }
+        return buff / total * 100
+    }
+    var memFreePercent: Double? {
+        guard let free = memFreeBytes, let total = memTotalBytes,
+              total > 0 else { return nil }
+        return free / total * 100
+    }
+    var swapPercent: Double? {
+        guard let used = swapUsedBytes, let total = swapTotalBytes,
+              total > 0 else { return nil }
+        return used / total * 100
+    }
+    // Load 1m relatif jumlah core, untuk ring (100% = load == cores).
+    var loadPercent: Double? {
+        guard let load1, let coresCount, coresCount > 0 else { return nil }
+        return load1 / Double(coresCount) * 100
     }
 }
 
+// Device disk fisik saja (bukan partisi/loop/ram/dm): sd/vd/xvd
+// huruf saja, nvmeXnY tanpa pZ, mmcblkN tanpa pZ.
+func isPhysicalDiskName(_ name: String) -> Bool {
+    func allDigits(_ s: Substring) -> Bool {
+        !s.isEmpty && s.allSatisfy { $0.isNumber }
+    }
+    func allLetters(_ s: Substring) -> Bool {
+        !s.isEmpty && s.allSatisfy { $0.isLetter }
+    }
+    for prefix in ["sd", "vd", "xvd"] where name.hasPrefix(prefix) {
+        return allLetters(name.dropFirst(prefix.count))
+    }
+    if name.hasPrefix("nvme") {
+        let rest = name.dropFirst(4)
+        guard let nIndex = rest.firstIndex(of: "n") else { return false }
+        return allDigits(rest[..<nIndex])
+            && allDigits(rest[rest.index(after: nIndex)...])
+    }
+    if name.hasPrefix("mmcblk") {
+        return allDigits(name.dropFirst(6))
+    }
+    return false
+}
+
 func fetchStats(_ profile: HostProfile) async throws -> Stats {
-    // Network & disk I/O adalah counter kumulatif; ambil dua sampel
-    // selisih 1 detik di server supaya dapat rate per detik.
-    let script = """
-    net() { awk 'NR>2 { gsub(":", " "); if ($1 != "lo") { rx += $2; tx += $10 } } END { print rx, tx }' /proc/net/dev; }
-    dsk() { awk '$3 ~ /^(sd[a-z]|vd[a-z]|xvd[a-z]|nvme[0-9]+n[0-9]+|mmcblk[0-9]+)$/ { r += $6; w += $10 } END { print r, w }' /proc/diskstats; }
-    set -- $(net); RX1=$1; TX1=$2
-    set -- $(dsk); DR1=$1; DW1=$2
+    // Satu exec, POSIX sh. Dua snapshot counter kumulatif
+    // (/proc/stat, net/dev, diskstats, net/snmp) selang sleep 1
+    // supaya dapat rate + breakdown dari delta; T1/T2 epoch nyata
+    // jadi penyebut intervalnya. Sisanya statis sekali baca.
+    // Raw string: backslash awk/printf apa adanya, tanpa interpolasi.
+    let script = #"""
+    if [ ! -r /proc/stat ]; then
+      echo "NOLINUX=1"
+      echo "UNAME=$(uname -a 2>/dev/null)"
+      echo "HOSTNAME=$(hostname 2>/dev/null)"
+      exit 0
+    fi
+    snap() {
+      _t=$(date +%s.%N 2>/dev/null)
+      case "$_t" in *[!0-9.]*) _t=$(date +%s 2>/dev/null);; esac
+      echo "T$1=$_t"
+      awk -v p="CPU$1" '/^cpu[0-9]* /{printf "%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n",p,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11}' /proc/stat
+      awk -v p="NET$1" 'NR>2{gsub(":"," "); printf "%s|%s|%s|%s\n",p,$1,$2,$10}' /proc/net/dev
+      awk -v p="DSK$1" '{printf "%s|%s|%s|%s|%s|%s|%s|%s\n",p,$3,$4,$6,$7,$8,$10,$11}' /proc/diskstats
+      awk -v p="SNMP$1" '/^(Tcp|Ip|Udp|Icmp):/{proto=$1; sub(":","",proto); if($2 ~ /^[0-9]+$/){for(i=2;i<=NF;i++) printf "%s|%s|%s|%s\n",p,proto,keys[i],$i} else {for(i=2;i<=NF;i++) keys[i]=$i}}' /proc/net/snmp
+    }
+    snap 1
     sleep 1
-    set -- $(net); RX2=$1; TX2=$2
-    set -- $(dsk); DR2=$1; DW2=$2
+    snap 2
     . /etc/os-release 2>/dev/null
-    echo "OS=$PRETTY_NAME"
+    echo "OS=${PRETTY_NAME:-$NAME}"
     echo "OSID=$ID"
-    echo "UPTIMESEC=$(cut -d' ' -f1 /proc/uptime)"
-    echo "CPU=$(top -bn1 | awk '/^%Cpu/{printf "%.0f", 100-$8}')"
-    echo "CORES=$(nproc)"
-    echo "MEM=$(free | awk '/^Mem:/{printf "%.0f", $3/$2*100}')"
-    echo "MEMTOTAL=$(free -g | awk '/^Mem:/{print $2" GB"}')"
-    echo "DISK=$(df / | awk 'NR==2{gsub("%","",$5); print $5}')"
-    echo "DISKTOTAL=$(df -h / | awk 'NR==2{print $2}')"
-    echo "NETDOWN=$((RX2-RX1))"
-    echo "NETUP=$((TX2-TX1))"
-    echo "IOREAD=$(((DR2-DR1)*512))"
-    echo "IOWRITE=$(((DW2-DW1)*512))"
-    """
-    let out = try await Remote(profile: profile).run(script)
+    echo "UNAME=$(uname -srm 2>/dev/null)"
+    echo "HOSTNAME=$(hostname 2>/dev/null || cat /proc/sys/kernel/hostname 2>/dev/null)"
+    echo "UPTIMESEC=$(cut -d' ' -f1 /proc/uptime 2>/dev/null)"
+    set -- $(cat /proc/loadavg 2>/dev/null)
+    echo "LOAD1=$1"
+    echo "LOAD5=$2"
+    echo "LOAD15=$3"
+    echo "CORES=$(nproc 2>/dev/null || grep -c '^processor' /proc/cpuinfo 2>/dev/null)"
+    echo "CPUMODEL=$(awk '/^model name/{sub(/^[^:]*: */,""); m=$0} /^Model/{sub(/^[^:]*: */,""); m=$0} /^Hardware/{sub(/^[^:]*: */,""); h=$0} END{print (m!=""?m:h)}' /proc/cpuinfo 2>/dev/null)"
+    awk '/^MemTotal:/{t=$2} /^MemFree:/{f=$2} /^MemAvailable:/{a=$2} /^Buffers:/{b=$2} /^Cached:/{c=$2} /^SwapTotal:/{st=$2} /^SwapFree:/{sf=$2} END{printf "MEM|%s|%s|%s|%s|%s|%s|%s\n",t,f,a,b,c,st,sf}' /proc/meminfo
+    DFOUT=$(df -B1 -P -T 2>/dev/null)
+    if [ -n "$DFOUT" ]; then
+      echo "$DFOUT" | awk 'NR>1{t=$2; if(t=="proc"||t=="sysfs"||t=="cgroup2"||t=="devpts"||t=="mqueue"||t=="securityfs"||t=="debugfs"||t=="tracefs"||t=="pstore"||t=="bpf"||t=="configfs"||t=="fusectl") next; m=$7; for(i=8;i<=NF;i++) m=m" "$i; printf "DF|%s|%s|%s|%s|%s|%s\n",$1,$2,$3,$4,$5,m}'
+    else
+      df -P -k 2>/dev/null | awk 'NR>1{m=$6; for(i=7;i<=NF;i++) m=m" "$i; printf "DF|%s|-|%.0f|%.0f|%.0f|%s\n",$1,$2*1024,$3*1024,$4*1024,m}'
+    fi
+    echo "TEMPRAW=$(for f in /sys/class/thermal/thermal_zone*/temp /sys/class/hwmon/hwmon*/temp*_input; do [ -r "$f" ] && cat "$f" 2>/dev/null; done | sort -nr | head -1)"
+    for d in /sys/class/net/*; do
+      [ -e "$d" ] || continue
+      echo "IFACE|${d##*/}|$(cat "$d/address" 2>/dev/null)|$(cat "$d/mtu" 2>/dev/null)|$(cat "$d/operstate" 2>/dev/null)"
+    done
+    DEF=""
+    if command -v ip >/dev/null 2>&1; then
+      ip -o -4 addr show 2>/dev/null | awk '{printf "IP4|%s|%s\n",$2,$4}'
+      ip -o -6 addr show 2>/dev/null | awk '{printf "IP6|%s|%s\n",$2,$4}'
+      DEF=$(ip route show default 2>/dev/null | awk 'NR==1{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1); exit}}')
+      echo "EGRESSIP=$(ip route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="src"){print $(i+1); exit}}')"
+    fi
+    if [ -z "$DEF" ]; then
+      DEF=$(awk '$2=="00000000"{print $1; exit}' /proc/net/route 2>/dev/null)
+    fi
+    echo "DEFAULTIFACE=$DEF"
+    """#
+    // execRemote: Backend API lewat /api/exec, SSH lewat
+    // bastion/failover/proxy seperti biasa.
+    let out = try await Remote(profile: profile).execRemote(script)
+    return try parseStatsOutput(out)
+}
+
+func parseStatsOutput(_ out: String) throws -> Stats {
     var stats = Stats()
-    for line in out.split(separator: "\n") {
+    var cpu1: [String: [Double]] = [:]
+    var cpu2: [String: [Double]] = [:]
+    var net1: [String: (rx: Double, tx: Double)] = [:]
+    var net2: [String: (rx: Double, tx: Double)] = [:]
+    var dsk1: [String: [Double]] = [:]
+    var dsk2: [String: [Double]] = [:]
+    var snmp1: [String: [String: Double]] = [:]
+    var snmp2: [String: [String: Double]] = [:]
+    var ifaceMeta: [String: (mac: String?, mtu: Int?, state: String?)] = [:]
+    var ip4: [String: [String]] = [:]
+    var ip6: [String: [String]] = [:]
+    var rawMounts: [MountInfo] = []
+    var memKB: [Double?] = []
+    var t1: Double?, t2: Double?
+    var recognized = false
+
+    for rawLine in out.split(separator: "\n", omittingEmptySubsequences: true) {
+        let line = String(rawLine).trimmingCharacters(
+            in: CharacterSet(charactersIn: "\r"))
+        if line.hasPrefix("CPU1|") || line.hasPrefix("CPU2|")
+            || line.hasPrefix("NET1|") || line.hasPrefix("NET2|")
+            || line.hasPrefix("DSK1|") || line.hasPrefix("DSK2|")
+            || line.hasPrefix("SNMP1|") || line.hasPrefix("SNMP2|")
+            || line.hasPrefix("MEM|") || line.hasPrefix("DF|")
+            || line.hasPrefix("IFACE|") || line.hasPrefix("IP4|")
+            || line.hasPrefix("IP6|") {
+            let p = line.split(separator: "|",
+                               omittingEmptySubsequences: false)
+                .map(String.init)
+            switch p[0] {
+            case "CPU1", "CPU2":
+                guard p.count >= 12 else { continue }
+                let values = p[2..<12].map { Double($0) ?? 0 }
+                if p[0] == "CPU1" { cpu1[p[1]] = values }
+                else { cpu2[p[1]] = values }
+                recognized = true
+            case "NET1", "NET2":
+                guard p.count >= 4, let rx = Double(p[2]),
+                      let tx = Double(p[3]) else { continue }
+                if p[0] == "NET1" { net1[p[1]] = (rx, tx) }
+                else { net2[p[1]] = (rx, tx) }
+            case "DSK1", "DSK2":
+                guard p.count >= 8 else { continue }
+                let values = p[2..<8].map { Double($0) ?? 0 }
+                if p[0] == "DSK1" { dsk1[p[1]] = values }
+                else { dsk2[p[1]] = values }
+            case "SNMP1", "SNMP2":
+                guard p.count >= 4, !p[2].isEmpty,
+                      let value = Double(p[3]) else { continue }
+                if p[0] == "SNMP1" { snmp1[p[1], default: [:]][p[2]] = value }
+                else { snmp2[p[1], default: [:]][p[2]] = value }
+            case "MEM":
+                guard p.count >= 8 else { continue }
+                memKB = p[1..<8].map { Double($0) }
+                recognized = true
+            case "DF":
+                guard p.count >= 7, let total = Double(p[3]), total > 0,
+                      let used = Double(p[4]),
+                      let avail = Double(p[5]) else { continue }
+                // Mount boleh mengandung spasi (sudah digabung script)
+                // dan "|" (digabung ulang di sini).
+                let mount = p[6...].joined(separator: "|")
+                guard !mount.isEmpty else { continue }
+                rawMounts.append(MountInfo(
+                    path: mount, device: p[1], fstype: p[2],
+                    totalBytes: total, usedBytes: used,
+                    availBytes: avail))
+            case "IFACE":
+                guard p.count >= 5 else { continue }
+                ifaceMeta[p[1]] = (
+                    mac: p[2].isEmpty ? nil : p[2],
+                    mtu: Int(p[3]),
+                    state: p[4].isEmpty ? nil : p[4])
+            case "IP4", "IP6":
+                guard p.count >= 3, !p[2].isEmpty else { continue }
+                // ip -o menulis vlan sebagai eth0.100@eth0.
+                let iface = String(p[1].split(separator: "@").first ?? "")
+                guard !iface.isEmpty else { continue }
+                if p[0] == "IP4" { ip4[iface, default: []].append(p[2]) }
+                else { ip6[iface, default: []].append(p[2]) }
+            default:
+                break
+            }
+            continue
+        }
         let parts = line.split(separator: "=", maxSplits: 1)
         guard parts.count == 2 else { continue }
         let value = String(parts[1])
+            .trimmingCharacters(in: .whitespaces)
         switch parts[0] {
-        case "OS": stats.os = value
+        case "NOLINUX":
+            if value == "1" { stats.isLinux = false }
+            recognized = true
+        case "OS": if !value.isEmpty { stats.os = value; recognized = true }
         case "OSID": stats.osId = value
+        case "UNAME": if !value.isEmpty { stats.uname = value }
+        case "HOSTNAME":
+            if !value.isEmpty { stats.hostname = value }
         case "UPTIMESEC": stats.uptimeSec = Double(value)
-        case "CPU": stats.cpu = Double(value)
-        case "CORES": stats.cores = value
-        case "MEM": stats.mem = Double(value)
-        case "MEMTOTAL": stats.memTotal = value
-        case "DISK": stats.disk = Double(value)
-        case "DISKTOTAL": stats.diskTotal = value
-        case "NETDOWN": stats.netDown = Double(value)
-        case "NETUP": stats.netUp = Double(value)
-        case "IOREAD": stats.ioRead = Double(value)
-        case "IOWRITE": stats.ioWrite = Double(value)
+        case "LOAD1": stats.load1 = Double(value)
+        case "LOAD5": stats.load5 = Double(value)
+        case "LOAD15": stats.load15 = Double(value)
+        case "CORES":
+            if let count = Int(value), count > 0 {
+                stats.coresCount = count
+                stats.cores = value
+            }
+        case "CPUMODEL":
+            if !value.isEmpty { stats.cpuModel = value }
+        case "DEFAULTIFACE":
+            if !value.isEmpty { stats.defaultInterface = value }
+        case "EGRESSIP":
+            if !value.isEmpty { stats.egressIP = value }
+        case "T1": t1 = Double(value)
+        case "T2": t2 = Double(value)
+        case "TEMPRAW":
+            if let raw = Double(value), raw > 0 {
+                // Sensor kernel umumnya miliderajat; sebagian VM
+                // melaporkan derajat langsung.
+                stats.tempC = raw > 1000 ? raw / 1000 : raw
+            }
         default: break
         }
     }
+
+    guard recognized else {
+        let head = out.trimmingCharacters(in: .whitespacesAndNewlines)
+            .prefix(200)
+        throw RemoteError.message(
+            "Output metrics tidak dikenali"
+            + (head.isEmpty ? " (kosong)." : ": \(head)"))
+    }
+
+    if !stats.isLinux {
+        // Bukan Linux (/proc/stat tidak ada): hanya yang jujur ada.
+        if stats.os == "-" { stats.os = stats.uname ?? "-" }
+        return stats
+    }
+
+    // Interval nyata antar-snapshot; di luar akal = rate tidak
+    // diketahui (nil), bukan dibagi 1 membabi buta.
+    var interval: Double?
+    if let t1, let t2 {
+        let delta = t2 - t1
+        if delta > 0.05 && delta < 30 { interval = delta }
+    }
+    stats.protocolInterval = interval
+
+    // CPU dari delta /proc/stat (bukan top).
+    func breakdown(_ name: String) -> CPUBreakdown? {
+        guard let a = cpu1[name], let b = cpu2[name],
+              a.count >= 8, b.count >= 8 else { return nil }
+        var deltas: [Double] = []
+        for i in 0..<8 { deltas.append(max(0, b[i] - a[i])) }
+        let total = deltas.reduce(0, +)
+        guard total > 0 else { return nil }
+        let pct = deltas.map { $0 / total * 100 }
+        return CPUBreakdown(user: pct[0], nice: pct[1], system: pct[2],
+                            idle: pct[3], iowait: pct[4], irq: pct[5],
+                            softirq: pct[6], steal: pct[7])
+    }
+    stats.cpuBreakdown = breakdown("cpu")
+    stats.cpu = stats.cpuBreakdown?.totalUsed
+    let coreNames = cpu2.keys.filter { $0 != "cpu" }.sorted {
+        (Int($0.dropFirst(3)) ?? 0) < (Int($1.dropFirst(3)) ?? 0)
+    }
+    stats.perCore = coreNames.compactMap { name in
+        breakdown(name).map { CoreCPU(name: name, breakdown: $0) }
+    }
+    if !stats.perCore.isEmpty {
+        stats.coresCount = stats.perCore.count
+        stats.cores = "\(stats.perCore.count)"
+    }
+
+    // Memory: used = total - free - buffers - cached.
+    if memKB.count >= 7, let totalKB = memKB[0], totalKB > 0 {
+        let total = totalKB * 1024
+        stats.memTotalBytes = total
+        stats.memTotal = MetricsFormat.bytes(total)
+        if let freeKB = memKB[1] { stats.memFreeBytes = freeKB * 1024 }
+        if let availKB = memKB[2] {
+            stats.memAvailableBytes = availKB * 1024
+        }
+        if let buffersKB = memKB[3], let cachedKB = memKB[4] {
+            stats.memBuffCacheBytes = (buffersKB + cachedKB) * 1024
+        }
+        if let free = stats.memFreeBytes,
+           let buffCache = stats.memBuffCacheBytes {
+            stats.memUsedBytes = max(0, total - free - buffCache)
+        } else if let avail = stats.memAvailableBytes {
+            stats.memUsedBytes = max(0, total - avail)
+        }
+        if let used = stats.memUsedBytes {
+            stats.mem = used / total * 100
+        }
+        if let swapTotalKB = memKB[5] {
+            stats.swapTotalBytes = swapTotalKB * 1024
+            if let swapFreeKB = memKB[6] {
+                stats.swapUsedBytes = max(
+                    0, (swapTotalKB - swapFreeKB) * 1024)
+            }
+        }
+    }
+
+    // Mount: saring pseudo + tmpfs/devtmpfs/overlay kecuali "/",
+    // dedupe mount, urut "/" dulu lalu total terbesar, maks 12.
+    let pseudo: Set<String> = [
+        "proc", "sysfs", "cgroup2", "devpts", "mqueue", "securityfs",
+        "debugfs", "tracefs", "pstore", "bpf", "configfs", "fusectl",
+    ]
+    var seenMounts = Set<String>()
+    var mounts: [MountInfo] = []
+    for mount in rawMounts {
+        if pseudo.contains(mount.fstype) { continue }
+        if mount.path != "/"
+            && ["tmpfs", "devtmpfs", "overlay"].contains(mount.fstype) {
+            continue
+        }
+        guard seenMounts.insert(mount.path).inserted else { continue }
+        mounts.append(mount)
+    }
+    mounts.sort {
+        if ($0.path == "/") != ($1.path == "/") { return $0.path == "/" }
+        return $0.totalBytes > $1.totalBytes
+    }
+    stats.mounts = Array(mounts.prefix(12))
+    if let summary = stats.summaryMount {
+        stats.disk = summary.percent
+        stats.diskTotalBytes = summary.totalBytes
+        stats.diskTotal = MetricsFormat.bytes(summary.totalBytes)
+    }
+
+    // Disk I/O per device fisik + agregat.
+    var ioList: [DiskIOInfo] = []
+    var sumReadSpeed: Double?, sumWriteSpeed: Double?
+    var sumReadOps: Double = 0, sumWriteOps: Double = 0
+    var sumReadMs: Double = 0, sumWriteMs: Double = 0
+    var sumReadTotal: Double = 0, sumWriteTotal: Double = 0
+    var anyDisk = false
+    for name in dsk2.keys.sorted() where isPhysicalDiskName(name) {
+        guard let b = dsk2[name], b.count >= 6 else { continue }
+        anyDisk = true
+        var info = DiskIOInfo(name: name)
+        info.readTotalBytes = b[1] * 512
+        info.writeTotalBytes = b[4] * 512
+        sumReadTotal += b[1] * 512
+        sumWriteTotal += b[4] * 512
+        if let a = dsk1[name], a.count >= 6, let interval {
+            let readOps = b[0] - a[0]
+            let writeOps = b[3] - a[3]
+            let readMs = b[2] - a[2]
+            let writeMs = b[5] - a[5]
+            if readOps >= 0 {
+                info.readIOPS = readOps / interval
+                sumReadOps += readOps
+                if readOps > 0 && readMs >= 0 {
+                    info.readWaitMs = readMs / readOps
+                    sumReadMs += readMs
+                }
+            }
+            if writeOps >= 0 {
+                info.writeIOPS = writeOps / interval
+                sumWriteOps += writeOps
+                if writeOps > 0 && writeMs >= 0 {
+                    info.writeWaitMs = writeMs / writeOps
+                    sumWriteMs += writeMs
+                }
+            }
+            if b[1] >= a[1] {
+                info.readSpeed = (b[1] - a[1]) * 512 / interval
+                sumReadSpeed = (sumReadSpeed ?? 0) + (info.readSpeed ?? 0)
+            }
+            if b[4] >= a[4] {
+                info.writeSpeed = (b[4] - a[4]) * 512 / interval
+                sumWriteSpeed = (sumWriteSpeed ?? 0)
+                    + (info.writeSpeed ?? 0)
+            }
+        }
+        ioList.append(info)
+    }
+    stats.diskIO = ioList
+    if anyDisk {
+        stats.ioRead = sumReadSpeed
+        stats.ioWrite = sumWriteSpeed
+        stats.diskReadTotalBytes = sumReadTotal
+        stats.diskWriteTotalBytes = sumWriteTotal
+        if let interval {
+            stats.diskReadIOPS = sumReadOps / interval
+            stats.diskWriteIOPS = sumWriteOps / interval
+        }
+        if sumReadOps > 0 { stats.diskReadWaitMs = sumReadMs / sumReadOps }
+        if sumWriteOps > 0 {
+            stats.diskWriteWaitMs = sumWriteMs / sumWriteOps
+        }
+    }
+
+    // Interface: gabungan counter, metadata /sys, dan alamat ip.
+    var ifaceNames = Set<String>()
+    ifaceNames.formUnion(net2.keys)
+    ifaceNames.formUnion(ifaceMeta.keys)
+    ifaceNames.formUnion(ip4.keys)
+    ifaceNames.formUnion(ip6.keys)
+    var interfaces: [NetInterfaceInfo] = []
+    var totalDown: Double?, totalUp: Double?
+    for name in ifaceNames {
+        var info = NetInterfaceInfo(name: name)
+        info.isDefault = name == stats.defaultInterface
+        if let meta = ifaceMeta[name] {
+            info.mac = meta.mac
+            info.mtu = meta.mtu
+            info.state = meta.state
+        }
+        info.ipv4 = ip4[name] ?? []
+        info.ipv6 = ip6[name] ?? []
+        if let b = net2[name] {
+            info.rxTotalBytes = b.rx
+            info.txTotalBytes = b.tx
+            if let a = net1[name], let interval {
+                if b.rx >= a.rx {
+                    info.downRate = (b.rx - a.rx) / interval
+                }
+                if b.tx >= a.tx {
+                    info.upRate = (b.tx - a.tx) / interval
+                }
+            }
+        }
+        if name != "lo" {
+            if let down = info.downRate {
+                totalDown = (totalDown ?? 0) + down
+            }
+            if let up = info.upRate { totalUp = (totalUp ?? 0) + up }
+        }
+        interfaces.append(info)
+    }
+    interfaces.sort {
+        if $0.isDefault != $1.isDefault { return $0.isDefault }
+        if ($0.name == "lo") != ($1.name == "lo") { return $1.name == "lo" }
+        return $0.name < $1.name
+    }
+    stats.interfaces = interfaces
+    stats.netDown = totalDown
+    stats.netUp = totalUp
+
+    // Protokol: delta SNMP2-SNMP1 (negatif/reset = tidak diketahui),
+    // nilai sekarang disimpan untuk gauge.
+    stats.protocolCurrent = snmp2
+    var delta: [String: [String: Double]] = [:]
+    for (proto, values) in snmp2 {
+        var protoDelta: [String: Double] = [:]
+        for (key, value2) in values {
+            if let value1 = snmp1[proto]?[key], value2 >= value1 {
+                protoDelta[key] = value2 - value1
+            }
+        }
+        if !protoDelta.isEmpty { delta[proto] = protoDelta }
+    }
+    stats.protocolDelta = delta
+
     return stats
 }
 
 func rateText(_ bytesPerSec: Double?) -> String {
     guard let v = bytesPerSec else { return "—" }
-    if v < 1024 { return "\(Int(v)) B/s" }
-    if v < 1024 * 1024 { return String(format: "%.1f K/s", v / 1024) }
-    return String(format: "%.1f M/s", v / 1024 / 1024)
+    return MetricsFormat.bytes(v) + "/s"
 }
 
 func ringColor(_ value: Double?) -> Color {
@@ -1217,29 +1968,42 @@ func ringColor(_ value: Double?) -> Color {
 struct OSLogoView: View {
     let osId: String
     var body: some View {
-        ZStack {
-            Circle().fill(logoColor.opacity(0.22))
-            Circle().stroke(logoColor.opacity(0.5), lineWidth: 1)
-            if osId == "ubuntu" {
-                // Circle of Friends sederhana: ring + tiga titik.
-                ZStack {
-                    Circle().stroke(Color.orange, lineWidth: 3)
-                        .frame(width: 19, height: 19)
-                    ForEach(0..<3, id: \.self) { i in
-                        Circle().fill(Color.orange)
-                            .frame(width: 6, height: 6)
-                            .offset(y: -11)
-                            .rotationEffect(.degrees(Double(i) * 120))
+        // Mono Ring: cincin tipis abu + glyph monokrom + titik
+        // aksen warna distro (bukan lingkaran pastel terisi).
+        ZStack(alignment: .bottomTrailing) {
+            ZStack {
+                Circle().stroke(Color.primary.opacity(0.18),
+                                lineWidth: 1)
+                if osId == "ubuntu" {
+                    // Circle of Friends: ring + tiga titik,
+                    // monokrom dengan aksen oranye di titik luar.
+                    ZStack {
+                        Circle().stroke(Color.primary, lineWidth: 2)
+                            .frame(width: 17, height: 17)
+                        ForEach(0..<3, id: \.self) { i in
+                            Circle().fill(Color.primary)
+                                .frame(width: 5, height: 5)
+                                .offset(y: -10)
+                                .rotationEffect(
+                                    .degrees(Double(i) * 120))
+                        }
                     }
-                    Circle().fill(Color.orange).frame(width: 5, height: 5)
+                } else {
+                    Image(systemName: logoSymbol)
+                        .symbolVariant(.none)
+                        .font(.system(size: 16, weight: .light))
+                        .foregroundStyle(Color.primary)
                 }
-            } else {
-                Image(systemName: logoSymbol)
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(logoColor)
             }
+            .frame(width: 40, height: 40)
+            Circle().fill(logoColor)
+                .frame(width: 8, height: 8)
+                .overlay(Circle().stroke(
+                    Color(.systemBackground), lineWidth: 1.5))
+                .offset(x: 1, y: 1)
         }
         .frame(width: 40, height: 40)
+        .accessibilityHidden(true)
     }
 
     var logoColor: Color {
@@ -1257,11 +2021,355 @@ struct OSLogoView: View {
 
     var logoSymbol: String {
         switch osId {
-        case "debian": return "swirl.circle.righthalf.filled"
-        case "arch", "archlinux": return "triangle.fill"
-        case "fedora": return "f.circle.fill"
-        case "alpine": return "mountain.2.fill"
+        case "debian": return "swirl.circle"
+        case "arch", "archlinux": return "triangle"
+        case "fedora": return "f.circle"
+        case "alpine": return "mountain.2"
         default: return "server.rack"
+        }
+    }
+}
+
+
+// MARK: - Metrics Settings + collector
+
+@MainActor
+final class MetricsSettingsStore: ObservableObject {
+    static let shared = MetricsSettingsStore()
+    private let defaults = UserDefaults.standard
+
+    @Published var temperatureUnit: String {
+        didSet { defaults.set(temperatureUnit, forKey: "metrics_temp_unit") }
+    }
+    @Published var storageUnit: String {
+        didSet { defaults.set(storageUnit, forKey: "metrics_storage_unit") }
+    }
+    // 0 = auto refresh mati.
+    @Published var refreshSeconds: Int {
+        didSet {
+            defaults.set(refreshSeconds, forKey: "metrics_refresh_seconds")
+            MetricsCollector.shared.settingsChanged()
+        }
+    }
+    @Published var showLatency: Bool {
+        didSet {
+            defaults.set(showLatency, forKey: "metrics_show_latency")
+            if showLatency { MetricsCollector.shared.refreshLatencies() }
+        }
+    }
+    @Published var moveOfflineToBottom: Bool {
+        didSet { defaults.set(moveOfflineToBottom,
+                               forKey: "metrics_offline_bottom") }
+    }
+    @Published var showSummaryCard: Bool {
+        didSet { defaults.set(showSummaryCard,
+                               forKey: "metrics_summary_card") }
+    }
+    @Published var startOnLaunch: Bool {
+        didSet { defaults.set(startOnLaunch,
+                               forKey: "metrics_start_on_launch") }
+    }
+    @Published var openSingleServerFullView: Bool {
+        didSet { defaults.set(openSingleServerFullView,
+                               forKey: "metrics_single_full_view") }
+    }
+
+    private init() {
+        temperatureUnit = defaults.string(forKey: "metrics_temp_unit") ?? "C"
+        storageUnit = defaults.string(forKey: "metrics_storage_unit")
+            ?? "decimal"
+        refreshSeconds = defaults.object(forKey: "metrics_refresh_seconds")
+            as? Int ?? 5
+        showLatency = defaults.bool(forKey: "metrics_show_latency")
+        moveOfflineToBottom = defaults.object(
+            forKey: "metrics_offline_bottom") as? Bool ?? true
+        showSummaryCard = defaults.bool(forKey: "metrics_summary_card")
+        startOnLaunch = defaults.bool(forKey: "metrics_start_on_launch")
+        openSingleServerFullView = defaults.bool(
+            forKey: "metrics_single_full_view")
+    }
+}
+
+enum MetricsFormat {
+    static func bytes(_ value: Double?) -> String {
+        guard let value, value.isFinite else { return "—" }
+        let binary = UserDefaults.standard.string(
+            forKey: "metrics_storage_unit") == "binary"
+        let base = binary ? 1024.0 : 1000.0
+        let units = binary
+            ? ["B", "KiB", "MiB", "GiB", "TiB"]
+            : ["B", "KB", "MB", "GB", "TB"]
+        var amount = max(value, 0)
+        var index = 0
+        while amount >= base && index < units.count - 1 {
+            amount /= base
+            index += 1
+        }
+        if index == 0 { return "\(Int(amount)) B" }
+        return String(format: "%.1f %@", amount, units[index])
+    }
+
+    static func temperature(_ celsius: Double?) -> String? {
+        guard let celsius else { return nil }
+        if UserDefaults.standard.string(forKey: "metrics_temp_unit") == "F" {
+            return String(format: "%.0f°F", celsius * 9 / 5 + 32)
+        }
+        return String(format: "%.0f°C", celsius)
+    }
+}
+
+// Koleksi metrics terpusat: dipakai kartu, summary, urutan offline,
+// Start Metrics on Launch, dan detail server. Pause saat app tidak
+// aktif, lanjut lagi saat aktif bila koleksi sudah dimulai.
+@MainActor
+final class MetricsCollector: ObservableObject {
+    static let shared = MetricsCollector()
+
+    @Published private(set) var statsById: [String: Stats] = [:]
+    @Published private(set) var errorsById: [String: String] = [:]
+    @Published private(set) var latencyById: [String: Double] = [:]
+    @Published private(set) var historyById: [String: [MetricsSample]] = [:]
+
+    private var profiles: [HostProfile] = []
+    private var started = false
+    private var appActive = true
+    private var loopTask: Task<Void, Never>?
+    private var busyIds = Set<String>()
+
+    private init() {}
+
+    func configure(profiles: [HostProfile]) {
+        // Enable Metrics per server; SSH + Backend API (.api lewat
+        // /api/exec). Urutan mengikuti urutan server apa adanya.
+        let eligible = profiles.filter {
+            ($0.isSSH || $0.isApi) && $0.metricsEnabled
+        }
+        let changed = eligible.map(\.id) != self.profiles.map(\.id)
+        self.profiles = eligible
+        let ids = Set(eligible.map(\.id))
+        statsById = statsById.filter { ids.contains($0.key) }
+        errorsById = errorsById.filter { ids.contains($0.key) }
+        latencyById = latencyById.filter { ids.contains($0.key) }
+        historyById = historyById.filter { ids.contains($0.key) }
+        if started && changed && appActive {
+            Task { await refreshAll() }
+            scheduleLoop()
+        }
+    }
+
+    func start(profiles: [HostProfile]) {
+        configure(profiles: profiles)
+        guard !started else { return }
+        started = true
+        guard appActive else { return }
+        Task { await refreshAll() }
+        scheduleLoop()
+    }
+
+    func setAppActive(_ active: Bool) {
+        appActive = active
+        if active {
+            if started {
+                Task { await refreshAll() }
+                scheduleLoop()
+            }
+        } else {
+            loopTask?.cancel()
+            loopTask = nil
+        }
+    }
+
+    func settingsChanged() {
+        if started && appActive { scheduleLoop() }
+    }
+
+    func refreshLatencies() {
+        guard started else { return }
+        for profile in profiles {
+            Task { await measureLatency(profile) }
+        }
+    }
+
+    func refreshAll() async {
+        await withTaskGroup(of: Void.self) { group in
+            for profile in profiles {
+                group.addTask { @MainActor in
+                    await self.refresh(profile)
+                }
+            }
+        }
+    }
+
+    func refresh(_ profile: HostProfile) async {
+        guard !busyIds.contains(profile.id) else { return }
+        busyIds.insert(profile.id)
+        defer { busyIds.remove(profile.id) }
+        if MetricsSettingsStore.shared.showLatency {
+            Task { await measureLatency(profile) }
+        }
+        do {
+            let result = try await fetchStats(profile)
+            let previousUptime = statsById[profile.id]?.uptimeSec
+            statsById[profile.id] = result
+            errorsById[profile.id] = nil
+            if !result.osId.isEmpty {
+                UserDefaults.standard.set(
+                    result.osId, forKey: "osid_\(profile.id)")
+            }
+            // Uptime mundur = server restart: riwayat lama tidak
+            // sebanding, mulai dari nol.
+            var history = historyById[profile.id] ?? []
+            if let previous = previousUptime,
+               let current = result.uptimeSec, current < previous {
+                history = []
+            }
+            history.append(MetricsSample(
+                cpu: result.cpuBreakdown,
+                memUsedPercent: result.mem,
+                memBuffCachePercent: result.memBuffCachePercent,
+                memFreePercent: result.memFreePercent,
+                netDown: result.netDown, netUp: result.netUp,
+                ioRead: result.ioRead, ioWrite: result.ioWrite))
+            historyById[profile.id] = Array(history.suffix(60))
+        } catch {
+            errorsById[profile.id] = error.localizedDescription
+        }
+    }
+
+    private func scheduleLoop() {
+        loopTask?.cancel()
+        let seconds = MetricsSettingsStore.shared.refreshSeconds
+        guard started, appActive, seconds > 0 else { return }
+        loopTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(seconds))
+                guard !Task.isCancelled, let self, self.appActive else {
+                    return
+                }
+                await self.refreshAll()
+            }
+        }
+    }
+
+    // Latency TCP nyata ke host:port SSH profile (bukan durasi fetch
+    // yang mengandung sleep 1 detik untuk rate).
+    private func measureLatency(_ profile: HostProfile) async {
+        // Backend API tidak punya endpoint SSH untuk diukur.
+        // Target jump sering IP privat di belakang bastion: latency
+        // TCP langsung ke sana salah/kosong, jadi tidak diukur.
+        if !profile.isSSH || profile.hasBastion {
+            latencyById[profile.id] = nil
+            return
+        }
+        let host = profile.host.trimmingCharacters(in: .whitespaces)
+        guard !host.isEmpty, (1...65535).contains(profile.port),
+              let port = NWEndpoint.Port(rawValue: UInt16(profile.port))
+        else { return }
+        let startedAt = Date()
+        let ms: Double? = await withCheckedContinuation { continuation in
+            let connection = NWConnection(
+                host: NWEndpoint.Host(host), port: port, using: .tcp)
+            var finished = false
+            let finish: (Double?) -> Void = { value in
+                guard !finished else { return }
+                finished = true
+                connection.cancel()
+                continuation.resume(returning: value)
+            }
+            connection.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    finish(Date().timeIntervalSince(startedAt) * 1000)
+                case .failed, .cancelled:
+                    finish(nil)
+                default:
+                    break
+                }
+            }
+            connection.start(queue: .global(qos: .utility))
+            DispatchQueue.global(qos: .utility)
+                .asyncAfter(deadline: .now() + 3) { finish(nil) }
+        }
+        if let ms {
+            latencyById[profile.id] = ms
+        } else {
+            latencyById[profile.id] = nil
+        }
+    }
+}
+
+struct MetricsSettingsView: View {
+    @ObservedObject var settings = MetricsSettingsStore.shared
+
+    var body: some View {
+        Form {
+            Section {
+                Picker(selection: $settings.temperatureUnit) {
+                    Text("°C").tag("C")
+                    Text("°F").tag("F")
+                } label: {
+                    metricsSettingLabel("thermometer.medium", .orange,
+                                        "Temperature Unit")
+                }
+                Picker(selection: $settings.storageUnit) {
+                    Text("Decimal (1000)").tag("decimal")
+                    Text("Binary (1024)").tag("binary")
+                } label: {
+                    metricsSettingLabel("internaldrive", .gray,
+                                        "Storage Unit")
+                }
+                Picker(selection: $settings.refreshSeconds) {
+                    Text("2s").tag(2)
+                    Text("5s").tag(5)
+                    Text("10s").tag(10)
+                    Text("30s").tag(30)
+                    Text("Mati").tag(0)
+                } label: {
+                    metricsSettingLabel("clock", .purple,
+                                        "Auto Refresh Duration")
+                }
+                Toggle(isOn: $settings.showLatency) {
+                    metricsSettingLabel("speedometer", MJRAccent.blue,
+                                        "Show Latency")
+                }
+                Toggle(isOn: $settings.moveOfflineToBottom) {
+                    metricsSettingLabel("arrow.down.to.line", .blue,
+                                        "Move Offline Servers to Bottom")
+                }
+                Toggle(isOn: $settings.showSummaryCard) {
+                    metricsSettingLabel("square.stack.3d.up", .gray,
+                                        "Show Summary Card")
+                }
+            }
+            Section {
+                Toggle(isOn: $settings.startOnLaunch) {
+                    metricsSettingLabel("power.circle", MJRAccent.green,
+                                        "Start Metrics on Launch")
+                }
+            } footer: {
+                Text("Collect metrics as soon as MJR Files opens, even "
+                     + "before visiting the Metrics tab. Collection "
+                     + "pauses while the app is in the background.")
+            }
+            Section {
+                Toggle(isOn: $settings.openSingleServerFullView) {
+                    metricsSettingLabel(
+                        "arrow.up.left.and.arrow.down.right", .blue,
+                        "Open Single Server in Full View")
+                }
+            } footer: {
+                Text("When only one server is saved and its metrics are "
+                     + "enabled, open its full metrics view automatically.")
+            }
+        }
+        .navigationTitle("Metrics Settings")
+    }
+
+    private func metricsSettingLabel(_ icon: String, _ color: Color,
+                                     _ title: String) -> some View {
+        HStack(spacing: 12) {
+            MJRIconTile(systemName: icon, accent: color, size: 36)
+            Text(title)
         }
     }
 }
@@ -1297,15 +2405,67 @@ struct RingView: View {
     }
 }
 
+// Sparkline dua seri garis (down/read hijau, up/write biru) dari
+// riwayat collector; skala bersama supaya keduanya sebanding.
+struct MetricsSparkline: View {
+    let downHistory: [Double]
+    let upHistory: [Double]
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                linePath(downHistory, size: geo.size)
+                    .stroke(Color.green,
+                            style: StrokeStyle(lineWidth: 1.5,
+                                               lineCap: .round,
+                                               lineJoin: .round))
+                linePath(upHistory, size: geo.size)
+                    .stroke(Color.blue,
+                            style: StrokeStyle(lineWidth: 1.5,
+                                               lineCap: .round,
+                                               lineJoin: .round))
+            }
+        }
+    }
+
+    private var scaleMax: Double {
+        max(downHistory.max() ?? 0, upHistory.max() ?? 0, 1)
+    }
+
+    private func linePath(_ values: [Double], size: CGSize) -> Path {
+        var path = Path()
+        guard size.width > 0, size.height > 0 else { return path }
+        let usable = values.isEmpty ? [0.0] : values
+        let points: [CGPoint] = usable.enumerated().map { index, value in
+            let x = usable.count > 1
+                ? size.width * CGFloat(index) / CGFloat(usable.count - 1)
+                : size.width / 2
+            let fraction = min(max(value / scaleMax, 0), 1)
+            let y = size.height - 1
+                - CGFloat(fraction) * max(size.height - 2, 0)
+            return CGPoint(x: x, y: y)
+        }
+        if points.count == 1 {
+            path.move(to: CGPoint(x: 0, y: points[0].y))
+            path.addLine(to: CGPoint(x: size.width, y: points[0].y))
+            return path
+        }
+        path.move(to: points[0])
+        for point in points.dropFirst() { path.addLine(to: point) }
+        return path
+    }
+}
+
 struct RateBox: View {
     let title: String
     let down: Double?
     let up: Double?
-    let history: [Double]
+    let downHistory: [Double]
+    let upHistory: [Double]
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-            HStack(alignment: .bottom, spacing: 4) {
+            HStack(alignment: .center, spacing: 6) {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.down")
@@ -1322,16 +2482,10 @@ struct RateBox: View {
                             .fixedSize(horizontal: true, vertical: false)
                     }
                 }
-                Spacer()
-                // Grafik batang mini dari riwayat rate.
-                HStack(alignment: .bottom, spacing: 2) {
-                    ForEach(Array(history.enumerated()), id: \.offset) { _, v in
-                        RoundedRectangle(cornerRadius: 1)
-                            .fill(Color.secondary.opacity(0.55))
-                            .frame(width: 3, height: barHeight(v))
-                    }
-                }
-                .frame(height: 18, alignment: .bottom)
+                MetricsSparkline(downHistory: downHistory,
+                                 upHistory: upHistory)
+                    .frame(minWidth: 36, maxWidth: .infinity)
+                    .frame(height: 26)
             }
         }
         .padding(.horizontal, 8)
@@ -1340,63 +2494,296 @@ struct RateBox: View {
         .background(Color.primary.opacity(0.05),
                     in: RoundedRectangle(cornerRadius: 14))
     }
-
-    func barHeight(_ v: Double) -> CGFloat {
-        let maxV = max(history.max() ?? 1, 1)
-        return max(3, CGFloat(v / maxV) * 18)
-    }
 }
 
 struct MetricsView: View {
     @EnvironmentObject var store: Store
+    @ObservedObject var collector = MetricsCollector.shared
+    @ObservedObject var settings = MetricsSettingsStore.shared
+    @State var selected: HostProfile?
+    @State var selectedGroupId: String?   // nil = ALL
+
+    // Server yang ikut metrics: SSH + Backend API, Enable Metrics
+    // per server; urutan mengikuti urutan server, offline di bawah
+    // bila setting-nya nyala.
+    var allServers: [HostProfile] {
+        let eligible = store.profiles.filter {
+            ($0.isSSH || $0.isApi) && $0.metricsEnabled
+        }
+        guard settings.moveOfflineToBottom else { return eligible }
+        return eligible.sorted { a, b in
+            let aOffline = collector.errorsById[a.id] != nil
+            let bOffline = collector.errorsById[b.id] != nil
+            if aOffline != bOffline { return !aOffline }
+            return false
+        }
+    }
+
+    var servers: [HostProfile] {
+        guard let selectedGroupId else { return allServers }
+        return allServers.filter { $0.groupId == selectedGroupId }
+    }
+
     var body: some View {
         NavigationStack {
             Group {
-                if store.profiles.filter({ $0.isSSH }).isEmpty {
+                if store.profiles.filter({ $0.isSSH || $0.isApi }).isEmpty {
                     EmptyAccountsView(title: "Belum ada server")
+                } else if allServers.isEmpty {
+                    MJREmptyState(
+                        title: "Metrics dimatikan",
+                        systemName: "cpu",
+                        accent: MJRAccent.blue,
+                        message: "Enable Metrics mati untuk "
+                            + "semua server. Nyalakan di menu Server "
+                            + "→ edit server → Advanced.")
+                } else if settings.openSingleServerFullView,
+                          allServers.count == 1, let only = allServers.first {
+                    MetricDetailView(profile: only)
                 } else {
-                    List(store.profiles.filter { $0.isSSH }) { profile in
-                        MetricCard(profile: profile)
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
-                            .listRowInsets(EdgeInsets(top: 5, leading: 12,
-                                                      bottom: 5, trailing: 12))
+                    VStack(spacing: 0) {
+                        groupChips
+                        serverList
                     }
-                    .listStyle(.plain)
                 }
             }
             .navigationTitle("Metrics")
+            .navigationDestination(item: $selected) { profile in
+                MetricDetailView(profile: profile)
+            }
         }
+        .task { collector.start(profiles: store.profiles) }
+        .onChange(of: store.profiles) { _, profiles in
+            collector.configure(profiles: profiles)
+        }
+        .onChange(of: store.groups) { _, groups in
+            if let selectedGroupId,
+               !groups.contains(where: { $0.id == selectedGroupId }) {
+                self.selectedGroupId = nil
+            }
+        }
+    }
+
+    var groupChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                chip(title: "ALL", selected: selectedGroupId == nil) {
+                    selectedGroupId = nil
+                }
+                ForEach(store.groups) { group in
+                    chip(title: group.name,
+                         selected: selectedGroupId == group.id) {
+                        selectedGroupId = group.id
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+        }
+    }
+
+    func chip(title: String, selected: Bool,
+              action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                MJRPlainIcon(
+                    systemName: title == "ALL"
+                        ? "square.grid.2x2" : "square.stack.3d.up",
+                    accent: title == "ALL" ? MJRAccent.gray
+                        : MJRAccent.indigo,
+                    size: 13)
+                Text(title)
+            }
+            .font(.subheadline.weight(selected ? .semibold : .regular))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(selected ? Color.primary.opacity(0.12)
+                                 : Color.primary.opacity(0.07),
+                        in: Capsule())
+            .overlay(Capsule().stroke(
+                Color.primary.opacity(selected ? 0.45 : 0.12),
+                lineWidth: 1))
+            .foregroundStyle(Color.primary)
+        }
+        .buttonStyle(.plain)
+    }
+
+    var serverList: some View {
+        List {
+            if settings.showSummaryCard {
+                MetricsSummaryCard(servers: servers)
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(
+                        top: 5, leading: 12, bottom: 5,
+                        trailing: 12))
+            }
+            if servers.isEmpty {
+                MJREmptyState(
+                    title: "Tidak ada server",
+                    systemName: "cpu",
+                    accent: MJRAccent.blue,
+                    message: "Tidak ada server metrics di group ini.")
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+            }
+            ForEach(servers) { profile in
+                MetricCard(profile: profile)
+                    .contentShape(Rectangle())
+                    .onTapGesture { selected = profile }
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(
+                        top: 5, leading: 12, bottom: 5,
+                        trailing: 12))
+            }
+        }
+        .listStyle(.plain)
+        .refreshable { await collector.refreshAll() }
+    }
+}
+
+struct MetricsSummaryCard: View {
+    let servers: [HostProfile]
+    @ObservedObject var collector = MetricsCollector.shared
+
+    var online: Int {
+        servers.filter {
+            collector.statsById[$0.id] != nil
+                && collector.errorsById[$0.id] == nil
+        }.count
+    }
+    var offline: Int {
+        servers.filter { collector.errorsById[$0.id] != nil }.count
+    }
+
+    func average(_ keyPath: KeyPath<Stats, Double?>) -> Double? {
+        let values = servers.compactMap {
+            collector.statsById[$0.id]?[keyPath: keyPath]
+        }
+        guard !values.isEmpty else { return nil }
+        return values.reduce(0, +) / Double(values.count)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                MJRPlainIcon(systemName: "chart.bar",
+                             accent: MJRAccent.blue, size: 17)
+                Text("Summary").font(.headline)
+                Spacer()
+                MJRPlainIcon(systemName: "server.rack",
+                             accent: MJRAccent.teal, size: 13)
+                Text("\(online) online · \(offline) offline")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            HStack(spacing: 8) {
+                summaryItem("CPU", average(\.cpu))
+                summaryItem("Memory", average(\.mem))
+                summaryItem("Disk", average(\.disk))
+            }
+        }
+        .padding(12)
+        .background(Color.primary.opacity(0.05),
+                    in: RoundedRectangle(cornerRadius: 20))
+        .overlay(RoundedRectangle(cornerRadius: 20)
+            .stroke(Color.primary.opacity(0.08)))
+    }
+
+    private func summaryItem(_ label: String, _ value: Double?) -> some View {
+        VStack(spacing: 3) {
+            MJRPlainIcon(
+                systemName: label == "CPU" ? "cpu"
+                    : label == "Memory" ? "memorychip"
+                        : "internaldrive",
+                accent: label == "CPU" ? MJRAccent.blue
+                    : label == "Memory" ? MJRAccent.green
+                        : MJRAccent.orange,
+                size: 15)
+            Text(label).font(.caption2).foregroundStyle(.secondary)
+            Text(value.map { "\(Int($0))%" } ?? "—")
+                .font(.headline)
+                .foregroundStyle(ringColor(value))
+            Text("rata-rata").font(.caption2).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
+        .background(Color.primary.opacity(0.04),
+                    in: RoundedRectangle(cornerRadius: 14))
     }
 }
 
 struct MetricCard: View {
     let profile: HostProfile
-    @State var stats: Stats?
-    @State var error: String?
-    @State var busy = false
-    @State var netHistory: [Double] = []
-    @State var ioHistory: [Double] = []
+    @ObservedObject var collector = MetricsCollector.shared
+    @ObservedObject var settings = MetricsSettingsStore.shared
+
+    var stats: Stats? { collector.statsById[profile.id] }
+    var error: String? { collector.errorsById[profile.id] }
+    var history: [MetricsSample] {
+        collector.historyById[profile.id] ?? []
+    }
+    var osId: String {
+        if let osId = stats?.osId, !osId.isEmpty { return osId }
+        return UserDefaults.standard.string(forKey: "osid_\(profile.id)")
+            ?? ""
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            // Seluruh kartu (termasuk area Uptime) bisa diketuk:
+            // onTapGesture di MetricsView menutupi kartu ini.
             HStack(spacing: 10) {
-                OSLogoView(osId: stats?.osId ?? "")
+                OSLogoView(osId: osId)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(profile.name).font(.headline)
+                    Text(profile.name).font(.headline).lineLimit(1)
                     HStack(spacing: 5) {
                         Circle()
-                            .fill(stats == nil ? Color.orange : Color.green)
+                            .fill(error != nil ? Color.red
+                                  : stats == nil ? Color.orange : Color.green)
                             .frame(width: 7, height: 7)
                         Text(stats?.os ?? profile.detail)
                             .font(.caption).foregroundStyle(.secondary)
                             .lineLimit(1)
+                        if settings.showLatency, profile.isSSH {
+                            MJRPlainIcon(systemName: "speedometer",
+                                         accent: MJRAccent.cyan,
+                                         size: 11)
+                            Text(collector.latencyById[profile.id]
+                                 .map { "· \(Int($0.rounded())) ms" }
+                                 ?? "· — ms")
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        if let temp = MetricsFormat.temperature(stats?.tempC) {
+                            MJRPlainIcon(systemName: "thermometer",
+                                         accent: MJRAccent.red,
+                                         size: 11)
+                            Text("· \(temp)")
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
                     }
                 }
                 Spacer()
-                Text(stats?.uptimeText ?? "Uptime —")
-                    .font(.caption2).foregroundStyle(.secondary)
-                    .lineLimit(1).minimumScaleFactor(0.8)
+                VStack(alignment: .trailing, spacing: 1) {
+                    HStack(spacing: 3) {
+                        MJRPlainIcon(systemName: "clock",
+                                     accent: MJRAccent.cyan, size: 10)
+                        Text("Uptime").font(.caption2)
+                    }
+                        .foregroundStyle(.secondary)
+                    Text(stats?.uptimeDurationText ?? "—")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                }
+                Image(systemName: "chevron.right")
+                    .font(.caption.bold())
+                    .foregroundStyle(.tertiary)
             }
             .renameAccount(profile)
 
@@ -1404,26 +2791,39 @@ struct MetricCard: View {
                 RingView(label: "CPU", value: stats?.cpu,
                          sub: "\(stats?.cores ?? "-") Cores")
                 RingView(label: "Memory", value: stats?.mem,
-                         sub: stats?.memTotal ?? "-")
+                         sub: stats?.memTotalBytes.map {
+                             MetricsFormat.bytes($0)
+                         } ?? stats?.memTotal ?? "-")
                 RingView(label: "Disk", value: stats?.disk,
-                         sub: stats?.diskTotal ?? "-")
+                         sub: stats?.diskTotalBytes.map {
+                             MetricsFormat.bytes($0)
+                         } ?? stats?.diskTotal ?? "-")
                 VStack(spacing: 8) {
                     RateBox(title: "Network", down: stats?.netDown,
-                            up: stats?.netUp, history: netHistory)
+                            up: stats?.netUp,
+                            downHistory: history.map { $0.netDown ?? 0 },
+                            upHistory: history.map { $0.netUp ?? 0 })
                     RateBox(title: "I/O", down: stats?.ioRead,
-                            up: stats?.ioWrite, history: ioHistory)
+                            up: stats?.ioWrite,
+                            downHistory: history.map { $0.ioRead ?? 0 },
+                            upHistory: history.map { $0.ioWrite ?? 0 })
                 }
-                .frame(minWidth: 108, maxWidth: .infinity)
+                .frame(minWidth: 118, maxWidth: .infinity)
             }
 
             if let error {
                 HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
+                    Image(systemName: "exclamationmark.triangle")
                         .foregroundStyle(.red)
                     Text(error).font(.caption).foregroundStyle(.red)
                         .lineLimit(2)
                     Spacer()
-                    Button("Retry") { load() }.font(.caption.bold())
+                    Button {
+                        Task { await collector.refresh(profile) }
+                    } label: {
+                        Label("Retry", systemImage: "arrow.clockwise")
+                    }
+                    .font(.caption.bold())
                 }
             }
         }
@@ -1435,38 +2835,6 @@ struct MetricCard: View {
             in: RoundedRectangle(cornerRadius: 20))
         .overlay(RoundedRectangle(cornerRadius: 20)
             .stroke(Color.primary.opacity(0.08)))
-        // Metrik diambil otomatis saat tab dibuka, lalu refresh
-        // tiap 5 detik selama kartu ini tampil.
-        .task {
-            while !Task.isCancelled {
-                await loadAsync()
-                try? await Task.sleep(for: .seconds(5))
-            }
-        }
-    }
-
-    func load() {
-        Task { await loadAsync() }
-    }
-
-    func loadAsync() async {
-        if busy { return }
-        busy = true
-        do {
-            let result = try await fetchStats(profile)
-            stats = result; error = nil
-            if !result.osId.isEmpty {
-                UserDefaults.standard.set(result.osId,
-                                          forKey: "osid_\(profile.id)")
-            }
-            netHistory = Array((netHistory
-                + [(result.netDown ?? 0) + (result.netUp ?? 0)]).suffix(12))
-            ioHistory = Array((ioHistory
-                + [(result.ioRead ?? 0) + (result.ioWrite ?? 0)]).suffix(12))
-        } catch {
-            self.error = error.localizedDescription
-        }
-        busy = false
     }
 }
 
@@ -1478,42 +2846,84 @@ struct ContainerSummary {
     var images: Int?
     var cpus: Int?
     var memGB: Double?
-    var noDocker = false
+    var noEngine = false
 }
 
+// Ringkasan container sesuai Container Type profile. Format
+// `podman info` beda dari docker, jadi keduanya memakai perintah
+// yang bentuknya sama dan nyata: version --format, ps -q/-aq,
+// images -q (dihitung barisnya), nproc, free. Daemon/engine yang
+// tidak menjawab `info` dilaporkan noEngine, bukan angka nol palsu.
 func fetchContainerSummary(_ profile: HostProfile) async throws -> ContainerSummary {
-    let out = try await Remote(profile: profile).run(
-        "command -v docker >/dev/null 2>&1 || { echo NODOCKER; exit 0; }; "
-        + "docker info --format '{{.ServerVersion}}|{{.ContainersRunning}}|"
-        + "{{.ContainersStopped}}|{{.Containers}}|{{.Images}}|{{.NCPU}}|"
-        + "{{.MemTotal}}' 2>/dev/null || echo NODOCKER")
+    let engine = profile.resolvedContainerType
+    let versionFormat = engine == "podman"
+        ? "{{.Client.Version}}" : "{{.Server.Version}}"
+    let script = "command -v \(engine) >/dev/null 2>&1 "
+        + "|| { echo NOENGINE; exit 0; }; "
+        + "\(engine) info >/dev/null 2>&1 "
+        + "|| { echo NOENGINE; exit 0; }; "
+        + "echo \"VERSION=$(\(engine) version --format "
+        + "'\(versionFormat)' 2>/dev/null "
+        + "|| \(engine) --version | awk '{print $3}' | tr -d ,)\"; "
+        + "echo \"RUNNING=$(\(engine) ps -q 2>/dev/null | wc -l)\"; "
+        + "echo \"TOTAL=$(\(engine) ps -aq 2>/dev/null | wc -l)\"; "
+        + "echo \"IMAGES=$(\(engine) images -q 2>/dev/null | wc -l)\"; "
+        + "echo \"CPUS=$(nproc 2>/dev/null)\"; "
+        + "echo \"MEMBYTES=$(free -b 2>/dev/null "
+        + "| awk '/^Mem:/{print $2}')\""
+    let out = try await Remote(profile: profile).run(script)
     var summary = ContainerSummary()
-    let line = out.trimmingCharacters(in: .whitespacesAndNewlines)
-    if line == "NODOCKER" || line.isEmpty {
-        summary.noDocker = true
+    if out.contains("NOENGINE") {
+        summary.noEngine = true
         return summary
     }
-    let parts = line.split(separator: "|").map(String.init)
-    guard parts.count == 7 else { summary.noDocker = true; return summary }
-    summary.version = parts[0]
-    summary.running = Int(parts[1])
-    summary.stopped = Int(parts[2])
-    summary.total = Int(parts[3])
-    summary.images = Int(parts[4])
-    summary.cpus = Int(parts[5])
-    if let bytes = Double(parts[6]) { summary.memGB = bytes / 1_073_741_824 }
+    for line in out.split(separator: "\n") {
+        let parts = line.split(separator: "=", maxSplits: 1)
+        guard parts.count == 2 else { continue }
+        let value = String(parts[1])
+            .trimmingCharacters(in: .whitespaces)
+        switch parts[0] {
+        case "VERSION": if !value.isEmpty { summary.version = value }
+        case "RUNNING": summary.running = Int(value)
+        case "TOTAL": summary.total = Int(value)
+        case "IMAGES": summary.images = Int(value)
+        case "CPUS": summary.cpus = Int(value)
+        case "MEMBYTES":
+            if let bytes = Double(value) {
+                summary.memGB = bytes / 1_073_741_824
+            }
+        default: break
+        }
+    }
+    if let total = summary.total, let running = summary.running {
+        summary.stopped = max(0, total - running)
+    }
     return summary
 }
 
 struct ContainerView: View {
     @EnvironmentObject var store: Store
+
+    var servers: [HostProfile] {
+        // Enable Container per server; urutan = urutan server.
+        store.profiles.filter { $0.isSSH && $0.containerEnabled }
+    }
+
     var body: some View {
         NavigationStack {
             Group {
                 if store.profiles.filter({ $0.isSSH }).isEmpty {
                     EmptyAccountsView(title: "Belum ada server")
+                } else if servers.isEmpty {
+                    MJREmptyState(
+                        title: "Container dimatikan",
+                        systemName: "cube",
+                        accent: MJRAccent.indigo,
+                        message: "Enable Container mati untuk "
+                            + "semua server. Nyalakan di menu Server "
+                            + "→ edit server → Advanced.")
                 } else {
-                    List(store.profiles.filter { $0.isSSH }) { profile in
+                    List(servers) { profile in
                         NavigationLink {
                             VpsView(profile: profile)
                         } label: { ContainerCard(profile: profile) }
@@ -1537,12 +2947,13 @@ struct ContainerCard: View {
     var statusText: String {
         if error != nil { return "Offline" }
         guard let summary else { return "Connecting" }
-        return summary.noDocker ? "No Docker" : "Connected"
+        return summary.noEngine
+            ? "No \(profile.containerTypeLabel)" : "Connected"
     }
     var statusColor: Color {
         if error != nil { return .red }
         guard let summary else { return .orange }
-        return summary.noDocker ? .orange : .green
+        return summary.noEngine ? .orange : .green
     }
 
     var body: some View {
@@ -1556,13 +2967,13 @@ struct ContainerCard: View {
                         Circle().fill(statusColor).frame(width: 7, height: 7)
                         Text(statusText)
                             .font(.caption).foregroundStyle(statusColor)
-                        Text("· Docker")
+                        Text("· \(profile.containerTypeLabel)")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 Spacer()
-                Image(systemName: "shippingbox.fill")
-                    .foregroundStyle(.blue)
+                MJRPlainIcon(systemName: "shippingbox",
+                             accent: MJRAccent.indigo, size: 20)
                 Text(summary?.version ?? "—")
                     .font(.caption.monospaced()).foregroundStyle(.secondary)
             }
@@ -1572,8 +2983,8 @@ struct ContainerCard: View {
                          value: summary?.running, color: .green)
                 countBox(icon: "stop.fill", label: "Stopped",
                          value: summary?.stopped, color: .secondary)
-                countBox(icon: "cube.fill", label: "Total",
-                         value: summary?.total, color: .blue)
+                countBox(icon: "cube", label: "Total",
+                         value: summary?.total, color: MJRAccent.indigo)
             }
 
             HStack {
@@ -1589,7 +3000,13 @@ struct ContainerCard: View {
             }
 
             if let error {
-                Text(error).font(.caption).foregroundStyle(.red).lineLimit(2)
+                HStack(spacing: 6) {
+                    MJRPlainIcon(
+                        systemName: "exclamationmark.triangle",
+                        accent: MJRAccent.red, size: 13)
+                    Text(error).font(.caption)
+                        .foregroundStyle(.red).lineLimit(2)
+                }
             }
         }
         .padding(12)
@@ -1613,7 +3030,7 @@ struct ContainerCard: View {
                   color: Color) -> some View {
         VStack(spacing: 6) {
             HStack(spacing: 5) {
-                Image(systemName: icon).font(.caption2).foregroundStyle(color)
+                MJRPlainIcon(systemName: icon, accent: color, size: 14)
                 Text(label).font(.caption).foregroundStyle(.secondary)
             }
             Text(value.map(String.init) ?? "—")
@@ -1628,7 +3045,12 @@ struct ContainerCard: View {
 
     func bottomStat(icon: String, text: String) -> some View {
         HStack(spacing: 5) {
-            Image(systemName: icon).font(.caption).foregroundStyle(.secondary)
+            MJRPlainIcon(
+                systemName: icon,
+                accent: icon == "cpu" ? MJRAccent.blue
+                    : icon == "memorychip" ? MJRAccent.green
+                        : MJRAccent.indigo,
+                size: 14)
             Text(text).font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -1654,62 +3076,125 @@ struct VpsView: View {
     var body: some View {
         List {
             if let stats {
-                Section(profile.name) {
-                    LabeledContent("OS", value: stats.os)
-                    LabeledContent("Uptime", value: stats.uptimeText)
-                    LabeledContent("CPU", value: stats.cpu.map { "\(Int($0))%" } ?? "-")
-                    LabeledContent("Memory", value: stats.mem.map { "\(Int($0))%" } ?? "-")
-                    LabeledContent("Disk /", value: stats.disk.map { "\(Int($0))%" } ?? "-")
+                Section {
+                    LabeledContent {
+                        Text(stats.os)
+                    } label: {
+                        Label("OS", systemImage: "info.circle")
+                    }
+                    LabeledContent {
+                        Text(stats.uptimeText)
+                    } label: {
+                        Label("Uptime",
+                              systemImage: "clock.arrow.circlepath")
+                    }
+                    LabeledContent {
+                        Text(stats.cpu.map { "\(Int($0))%" } ?? "-")
+                    } label: {
+                        Label("CPU", systemImage: "cpu")
+                    }
+                    LabeledContent {
+                        Text(stats.mem.map { "\(Int($0))%" } ?? "-")
+                    } label: {
+                        Label("Memory", systemImage: "memorychip")
+                    }
+                    LabeledContent {
+                        Text(stats.disk.map { "\(Int($0))%" } ?? "-")
+                    } label: {
+                        Label("Disk /", systemImage: "internaldrive")
+                    }
+                } header: {
+                    MJRSectionHeader(title: profile.name,
+                                     systemName: "server.rack",
+                                     accent: MJRAccent.teal)
                 }
             }
             if let error { Text(error).foregroundStyle(.red) }
-            Section("Service systemd") {
+            Section {
                 ForEach(services, id: \.self) { service in
-                    HStack {
-                        Circle().fill(.green).frame(width: 9, height: 9)
+                    HStack(spacing: 10) {
+                        MJRPlainIcon(systemName: "gearshape",
+                                     accent: MJRAccent.green, size: 18)
                         Text(service)
                         Spacer()
                         Menu {
-                            Button("Restart") {
+                            Button {
                                 confirm = ("Restart \(service)?",
                                            "systemctl restart \(service)")
+                            } label: {
+                                Label("Restart",
+                                      systemImage: "arrow.clockwise")
                             }
-                            Button("Stop", role: .destructive) {
+                            Button(role: .destructive) {
                                 confirm = ("Stop \(service)?",
                                            "systemctl stop \(service)")
+                            } label: {
+                                Label("Stop",
+                                      systemImage: "stop.circle")
                             }
-                            Button("Log") {
+                            Button {
                                 confirm = ("Log \(service)",
                                            "journalctl -u \(service) -n 40 --no-pager")
+                            } label: {
+                                Label("Log", systemImage: "doc.text")
                             }
-                        } label: { Image(systemName: "ellipsis.circle") }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                        }
+                        .accessibilityLabel("Menu service \(service)")
                     }
                 }
+            } header: {
+                MJRSectionHeader(title: "Service systemd",
+                                 systemImage: "gearshape",
+                                 accent: MJRAccent.green)
             }
-            Section("Container Docker") {
+            Section {
                 if containers.isEmpty {
-                    Text("Tidak ada container atau Docker tidak terpasang.")
+                    Label("Tidak ada container atau "
+                          + profile.containerTypeLabel
+                          + " tidak terpasang.",
+                          systemImage: "cube")
                         .foregroundStyle(.secondary)
                 }
                 ForEach(containers, id: \.self) { line in
                     let name = line.split(separator: "|").first.map(String.init) ?? line
-                    HStack {
-                        Image(systemName: "shippingbox").foregroundStyle(.blue)
+                    HStack(spacing: 10) {
+                        MJRPlainIcon(systemName: "shippingbox",
+                                     accent: MJRAccent.indigo,
+                                     size: 18)
                         Text(line).font(.caption)
                         Spacer()
                         Menu {
-                            Button("Restart") {
-                                confirm = ("Restart \(name)?", "docker restart \(name)")
+                            Button {
+                                confirm = ("Restart \(name)?", "\(profile.resolvedContainerType) restart \(name)")
+                            } label: {
+                                Label("Restart",
+                                      systemImage: "arrow.clockwise")
                             }
-                            Button("Stop", role: .destructive) {
-                                confirm = ("Stop \(name)?", "docker stop \(name)")
+                            Button(role: .destructive) {
+                                confirm = ("Stop \(name)?", "\(profile.resolvedContainerType) stop \(name)")
+                            } label: {
+                                Label("Stop",
+                                      systemImage: "stop.circle")
                             }
-                            Button("Start") {
-                                confirm = ("Start \(name)?", "docker start \(name)")
+                            Button {
+                                confirm = ("Start \(name)?", "\(profile.resolvedContainerType) start \(name)")
+                            } label: {
+                                Label("Start",
+                                      systemImage: "play.circle")
                             }
-                        } label: { Image(systemName: "ellipsis.circle") }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                        }
+                        .accessibilityLabel("Menu container \(name)")
                     }
                 }
+            } header: {
+                MJRSectionHeader(
+                    title: "Container \(profile.containerTypeLabel)",
+                    systemImage: "cube",
+                    accent: MJRAccent.indigo)
             }
         }
         .navigationTitle("Dashboard VPS")
@@ -1734,12 +3219,14 @@ struct VpsView: View {
                 let svc = try await remote.run(
                     "systemctl list-units --type=service --state=running "
                     + "--no-legend --plain | awk '{print $1}' | head -60")
-                let docker = (try? await remote.run(
-                    "docker ps -a --format '{{.Names}}|{{.Status}}' | head -40")) ?? ""
+                let engine = profile.resolvedContainerType
+                let listed = (try? await remote.run(
+                    "\(engine) ps -a --format '{{.Names}}|{{.Status}}' "
+                    + "| head -40")) ?? ""
                 await MainActor.run {
                     stats = result
                     services = svc.split(separator: "\n").map(String.init)
-                    containers = docker.split(separator: "\n").map(String.init)
+                    containers = listed.split(separator: "\n").map(String.init)
                     error = nil
                 }
             } catch {
@@ -1760,146 +3247,210 @@ struct VpsView: View {
 
 struct SettingsView: View {
     @EnvironmentObject var store: Store
+    @ObservedObject var updates = UpdateManager.shared
+    // true bila didorong dari menu More (sudah di dalam
+    // NavigationStack More), false bila jadi tab teratas.
+    var embedded = false
+
     var body: some View {
-        NavigationStack {
-            List {
-                Section(header: Text("Features")) {
-                    NavigationLink {
-                        AIChatView()
-                    } label: {
-                        settingRow("sparkles", .purple, "AI Chat",
-                                   "Asisten AI dengan akses SFTP/Backend")
-                    }
-                    NavigationLink {
-                        ScriptLibraryView()
-                    } label: {
-                        settingRow("terminal.fill", .green, "Script",
-                                   "Script & Group, jalankan ke banyak server")
-                    }
-                    NavigationLink {
-                        PrivateKeysView()
-                    } label: {
-                        settingRow("key.fill", .teal, "Private Key",
-                                   "SSH keys, fingerprint, add to servers")
-                    }
-                    NavigationLink {
-                        List(quickCommands, id: \.0) { item in
+        if embedded {
+            content
+        } else {
+            NavigationStack { content }
+        }
+    }
+
+    private var content: some View {
+        List {
+            Section {
+                NavigationLink {
+                    List(quickCommands, id: \.0) { item in
+                        HStack(spacing: 12) {
+                            MJRIconTile(
+                                systemName: quickCommandIcon(item.0).0,
+                                accent: quickCommandIcon(item.0).1,
+                                size: 36)
                             VStack(alignment: .leading) {
                                 Text(item.0)
-                                Text(item.1).font(.caption.monospaced())
+                                Text(item.1)
+                                    .font(.caption.monospaced())
                                     .foregroundStyle(.secondary)
+                                    .lineLimit(1)
                             }
                         }
-                        .navigationTitle("Terminal Settings")
-                    } label: {
-                        settingRow("terminal", .blue, "Terminal Settings",
-                                   "\(quickCommands.count) perintah siap pakai")
                     }
-                    NavigationLink {
-                        List(store.profiles) { ProfileRow(profile: $0).renameAccount($0) }
-                            .navigationTitle("SFTP Settings")
-                    } label: {
-                        settingRow("folder", .orange, "SFTP Settings",
-                                   "\(store.profiles.count) akun tersimpan")
+                    .navigationTitle("Terminal Settings")
+                } label: {
+                    settingRow("terminal", .blue, "Terminal Settings",
+                               "\(quickCommands.count) perintah siap pakai")
+                }
+                NavigationLink {
+                    List(store.profiles) {
+                        ProfileRow(profile: $0).renameAccount($0)
                     }
-                    NavigationLink {
-                        Text("Metrik diambil lewat SSH saat tombol Ambil metrik ditekan: CPU, memory, disk, uptime, OS.")
-                            .padding()
-                            .navigationTitle("Metrics Settings")
-                    } label: {
-                        settingRow("chart.bar", .purple, "Metrics Settings",
-                                   "CPU, memory, disk per server")
-                    }
-                    NavigationLink {
-                        List {
-                            ForEach(store.profiles.filter {
-                                !HostKeyPinValidator.storedFingerprint($0).isEmpty
-                            }) { profile in
+                    .navigationTitle("SFTP Settings")
+                } label: {
+                    settingRow("folder", .orange, "SFTP Settings",
+                               "\(store.profiles.count) akun tersimpan")
+                }
+                NavigationLink {
+                    MetricsSettingsView()
+                } label: {
+                    settingRow("chart.bar", .purple, "Metrics Settings",
+                               "Unit, refresh, latency, summary")
+                }
+                NavigationLink {
+                    TabMenuOrderView()
+                } label: {
+                    settingRow("rectangle.3.group", .indigo,
+                               "Tab Menu Order",
+                               "4 teratas tampil di tab bar")
+                }
+                NavigationLink {
+                    List {
+                        ForEach(store.profiles.filter {
+                            !HostKeyPinValidator.storedFingerprint($0).isEmpty
+                        }) { profile in
+                            HStack(spacing: 12) {
+                                MJRIconTile(
+                                    systemName: "touchid",
+                                    accent: MJRAccent.orange,
+                                    size: 36)
                                 VStack(alignment: .leading) {
                                     Text(profile.name)
                                     Text(HostKeyPinValidator
                                         .storedFingerprint(profile))
                                         .font(.caption.monospaced())
-                                }
-                            }
-                            .onDelete { offsets in
-                                let pinned = store.profiles.filter {
-                                    !HostKeyPinValidator
-                                        .storedFingerprint($0).isEmpty
-                                }
-                                for offset in offsets {
-                                    HostKeyPinValidator
-                                        .clearPin(pinned[offset])
+                                        .lineLimit(1)
                                 }
                             }
                         }
-                        .navigationTitle("Known Hosts")
-                    } label: {
-                        settingRow("key", .orange, "Known Hosts", "Fingerprint SSH")
+                        .onDelete { offsets in
+                            let pinned = store.profiles.filter {
+                                !HostKeyPinValidator
+                                    .storedFingerprint($0).isEmpty
+                            }
+                            for offset in offsets {
+                                HostKeyPinValidator.clearPin(pinned[offset])
+                            }
+                        }
                     }
+                    .navigationTitle("Known Hosts")
+                } label: {
+                    settingRow("touchid", MJRAccent.orange, "Known Hosts",
+                               "Fingerprint SSH")
                 }
-                Section(header: Text("App")) {
-                    NavigationLink {
-                        Form {
-                            Picker("Tema", selection: $store.theme) {
-                                Text("Sistem").tag("system")
-                                Text("Terang").tag("light")
-                                Text("Gelap").tag("dark")
-                            }
-                            .pickerStyle(.segmented)
-                            .onChange(of: store.theme) {
-                                UserDefaults.standard.set(store.theme, forKey: "theme")
-                            }
+            }
+            Section(header: MJRSectionHeader(title: "App", systemName: "info.circle", accent: MJRAccent.gray)) {
+                NavigationLink {
+                    Form {
+                        Picker("Color Scheme", selection: $store.theme) {
+                            Text("Sistem").tag("system")
+                            Text("Terang").tag("light")
+                            Text("Gelap").tag("dark")
                         }
-                        .navigationTitle("Tema")
-                    } label: {
-                        settingRow("circle.lefthalf.filled", .blue, "Tema",
-                                   "Sistem iOS, terang, gelap")
+                        .pickerStyle(.segmented)
+                        .onChange(of: store.theme) {
+                            UserDefaults.standard.set(store.theme,
+                                                      forKey: "theme")
+                        }
                     }
-                    NavigationLink {
-                        LegendView()
-                    } label: {
-                        settingRow("shield", .green, "Legenda keamanan edit",
-                                   "Hijau, kuning, merah")
-                    }
-                    NavigationLink {
-                        List(store.bookmarks) { bookmark in
+                    .navigationTitle("Color Scheme")
+                } label: {
+                    settingRow("paintpalette", MJRAccent.blue,
+                               "Color Scheme", "Sistem iOS, terang, gelap")
+                }
+                NavigationLink {
+                    LegendView()
+                } label: {
+                    settingRow("checkmark.shield", MJRAccent.green, "Legenda keamanan edit",
+                               "Hijau, kuning, merah")
+                }
+                NavigationLink {
+                    List(store.bookmarks) { bookmark in
+                        HStack(spacing: 12) {
+                            MJRFileIconView(
+                                name: bookmark.name,
+                                isDir: bookmark.isDir, size: 36)
                             VStack(alignment: .leading) {
                                 Text(bookmark.name)
                                 Text(bookmark.path).font(.caption)
                                     .foregroundStyle(.secondary)
+                                    .lineLimit(1)
                             }
                         }
-                        .navigationTitle("Bookmark")
-                    } label: {
-                        settingRow("bookmark", .cyan, "Bookmark", "Semua akun")
                     }
-                    NavigationLink {
-                        Text("MJR Files native Swift. File manager, terminal, dashboard VPS. Backend API pairing dan SFTP/SSH key-only.")
-                            .padding()
-                            .navigationTitle("MJR Files")
-                    } label: {
-                        settingRow("info.circle", .gray, "MJR Files",
-                                   "File manager + terminal + VPS")
+                    .navigationTitle("Bookmark")
+                } label: {
+                    settingRow("bookmark", .cyan, "Bookmark", "Semua akun")
+                }
+                NavigationLink {
+                    UpdateView()
+                } label: {
+                    HStack(spacing: 12) {
+                        settingRow(
+                            "arrow.down.circle", .blue, "Pembaruan",
+                            updates.hasUpdate
+                                ? "Versi baru \(updates.release?.tag ?? "") tersedia"
+                                : "Cek rilis terbaru dari GitHub")
+                        Spacer()
+                        if updates.hasUpdate {
+                            Circle().fill(.red)
+                                .frame(width: 10, height: 10)
+                        }
+                    }
+                }
+                NavigationLink {
+                    VStack(spacing: 14) {
+                        Image("MJRLogo")
+                            .resizable()
+                            .frame(width: 96, height: 96)
+                            .clipShape(RoundedRectangle(
+                                cornerRadius: 22))
+                            .accessibilityHidden(true)
+                        Text("MJR Files").font(.title2.bold())
+                        Text("File manager, terminal, dan dashboard "
+                             + "VPS native. Backend API pairing, "
+                             + "SFTP/SSH, FTP/FTPS, panel hosting, "
+                             + "dan AI Chat dalam satu app.")
+                            .multilineTextAlignment(.center)
+                            .foregroundStyle(.secondary)
+                        Text("Versi 0.3.57")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                    .padding()
+                    .navigationTitle("MJR Files")
+                } label: {
+                    HStack(spacing: 12) {
+                        Image("MJRLogo")
+                            .resizable()
+                            .frame(width: 40, height: 40)
+                            .clipShape(Circle())
+                            .overlay(Circle().stroke(
+                                Color.primary.opacity(0.18),
+                                lineWidth: 1))
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("MJR Files")
+                            Text("File manager + terminal + VPS")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
             }
-            .navigationTitle("Setting")
         }
+        .navigationTitle("Setting")
     }
 
     func settingRow(_ icon: String, _ color: Color,
                     _ title: String, _ subtitle: String) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .foregroundStyle(.white)
-                .frame(width: 40, height: 40)
-                .background(color.gradient, in: RoundedRectangle(cornerRadius: 10))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                Text(subtitle).font(.caption).foregroundStyle(.secondary)
-            }
-        }
+        // Mono Ring Opsi F: cincin tipis + glyph monokrom +
+        // titik aksen (color = warna titik, bukan tile gradien).
+        MJRMenuRow(systemName: icon, accent: color,
+                   title: title, subtitle: subtitle)
     }
 }
 
@@ -2108,62 +3659,178 @@ private func mdShellQuote(_ value: String) -> String {
     "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
 }
 
-// Cari file bernama persis sama di area wajar server. Batas waktu
-// internal 18 detik + kedalaman terbatas; folder copy/backup/cache
-// dikecualikan supaya tidak ketukar dengan file aslinya.
-func mdTargetSearchCommand(fileName: String) -> String {
+// Cari file bernama persis sama di SELURUH filesystem server
+// mulai / tanpa batas kedalaman praktis. Dua tahap: locate/plocate
+// (kandidat instan dari database, diverifikasi file-nya ada) lalu
+// find/walk penuh dari / dengan prune /proc /sys /dev /run /snap
+// dan filesystem jaringan, kecualikan bindmount copy /
+// backup-erofs / decompress / .git / node_modules, symlink folder
+// tidak diikuti. Timeout internal tahap penuh 100 detik; hasil
+// parsial tetap dikembalikan (partial=1), maks 200 hasil.
+func mdTargetSearchCommand(fileName: String,
+                           mode: String = "full") -> String {
     let lines = [
-        "python3 - " + mdShellQuote(fileName) + " <<'MJRPYEOF'",
-        "import os, sys, time",
+        "python3 - " + mdShellQuote(fileName) + " "
+            + mdShellQuote(mode) + " <<'MJRPYEOF'",
+        "import os, sys, time, subprocess, shutil",
         "name = sys.argv[1]",
-        "deadline = time.time() + 18",
-        "roots = [('/opt/hatch-private', 8),"
-            + " ('/home/hatch/workspace', 6), ('/opt', 8)]",
-        "skip = {'backup-erofs', 'decompress', '.git', 'node_modules'}",
-        "seen = set()",
+        "mode = sys.argv[2] if len(sys.argv) > 2 else 'full'",
+        "deadline = time.time() + (10 if mode == 'locate' else 100)",
         "out = []",
-        "for root, max_depth in roots:",
-        "    if not os.path.isdir(root):",
-        "        continue",
-        "    for dirpath, dirnames, filenames in os.walk(root):",
-        "        if time.time() > deadline or len(out) >= 50:",
-        "            dirnames[:] = []",
+        "seen = set()",
+        "partial = 0",
+        "source = mode",
+        "skip_names = {'backup-erofs', 'decompress', '.git', 'node_modules'}",
+        "prune_abs = {'/proc', '/sys', '/dev', '/run', '/snap'}",
+        "def excluded(path):",
+        "    parts = path.split('/')",
+        "    if any(p in skip_names for p in parts):",
+        "        return True",
+        "    if '/workspace/bindmount/' in path:",
+        "        return True",
+        "    if path.endswith('/workspace/bindmount'):",
+        "        return True",
+        "    return False",
+        "def add(path):",
+        "    if path in seen or excluded(path):",
+        "        return",
+        "    if os.path.basename(path) != name:",
+        "        return",
+        "    try:",
+        "        if not os.path.isfile(path):",
+        "            return",
+        "        st = os.stat(path)",
+        "    except OSError:",
+        "        return",
+        "    seen.add(path)",
+        "    out.append((path, st.st_size, int(st.st_mtime)))",
+        "if mode == 'locate':",
+        "    cmd = shutil.which('plocate') or shutil.which('locate')",
+        "    if cmd:",
+        "        try:",
+        "            r = subprocess.run([cmd, '-b', name],",
+        "                capture_output=True, text=True, timeout=8)",
+        "            for line in r.stdout.splitlines():",
+        "                add(line.strip())",
+        "        except Exception:",
+        "            partial = 1",
+        "    else:",
+        "        source = 'nolocate'",
+        "else:",
+        "    net_mounts = set()",
+        "    try:",
+        "        for line in open('/proc/mounts'):",
+        "            fields = line.split()",
+        "            if len(fields) >= 3:",
+        "                fstype = fields[2].lower()",
+        "                if fstype.startswith(('nfs', 'cifs', 'smb',",
+        "                        'sshfs', 'fuse.sshfs', 'gluster',",
+        "                        'ceph', '9p')):",
+        "                    net_mounts.add(fields[1].replace(",
+        "                        chr(92) + '040', ' '))",
+        "    except OSError:",
+        "        pass",
+        "    last_beat = time.time()",
+        "    stopped = False",
+        "    for dirpath, dirnames, filenames in os.walk(",
+        "            '/', topdown=True, followlinks=False):",
+        "        if stopped:",
         "            break",
-        "        if dirpath == '/home/hatch/workspace':",
-        "            dirnames[:] = [d for d in dirnames if d != 'bindmount']",
-        "        dirnames[:] = [d for d in dirnames if d not in skip"
-            + " and not os.path.islink(os.path.join(dirpath, d))]",
-        "        rel = os.path.relpath(dirpath, root)",
-        "        depth = 0 if rel == '.' else rel.count(os.sep) + 1",
-        "        if depth >= max_depth:",
-        "            dirnames[:] = []",
+        "        now = time.time()",
+        "        if now > deadline or len(out) >= 200:",
+        "            partial = 1",
+        "            break",
+        "        if now - last_beat > 8:",
+        "            last_beat = now",
+        "            print('MJR_MDSEARCH_PROGRESS', flush=True)",
+        "        keep = []",
+        "        for d in dirnames:",
+        "            full = os.path.join(dirpath, d)",
+        "            if full in prune_abs or d in skip_names:",
+        "                continue",
+        "            if d == 'bindmount' and dirpath.endswith('/workspace'):",
+        "                continue",
+        "            if full in net_mounts:",
+        "                continue",
+        "            if os.path.islink(full):",
+        "                continue",
+        "            keep.append(d)",
+        "        dirnames[:] = keep",
+        "        dirnames.sort(key=lambda d: (0 if d in",
+        "            ('workspace', 'home', 'opt', 'srv', 'data')",
+        "            else 1, d))",
+        "        if dirpath == '/':",
+        "            prio = {'home': 0, 'opt': 1, 'root': 2, 'srv': 3,",
+        "                'data': 4, 'mnt': 5, 'media': 6, 'var': 7,",
+        "                'etc': 8, 'usr': 9}",
+        "            dirnames.sort(key=lambda d: prio.get(d, 5))",
         "        if name in filenames:",
-        "            path = os.path.join(dirpath, name)",
-        "            if path in seen:",
-        "                continue",
-        "            seen.add(path)",
-        "            try:",
-        "                st = os.stat(path)",
-        "            except OSError:",
-        "                continue",
-        "            out.append((path, st.st_size, int(st.st_mtime)))",
+        "            add(os.path.join(dirpath, name))",
         "print('MJR_MDSEARCH_BEGIN')",
         "for path, size, mtime in out:",
         "    print(str(size) + chr(9) + str(mtime) + chr(9) + path)",
-        "print('MJR_MDSEARCH_END ' + str(len(out)))",
+        "print('MJR_MDSEARCH_END ' + str(len(out)) + ' ' + str(partial)",
+        "    + ' ' + source)",
         "MJRPYEOF",
     ]
     return lines.joined(separator: "\n")
 }
 
-// nil = output tidak dikenali (pencarian gagal), [] = tidak ketemu.
-func parseMdTargetSearch(_ output: String) -> [MdTargetCandidate]? {
+struct MdSearchResult {
+    let candidates: [MdTargetCandidate]
+    let partial: Bool
+    let source: String
+}
+
+func sortMdCandidates(_ found: [MdTargetCandidate])
+    -> [MdTargetCandidate] {
+    let known = "/opt/hatch-private/prompts/hatch-safety/crates/"
+        + "hatch-safety/prompts/model_refusal_response.md"
+    func cachePenalty(_ path: String) -> Int {
+        let lower = path.lowercased()
+        if lower.contains("/.cache/") || lower.hasPrefix("/tmp/")
+            || lower.contains("/var/tmp/")
+            || lower.contains("/var/cache/") {
+            return 1
+        }
+        return 0
+    }
+    return found.sorted {
+        if ($0.path == known) != ($1.path == known) {
+            return $0.path == known
+        }
+        let p0 = cachePenalty($0.path)
+        let p1 = cachePenalty($1.path)
+        if p0 != p1 { return p0 < p1 }
+        let d0 = $0.path.split(separator: "/").count
+        let d1 = $1.path.split(separator: "/").count
+        if d0 != d1 { return d0 < d1 }
+        if $0.path.count != $1.path.count {
+            return $0.path.count < $1.path.count
+        }
+        return $0.modified > $1.modified
+    }
+}
+
+// nil = output tidak dikenali (pencarian gagal).
+func parseMdTargetSearch(_ output: String) -> MdSearchResult? {
     var inside = false
     var done = false
+    var partial = false
+    var source = "full"
     var found: [MdTargetCandidate] = []
     for line in output.split(separator: "\n").map(String.init) {
         if line.contains("MJR_MDSEARCH_BEGIN") { inside = true; continue }
-        if line.contains("MJR_MDSEARCH_END") { done = true; break }
+        if line.contains("MJR_MDSEARCH_END") {
+            done = true
+            let tail = line.split(separator: " ").map(String.init)
+            // MJR_MDSEARCH_END <count> <partial> <source>
+            if tail.count >= 4 {
+                partial = tail[tail.count - 2] == "1"
+                source = tail[tail.count - 1]
+            }
+            break
+        }
         guard inside else { continue }
         let parts = line.split(separator: "\t", maxSplits: 2)
             .map(String.init)
@@ -2175,17 +3842,79 @@ func parseMdTargetSearch(_ output: String) -> [MdTargetCandidate]? {
                 timeIntervalSince1970: TimeInterval(parts[1]) ?? 0)))
     }
     guard done else { return nil }
-    let known = "/opt/hatch-private/prompts/hatch-safety/crates/"
-        + "hatch-safety/prompts/model_refusal_response.md"
-    return found.sorted {
-        if ($0.path == known) != ($1.path == known) {
-            return $0.path == known
-        }
-        let d0 = $0.path.split(separator: "/").count
-        let d1 = $1.path.split(separator: "/").count
-        if d0 != d1 { return d0 < d1 }
-        return $0.modified > $1.modified
+    return MdSearchResult(candidates: sortMdCandidates(found),
+                          partial: partial, source: source)
+}
+
+/// Pencarian terbatas lewat panel non-shell: cPanel list_files
+/// rekursif, FTP/WebDAV/S3 list rekursif. Batas 400 folder +
+/// kedalaman 14 + maks 200 hasil; bisa dibatalkan lewat
+/// shouldContinue (generasi pencarian UI). Path hasil relatif
+/// terhadap root panel (home cPanel / root FTP / bucket S3).
+func mdPanelSearch(profile: HostProfile, fileName: String,
+                   shouldContinue: @escaping () -> Bool)
+    async throws -> [MdTargetCandidate] {
+    let skip: Set<String> = ["backup-erofs", "decompress",
+                             ".git", "node_modules", "bindmount"]
+    var queue: [(dir: String, depth: Int)] = []
+    var visited: Set<String> = []
+    var found: [MdTargetCandidate] = []
+    var folders = 0
+    if profile.type == .cpanel {
+        queue = [("public_html", 0), ("", 0)]
+    } else {
+        queue = [("", 0)]
     }
+    let backend = profile.type == .cpanel
+        ? nil : panelBackend(profile)
+    let client = profile.type == .cpanel
+        ? CPanelClient(profile: profile) : nil
+    while !queue.isEmpty, folders < 400, found.count < 200 {
+        if !shouldContinue() { throw CancellationError() }
+        let (dir, depth) = queue.removeFirst()
+        if visited.contains(dir) { continue }
+        visited.insert(dir)
+        folders += 1
+        var entries: [(name: String, isDir: Bool, size: Int64,
+                       modified: Date)] = []
+        if let client {
+            guard let data = try? await client.call(
+                "Fileman", "list_files",
+                ["dir": dir, "show_hidden": "1"]) else { continue }
+            entries = cpRows(data).compactMap { row in
+                guard let name = cpString(row["file"]),
+                      name != ".", name != ".." else { return nil }
+                return (name,
+                        cpString(row["type"]) == "dir",
+                        Int64(cpString(row["size"]) ?? "") ?? 0,
+                        Date(timeIntervalSince1970:
+                            TimeInterval(
+                                cpString(row["mtime"]) ?? "") ?? 0))
+            }
+        } else if let backend {
+            guard let listed = try? await backend.list(dir)
+            else { continue }
+            entries = listed.map {
+                ($0.name, $0.isDir, $0.size, Date(timeIntervalSince1970: 0))
+            }
+        }
+        for entry in entries {
+            let child = dir.isEmpty ? entry.name
+                : dir + "/" + entry.name
+            if entry.isDir {
+                if depth < 14, !skip.contains(entry.name) {
+                    queue.append((child, depth + 1))
+                }
+            } else if entry.name == fileName {
+                found.append(MdTargetCandidate(
+                    path: profile.type == .s3
+                        ? child : "/" + child,
+                    size: entry.size,
+                    modified: entry.modified))
+            }
+        }
+    }
+    return sortMdCandidates(found)
 }
 
 struct ScriptLibraryView: View {
@@ -2218,25 +3947,47 @@ struct ScriptLibraryView: View {
         Group {
             if tab == 0 {
                 if scripts.isEmpty {
-                    ContentUnavailableView {
-                        Label("No Scripts Yet", systemImage: "terminal")
-                    } description: {
-                        Text("Save commands you run often and execute them on many servers with one tap.")
-                    } actions: {
-                        Button {
+                    MJREmptyState(
+                        title: "No Scripts Yet",
+                        systemName: "scroll",
+                        accent: MJRAccent.green,
+                        message: "Save commands you run often and "
+                            + "execute them on many servers with one tap.",
+                        actionTitle: "Add Script",
+                        actionIcon: "plus.circle") {
                             adding = SavedScript(name: "", code: "")
-                        } label: { Label("Add Script", systemImage: "plus") }
-                        .buttonStyle(.borderedProminent)
-                    }
+                        }
+                } else if filtered.isEmpty {
+                    MJREmptyState(
+                        title: "Tidak ada hasil",
+                        systemName: "magnifyingglass",
+                        accent: MJRAccent.gray,
+                        message: "Tidak ada script cocok dengan "
+                            + "pencarian.")
                 } else {
                     List {
                         ForEach(filtered) { script in
                             HStack(spacing: 12) {
-                                Image(systemName: "terminal.fill")
-                                    .foregroundStyle(.white)
-                                    .frame(width: 42, height: 42)
-                                    .background(Color.green.gradient,
-                                                in: RoundedRectangle(cornerRadius: 10))
+                                MJRIconTile(
+                                    systemName: mjrScriptIconSpec(
+                                        name: script.name,
+                                        code: script.code,
+                                        group: script.group,
+                                        isFolder: script.isFolder,
+                                        isFileScript:
+                                            script.isFileScript,
+                                        fileName: script.fileName
+                                    ).symbol,
+                                    accent: mjrScriptIconSpec(
+                                        name: script.name,
+                                        code: script.code,
+                                        group: script.group,
+                                        isFolder: script.isFolder,
+                                        isFileScript:
+                                            script.isFileScript,
+                                        fileName: script.fileName
+                                    ).accent,
+                                    size: 42)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(script.name).font(.headline)
                                     Text(script.isFileScript
@@ -2246,12 +3997,22 @@ struct ScriptLibraryView: View {
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
                                     if !script.group.isEmpty {
-                                        Text(script.group)
-                                            .font(.caption2)
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(Color.blue.opacity(0.15),
-                                                        in: Capsule())
+                                        HStack(spacing: 3) {
+                                            MJRPlainIcon(
+                                                systemName:
+                                                    "square.stack.3d.up",
+                                                accent: MJRAccent.indigo,
+                                                size: 10)
+                                            Text(script.group)
+                                                .font(.caption2)
+                                                .foregroundStyle(
+                                                    .secondary)
+                                        }
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(
+                                            Color.primary.opacity(0.06),
+                                            in: Capsule())
                                     }
                                 }
                                 Spacer()
@@ -2265,8 +4026,9 @@ struct ScriptLibraryView: View {
                                 Button {
                                     running = script
                                 } label: {
-                                    Image(systemName: "play.circle.fill")
-                                        .font(.title2).foregroundStyle(.green)
+                                    Image(systemName: "play.circle")
+                                        .font(.title2)
+                                        .foregroundStyle(Color.primary)
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -2277,7 +4039,7 @@ struct ScriptLibraryView: View {
                                     running = script
                                 } label: {
                                     Label("Set Path & Run",
-                                          systemImage: "play.fill")
+                                          systemImage: "play.circle")
                                 }
                                 Button {
                                     editing = script
@@ -2297,14 +4059,46 @@ struct ScriptLibraryView: View {
             } else {
                 List {
                     if groups.isEmpty {
-                        Text("Belum ada group. Isi kolom Group saat Add Script.")
-                            .foregroundStyle(.secondary)
+                        MJREmptyState(
+                            title: "Belum ada group",
+                            systemName: "square.stack.3d.up",
+                            accent: MJRAccent.indigo,
+                            message: "Isi kolom Group saat Add Script.")
                     }
                     ForEach(groups, id: \.self) { group in
-                        Section(group) {
+                        Section(header: MJRSectionHeader(title: group, systemName: "square.stack.3d.up", accent: MJRAccent.indigo)) {
                             ForEach(scripts.filter { $0.group == group }) { script in
-                                HStack {
-                                    Text(script.name)
+                                HStack(spacing: 10) {
+                                    MJRIconTile(
+                                        systemName: mjrScriptIconSpec(
+                                            name: script.name,
+                                            code: script.code,
+                                            group: script.group,
+                                            isFolder: script.isFolder,
+                                            isFileScript:
+                                                script.isFileScript,
+                                            fileName: script.fileName
+                                        ).symbol,
+                                        accent: mjrScriptIconSpec(
+                                            name: script.name,
+                                            code: script.code,
+                                            group: script.group,
+                                            isFolder: script.isFolder,
+                                            isFileScript:
+                                                script.isFileScript,
+                                            fileName: script.fileName
+                                        ).accent,
+                                        size: 36)
+                                    VStack(alignment: .leading,
+                                           spacing: 2) {
+                                        Text(script.name)
+                                        Text(script.isFileScript
+                                             ? "\(script.fileName) → \(script.targetPath)"
+                                             : script.code)
+                                            .font(.caption.monospaced())
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
                                     Spacer()
                                     Button {
                                         editing = script
@@ -2316,8 +4110,8 @@ struct ScriptLibraryView: View {
                                     Button {
                                         running = script
                                     } label: {
-                                        Image(systemName: "play.circle.fill")
-                                            .foregroundStyle(.green)
+                                        Image(systemName: "play.circle")
+                                            .foregroundStyle(Color.primary)
                                     }
                                     .buttonStyle(.plain)
                                 }
@@ -2328,7 +4122,7 @@ struct ScriptLibraryView: View {
                                         running = script
                                     } label: {
                                         Label("Set Path & Run",
-                                              systemImage: "play.fill")
+                                              systemImage: "play.circle")
                                     }
                                     Button {
                                         editing = script
@@ -2348,8 +4142,9 @@ struct ScriptLibraryView: View {
         .toolbar {
             ToolbarItem(placement: .principal) {
                 Picker("", selection: $tab) {
-                    Text("Script").tag(0)
-                    Text("Group").tag(1)
+                    Label("Script", systemImage: "scroll").tag(0)
+                    Label("Group",
+                          systemImage: "square.stack.3d.up").tag(1)
                 }
                 .pickerStyle(.segmented)
                 .frame(width: 220)
@@ -2386,7 +4181,8 @@ struct ScriptLibraryView: View {
                               systemImage: "folder.badge.plus")
                     }
                 } label: {
-                    Image(systemName: "plus")
+                    Image(systemName: "plus.circle")
+                        .accessibilityLabel("Tambah script")
                 }
             }
         }
@@ -2399,8 +4195,11 @@ struct ScriptLibraryView: View {
         .sheet(item: $editing) { script in
             ScriptEditor(
                 script: script,
-                searchProfiles: store.profiles.filter {
-                    $0.isSSH || $0.isApi
+                // Semua profile bisa dipilih: shell/API mencari
+                // seluruh filesystem, panel mencari terbatas
+                // lewat kemampuannya; shell diurutkan dulu.
+                searchProfiles: store.profiles.sorted {
+                    ($0.isSSH || $0.isApi) && !($1.isSSH || $1.isApi)
                 },
                 autoSearchTarget: autoSearchScriptId == script.id,
                 importNote: importNotes[script.id]
@@ -2702,30 +4501,47 @@ struct ScriptEditor: View {
             if searchingTarget {
                 HStack(spacing: 8) {
                     ProgressView()
+                    MJRPlainIcon(systemName: "magnifyingglass",
+                                 accent: MJRAccent.blue, size: 13)
                     Text("Mencari \(script.fileName) di "
                          + "\(searchProfile?.name ?? "server")…")
                         .font(.caption)
                     Spacer()
-                    Button("Batalkan") { cancelTargetSearch() }
-                        .font(.caption)
+                    Button { cancelTargetSearch() } label: {
+                        Label("Batalkan", systemImage: "xmark.circle")
+                    }
+                    .font(.caption)
                 }
             }
             if let note = targetSearchNote {
-                Text(note)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                HStack(alignment: .top, spacing: 6) {
+                    MJRPlainIcon(systemName: "info.circle",
+                                 accent: MJRAccent.gray, size: 13)
+                    Text(note)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
             if !targetCandidates.isEmpty {
-                Text(targetCandidates.count > 1
+                HStack(spacing: 6) {
+                    MJRPlainIcon(systemName: "doc.text.magnifyingglass",
+                                 accent: MJRAccent.blue, size: 13)
+                    Text(targetCandidates.count > 1
                      ? "Ketemu \(targetCandidates.count) file bernama "
                         + "sama — pilih path targetnya:"
                      : "Hasil pencarian:")
-                    .font(.caption.bold())
+                        .font(.caption.bold())
+                }
                 ForEach(targetCandidates) { candidate in
                     Button {
                         pickTarget(candidate)
                     } label: {
                         HStack(alignment: .top, spacing: 8) {
+                            MJRFileIconView(
+                                name: candidate.path
+                                    .split(separator: "/").last
+                                    .map(String.init) ?? script.fileName,
+                                isDir: false, size: 34)
                             Image(systemName:
                                 script.targetPath == candidate.path
                                     ? "checkmark.circle.fill" : "circle")
@@ -2753,7 +4569,11 @@ struct ScriptEditor: View {
                         Picker("Server pencarian",
                                selection: $selectedSearchProfileId) {
                             ForEach(searchProfiles) { profile in
-                                Text(profile.name).tag(profile.id)
+                                Label(
+                                    profile.name,
+                                    systemImage: mjrProfileIconSpec(
+                                        profile.type).symbol)
+                                    .tag(profile.id)
                             }
                         }
                     } label: {
@@ -2775,10 +4595,17 @@ struct ScriptEditor: View {
                 Spacer()
             }
             if searchProfiles.isEmpty {
-                Text("Belum ada profile SSH/Backend API untuk "
-                     + "pencarian — isi path target manual.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                HStack(alignment: .top, spacing: 6) {
+                    MJRPlainIcon(
+                        systemName: "exclamationmark.triangle",
+                        accent: MJRAccent.amber, size: 13)
+                    Text("Belum ada profile untuk pencarian — tambah "
+                         + "profile SSH/Backend API untuk cari seluruh "
+                         + "filesystem server, atau isi path target "
+                         + "manual.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
         .padding(.vertical, 2)
@@ -2800,11 +4627,49 @@ struct ScriptEditor: View {
         onSave(script)
     }
 
+    func finishTargetSearch(profile: HostProfile,
+                            found: [MdTargetCandidate],
+                            notePrefix: String) {
+        targetCandidates = found
+        if found.count == 1, let only = found.first {
+            let current = script.targetPath
+                .trimmingCharacters(in: .whitespaces)
+            if current.isEmpty
+                || current == (initialTargetPath ?? "") {
+                script.targetPath = only.path
+                targetSearchNote = notePrefix
+                    + "Ketemu satu di \(profile.name), path "
+                    + "target diisi otomatis. Cek lalu Simpan."
+                onSave(script)
+            } else {
+                targetSearchNote = notePrefix
+                    + "Ketemu satu di \(profile.name), tapi path "
+                    + "target sudah kamu ubah manual — tap hasil "
+                    + "di bawah kalau mau pakai hasil pencarian."
+            }
+        } else if found.isEmpty {
+            targetSearchNote = notePrefix
+                + "Pencarian di \(profile.name) tidak menemukan "
+                + "\(script.fileName). "
+                + (script.targetPath.isEmpty
+                    ? "Isi path target manual."
+                    : "Path yang sudah terisi dipertahankan, cek "
+                        + "sebelum Simpan.")
+        } else {
+            targetSearchNote = notePrefix
+                + "Ketemu \(found.count) file bernama "
+                + "\(script.fileName) di \(profile.name) — "
+                + "pilih yang benar."
+        }
+    }
+
     func startTargetSearch() {
         guard let profile = searchProfile, !searchingTarget else {
             if searchProfiles.isEmpty {
-                targetSearchNote = "Belum ada profile SSH/Backend API "
-                    + "untuk pencarian — isi path target manual."
+                targetSearchNote = "Belum ada profile untuk "
+                    + "pencarian — tambah profile SSH/Backend API "
+                    + "untuk cari seluruh filesystem server, atau "
+                    + "isi path target manual."
             }
             return
         }
@@ -2815,56 +4680,127 @@ struct ScriptEditor: View {
         let generation = searchGeneration
         searchingTarget = true
         targetCandidates = []
-        targetSearchNote = nil
         let fileName = script.fileName
+        let isShell = profile.isSSH || profile.isApi
+        let isPanelSearchable = profile.type == .cpanel
+            || profile.type == .ftp || profile.type == .webdav
+            || profile.type == .s3
+        if !isShell && !isPanelSearchable {
+            searchingTarget = false
+            targetSearchNote = "Profile \(profile.name) "
+                + "(\(profile.type.rawValue)) tidak punya "
+                + "pencarian file. Pilih profile shell "
+                + "(SSH/Backend API) untuk cari di seluruh "
+                + "filesystem server, atau profile "
+                + "cPanel/FTP/WebDAV/S3 untuk pencarian terbatas "
+                + "di panel itu."
+            return
+        }
+        targetSearchNote = isShell
+            ? "Mencari \(fileName) di seluruh filesystem "
+                + "\(profile.name) mulai / (locate dulu, lalu "
+                + "find penuh; bisa dibatalkan)…"
+            : "Mencari \(fileName) terbatas di panel "
+                + "\(profile.name) (maks 400 folder; bisa "
+                + "dibatalkan)…"
         Task { @MainActor in
             do {
-                let output = try await Remote(profile: profile)
-                    .execRemote(mdTargetSearchCommand(fileName: fileName))
-                guard generation == searchGeneration else { return }
-                searchingTarget = false
-                guard let found = parseMdTargetSearch(output) else {
-                    targetSearchNote = "Pencarian di \(profile.name) "
-                        + "gagal (output tidak dikenali) — isi path "
-                        + "target manual atau cari lagi."
+                if isPanelSearchable && !isShell {
+                    let found = try await mdPanelSearch(
+                        profile: profile, fileName: fileName,
+                        shouldContinue: {
+                            generation == searchGeneration
+                        })
+                    guard generation == searchGeneration else {
+                        return
+                    }
+                    searchingTarget = false
+                    finishTargetSearch(
+                        profile: profile, found: found,
+                        notePrefix: "Pencarian panel terbatas "
+                            + "(path relatif root panel). ")
                     return
                 }
-                targetCandidates = found
-                if found.count == 1, let only = found.first {
-                    let current = script.targetPath
-                        .trimmingCharacters(in: .whitespaces)
-                    if current.isEmpty
-                        || current == (initialTargetPath ?? "") {
-                        script.targetPath = only.path
-                        targetSearchNote = "Ketemu satu di "
-                            + "\(profile.name), path target diisi "
-                            + "otomatis. Cek lalu Simpan."
-                        onSave(script)
-                    } else {
-                        targetSearchNote = "Ketemu satu di "
-                            + "\(profile.name), tapi path target "
-                            + "sudah kamu ubah manual — tap hasil di "
-                            + "bawah kalau mau pakai hasil pencarian."
+                // Tahap 1: locate/plocate, kandidat instan.
+                var merged: [String: MdTargetCandidate] = [:]
+                var locateNote = ""
+                if let output = try? await Remote(profile: profile)
+                    .execRemote(
+                        mdTargetSearchCommand(
+                            fileName: fileName, mode: "locate"),
+                        timeout: 25),
+                   let located = parseMdTargetSearch(output) {
+                    for candidate in located.candidates {
+                        merged[candidate.path] = candidate
                     }
-                } else if found.isEmpty {
-                    targetSearchNote = "Pencarian di \(profile.name) "
-                        + "tidak menemukan \(fileName) di "
-                        + "/opt/hatch-private, ~/workspace, dan /opt "
-                        + "(folder copy/backup dikecualikan). "
-                        + (script.targetPath.isEmpty
-                            ? "Isi path target manual."
-                            : "Path tebakan yang sudah terisi "
-                                + "dipertahankan, cek sebelum Simpan.")
-                } else {
-                    targetSearchNote = "Ketemu \(found.count) file "
-                        + "bernama \(fileName) di \(profile.name)."
+                    if !located.candidates.isEmpty {
+                        targetCandidates = sortMdCandidates(
+                            Array(merged.values))
+                        targetSearchNote = "Kandidat instan dari "
+                            + "database locate "
+                            + "(\(located.candidates.count)) — "
+                            + "melanjutkan pencarian seluruh "
+                            + "filesystem…"
+                    } else if located.source == "nolocate" {
+                        locateNote = "Database locate tidak ada "
+                            + "di server; hasil dari find penuh. "
+                    }
                 }
+                guard generation == searchGeneration else { return }
+                // Tahap 2: find/walk penuh dari /.
+                let output = try await Remote(profile: profile)
+                    .execRemote(
+                        mdTargetSearchCommand(
+                            fileName: fileName, mode: "full"),
+                        timeout: 130)
+                guard generation == searchGeneration else { return }
+                searchingTarget = false
+                guard let result = parseMdTargetSearch(output)
+                else {
+                    if merged.isEmpty {
+                        targetSearchNote = "Pencarian di "
+                            + "\(profile.name) gagal (output "
+                            + "tidak dikenali) — isi path target "
+                            + "manual atau cari lagi."
+                    } else {
+                        finishTargetSearch(
+                            profile: profile,
+                            found: sortMdCandidates(
+                                Array(merged.values)),
+                            notePrefix: "Find penuh gagal; "
+                                + "kandidat locate ditampilkan. ")
+                    }
+                    return
+                }
+                for candidate in result.candidates {
+                    merged[candidate.path] = candidate
+                }
+                finishTargetSearch(
+                    profile: profile,
+                    found: sortMdCandidates(Array(merged.values)),
+                    notePrefix: locateNote + (result.partial
+                        ? "Pencarian seluruh filesystem mencapai "
+                            + "batas waktu/jumlah — hasil parsial "
+                            + "ditampilkan. "
+                        : "Pencarian seluruh filesystem selesai. "))
+            } catch is CancellationError {
+                guard generation == searchGeneration else { return }
+                searchingTarget = false
+                targetSearchNote = "Pencarian dibatalkan."
             } catch {
                 guard generation == searchGeneration else { return }
                 searchingTarget = false
-                targetSearchNote = "Pencarian di \(profile.name) "
-                    + "gagal: \(error.localizedDescription) "
-                    + "Isi path target manual atau cari lagi."
+                if targetCandidates.isEmpty {
+                    targetSearchNote = "Pencarian di "
+                        + "\(profile.name) gagal: "
+                        + error.localizedDescription
+                        + " Isi path target manual atau cari lagi."
+                } else {
+                    targetSearchNote = "Pencarian penuh gagal "
+                        + "(\(error.localizedDescription)); "
+                        + "kandidat locate yang sudah ketemu "
+                        + "tetap ditampilkan di bawah."
+                }
             }
         }
     }
@@ -2872,52 +4808,105 @@ struct ScriptEditor: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Nama") {
-                    TextField("Nama script", text: $script.name)
-                    TextField("Group (opsional)", text: $script.group)
+                Section(header: MJRSectionHeader(title: "Nama", systemName: "tag", accent: MJRAccent.teal)) {
+                    HStack(spacing: 10) {
+                        MJRPlainIcon(systemName: "scroll",
+                                     accent: MJRAccent.green)
+                        TextField("Nama script", text: $script.name)
+                    }
+                    HStack(spacing: 10) {
+                        MJRPlainIcon(
+                            systemName: "square.stack.3d.up",
+                            accent: MJRAccent.indigo)
+                        TextField("Group (opsional)", text: $script.group)
+                    }
                 }
                 if script.isFolder {
                     Section {
-                        Text("Folder dari HP sudah diimpor. Run menulis "
+                        HStack(alignment: .top, spacing: 8) {
+                            MJRPlainIcon(systemName: "folder",
+                                         accent: MJRAccent.orange,
+                                         size: 15)
+                            Text("Folder dari HP sudah diimpor. Run menulis "
                              + "copy ke ~/workspace/bindmount/"
                              + "\(script.fileName)/ lalu bind-mount "
                              + "menimpa folder target EROFS di VM terpilih.")
-                            .font(.caption).foregroundStyle(.secondary)
-                        LabeledContent("Folder", value: script.fileName)
-                        LabeledContent(
-                            "Copy di VM",
-                            value: "~/workspace/bindmount/\(script.fileName)/")
-                        TextField("Path folder target di VM",
-                                  text: $script.targetPath)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        LabeledContent {
+                            Text(script.fileName)
+                        } label: {
+                            Label("Folder", systemImage: "folder")
+                        }
+                        LabeledContent {
+                            Text("~/workspace/bindmount/\(script.fileName)/")
+                        } label: {
+                            Label("Copy di VM",
+                                  systemImage: "doc.on.doc")
+                        }
+                        HStack(spacing: 10) {
+                            MJRPlainIcon(systemName: "target",
+                                         accent: MJRAccent.pink)
+                            TextField("Path folder target di VM",
+                                      text: $script.targetPath)
                             .font(.callout.monospaced())
-                            .autocorrectionDisabled()
-                            .textInputAutocapitalization(.never)
-                        Text("\(script.folderFiles.count) file termasuk subfolder")
-                            .foregroundStyle(.secondary)
+                                .autocorrectionDisabled()
+                                .textInputAutocapitalization(.never)
+                        }
+                        HStack(spacing: 6) {
+                            MJRPlainIcon(systemName: "doc.on.doc",
+                                         accent: MJRAccent.gray,
+                                         size: 13)
+                            Text("\(script.folderFiles.count) file termasuk subfolder")
+                                .foregroundStyle(.secondary)
+                        }
                     } header: {
-                        Text("Folder Restore/Timpa")
+                        MJRSectionHeader(
+                            title: "Folder Restore/Timpa",
+                            systemName: "folder",
+                            accent: MJRAccent.orange)
                     }
-                    Section("Isi Folder") {
+                    Section(header: MJRSectionHeader(title: "Isi Folder", systemName: "folder", accent: MJRAccent.orange)) {
                         ForEach(script.folderFiles,
                                 id: \.relativePath) { file in
-                            Text(file.relativePath)
-                                .font(.caption.monospaced())
+                            HStack(spacing: 10) {
+                                MJRFileIconView(
+                                    name: file.relativePath
+                                        .split(separator: "/").last
+                                        .map(String.init)
+                                        ?? file.relativePath,
+                                    isDir: false, size: 32)
+                                Text(file.relativePath)
+                                    .font(.caption.monospaced())
+                            }
                         }
                     }
                 } else if script.isFileScript {
-                    Section("File Timpa") {
-                        LabeledContent("File", value: script.fileName)
-                        LabeledContent(
-                            "Copy di VM",
-                            value: "~/workspace/bindmount/\(script.fileName)")
-                        TextField("Path target di VM",
-                                  text: $script.targetPath)
-                            .font(.callout.monospaced())
-                            .autocorrectionDisabled()
-                            .textInputAutocapitalization(.never)
+                    Section(header: MJRSectionHeader(title: "File Timpa", systemName: "doc.text", accent: MJRAccent.purple)) {
+                        LabeledContent {
+                            Text(script.fileName)
+                        } label: {
+                            Label("File", systemImage: "doc.text")
+                        }
+                        LabeledContent {
+                            Text("~/workspace/bindmount/\(script.fileName)")
+                        } label: {
+                            Label("Copy di VM",
+                                  systemImage: "doc.on.doc")
+                        }
+                        HStack(spacing: 10) {
+                            MJRPlainIcon(systemName: "target",
+                                         accent: MJRAccent.pink)
+                            TextField("Path target di VM",
+                                      text: $script.targetPath)
+                                .font(.callout.monospaced())
+                                .autocorrectionDisabled()
+                                .textInputAutocapitalization(.never)
+                        }
                         targetSearchView()
                     }
-                    Section("Isi File") {
+                    Section(header: MJRSectionHeader(title: "Isi File", systemName: "doc.text", accent: MJRAccent.blue)) {
                         TextEditor(text: $script.fileContent)
                             .font(.callout.monospaced())
                             .frame(minHeight: 180)
@@ -2925,7 +4914,7 @@ struct ScriptEditor: View {
                             .textInputAutocapitalization(.never)
                     }
                 } else {
-                    Section("Code") {
+                    Section(header: MJRSectionHeader(title: "Code", systemName: "curlybraces", accent: MJRAccent.indigo)) {
                         TextEditor(text: $script.code)
                             .font(.callout.monospaced())
                             .frame(minHeight: 180)
@@ -2937,12 +4926,17 @@ struct ScriptEditor: View {
             .navigationTitle(script.name.isEmpty ? "Add Script" : "Edit Script")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Batal") { dismiss() }
+                    Button { dismiss() } label: {
+                        Label("Batal", systemImage: "xmark.circle")
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Simpan") {
+                    Button {
                         onSave(script)
                         dismiss()
+                    } label: {
+                        Label("Simpan",
+                              systemImage: "square.and.arrow.down")
                     }
                     .disabled(script.name.trimmingCharacters(
                         in: .whitespaces).isEmpty
@@ -3111,27 +5105,37 @@ struct RemotePathPickerView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("Path manual") {
-                    TextField(path, text: $manual)
-                        .font(.caption.monospaced())
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
+                Section(header: MJRSectionHeader(title: "Path manual", systemName: "folder", accent: MJRAccent.orange)) {
+                    HStack(spacing: 10) {
+                        MJRPlainIcon(systemName: "folder",
+                                     accent: MJRAccent.orange)
+                        TextField(path, text: $manual)
+                            .font(.caption.monospaced())
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                    }
                     HStack {
-                        Button("Pergi") {
+                        Button {
+
                             let target = manual.trimmingCharacters(
                                 in: .whitespaces)
                             if target.hasPrefix("/") {
                                 path = target
                                 load()
                             }
+                        } label: {
+                            Label("Pergi", systemImage: "arrow.right.circle")
                         }
                         .disabled(!manual.hasPrefix("/"))
                         Spacer()
-                        Button("Pakai path ini") {
+                        Button {
                             let target = manual.trimmingCharacters(
                                 in: .whitespaces)
                             onPick(target.isEmpty ? path : target)
                             dismiss()
+                        } label: {
+                            Label("Pakai path ini",
+                                  systemImage: "checkmark.circle")
                         }
                     }
                 }
@@ -3140,9 +5144,19 @@ struct RemotePathPickerView: View {
                         HStack(spacing: 4) {
                             ForEach(Array(crumbs.enumerated()),
                                     id: \.offset) { _, crumb in
-                                Button(crumb.name) {
+                                Button {
                                     path = crumb.path
                                     load()
+                                } label: {
+                                    HStack(spacing: 3) {
+                                        MJRPlainIcon(
+                                            systemName: crumb.path == "/"
+                                                ? "internaldrive"
+                                                : "folder",
+                                            accent: MJRAccent.orange,
+                                            size: 11)
+                                        Text(crumb.name)
+                                    }
                                 }
                                 .font(.caption.monospaced())
                                 if crumb.path != path {
@@ -3169,11 +5183,21 @@ struct RemotePathPickerView: View {
                                 .foregroundStyle(.secondary)
                         }
                     } else if let errorText {
-                        Text(errorText).foregroundStyle(.red)
-                            .font(.caption)
+                        HStack(spacing: 6) {
+                            MJRPlainIcon(
+                                systemName: "exclamationmark.triangle",
+                                accent: MJRAccent.red, size: 13)
+                            Text(errorText).foregroundStyle(.red)
+                                .font(.caption)
+                        }
                     } else if entries.isEmpty {
-                        Text("Folder kosong")
-                            .foregroundStyle(.secondary)
+                        HStack(spacing: 6) {
+                            MJRPlainIcon(systemName: "folder",
+                                         accent: MJRAccent.gray,
+                                         size: 13)
+                            Text("Folder kosong")
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     ForEach(entries) { entry in
                         Button {
@@ -3186,10 +5210,9 @@ struct RemotePathPickerView: View {
                             }
                         } label: {
                             HStack(spacing: 10) {
-                                Image(systemName: entry.isDir
-                                      ? "folder.fill" : "doc")
-                                    .foregroundStyle(entry.isDir
-                                                     ? .blue : .secondary)
+                                MJRFileIconView(name: entry.name,
+                                                isDir: entry.isDir,
+                                                size: 34)
                                 Text(entry.name)
                                     .foregroundStyle(.primary)
                                     .lineLimit(1)
@@ -3210,24 +5233,35 @@ struct RemotePathPickerView: View {
                         .disabled(!entry.isDir && kind == .dir)
                     }
                 } header: {
-                    Text("\(profile.name) · \(path)")
-                        .font(.caption.monospaced())
+                    HStack(spacing: 5) {
+                        MJRPlainIcon(systemName: "server.rack",
+                                     accent: MJRAccent.teal, size: 11)
+                        Text("\(profile.name) · \(path)")
+                            .font(.caption.monospaced())
+                    }
                 } footer: {
-                    Text(kind == .dir
-                         ? "Ketuk folder untuk masuk, lalu Pilih Folder Ini."
-                         : "Ketuk folder untuk masuk, ketuk file untuk memilihnya, atau Pilih Folder Ini.")
+                    Label(
+                        kind == .dir
+                            ? "Ketuk folder untuk masuk, lalu Pilih Folder Ini."
+                            : "Ketuk folder untuk masuk, ketuk file untuk memilihnya, atau Pilih Folder Ini.",
+                        systemImage: "info.circle")
                 }
             }
             .navigationTitle("Pilih Path")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Batal") { dismiss() }
+                    Button { dismiss() } label: {
+                        Label("Batal", systemImage: "xmark.circle")
+                    }
                 }
                 if kind != .file {
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Pilih Folder Ini") {
+                        Button {
                             onPick(path)
                             dismiss()
+                        } label: {
+                            Label("Pilih Folder Ini",
+                                  systemImage: "folder")
                         }
                     }
                 }
@@ -3354,9 +5388,15 @@ struct ScriptRunView: View {
     func pathRow(label: String, value: Binding<String>,
                  kind: PathCheckKind) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(label).font(.caption.bold())
-                .foregroundStyle(.secondary)
+            HStack(spacing: 5) {
+                MJRPlainIcon(systemName: "folder",
+                             accent: MJRAccent.orange, size: 12)
+                Text(label).font(.caption.bold())
+                    .foregroundStyle(.secondary)
+            }
             HStack(spacing: 8) {
+                MJRPlainIcon(systemName: "target",
+                             accent: MJRAccent.pink, size: 15)
                 TextField("/path/di/vm", text: value)
                     .font(.caption.monospaced())
                     .autocorrectionDisabled()
@@ -3380,8 +5420,10 @@ struct ScriptRunView: View {
         if let source = sourceVar {
             VStack(alignment: .leading, spacing: 6) {
                 Picker("Sumber \(source.name)", selection: $fromFiles) {
-                    Text("Dari VM").tag(false)
-                    Text("Dari Files").tag(true)
+                    Label("Dari VM", systemImage: "server.rack")
+                        .tag(false)
+                    Label("Dari Files", systemImage: "folder")
+                        .tag(true)
                 }
                 .pickerStyle(.segmented)
                 if fromFiles {
@@ -3410,20 +5452,27 @@ struct ScriptRunView: View {
                     if !hpFiles.isEmpty {
                         Label("Folder Files: \(hpFolderName) "
                               + "(\(hpFiles.count) file)",
-                              systemImage: "folder.fill")
+                              systemImage: "folder")
                             .font(.caption).foregroundStyle(.green)
                     } else if hpArchiveData != nil {
                         Label("File Files: \(hpArchiveName)",
-                              systemImage: "doc.fill")
+                              systemImage: "doc")
                             .font(.caption).foregroundStyle(.green)
                     }
                     if let hpMessage {
-                        Text(hpMessage).font(.caption)
-                            .foregroundStyle(.orange)
+                        HStack(alignment: .top, spacing: 6) {
+                            MJRPlainIcon(
+                                systemName: "exclamationmark.triangle",
+                                accent: MJRAccent.amber, size: 13)
+                            Text(hpMessage).font(.caption)
+                                .foregroundStyle(.orange)
+                        }
                     }
-                    Text(source.name == "ARCHIVE"
+                    Label(
+                        source.name == "ARCHIVE"
                          ? "Folder HP ditimpa ke TARGET; file arsip HP diupload ke ~/workspace/backup-erofs/ lalu di-restore."
-                         : "Folder/file HP ditulis ke VM dulu, SRC menunjuk copy-nya.")
+                            : "Folder/file HP ditulis ke VM dulu, SRC menunjuk copy-nya.",
+                        systemImage: "info.circle")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -3492,28 +5541,44 @@ struct ScriptRunView: View {
         NavigationStack {
             List {
                 if script.isFolder {
-                    Section(prompt) {
-                        LabeledContent("Folder", value: script.fileName)
-                        LabeledContent(
-                            "Copy di VM",
-                            value: "~/workspace/bindmount/\(script.fileName)/")
+                    Section(header: MJRSectionHeader(title: prompt, systemName: "terminal", accent: MJRAccent.green)) {
+                        LabeledContent {
+                            Text(script.fileName)
+                        } label: {
+                            Label("Folder", systemImage: "folder")
+                        }
+                        LabeledContent {
+                            Text("~/workspace/bindmount/\(script.fileName)/")
+                        } label: {
+                            Label("Copy di VM",
+                                  systemImage: "doc.on.doc")
+                        }
                         pathRow(label: "TARGET", value: $targetValue,
                                 kind: .dir)
-                        Text("\(script.folderFiles.count) file termasuk subfolder")
+                        Label(
+                            "\(script.folderFiles.count) file termasuk subfolder",
+                            systemImage: "doc.on.doc")
                             .foregroundStyle(.secondary)
                     }
                 } else if script.isFileScript {
-                    Section("File Timpa") {
-                        LabeledContent("File", value: script.fileName)
-                        LabeledContent(
-                            "Copy di VM",
-                            value: "~/workspace/bindmount/\(script.fileName)")
+                    Section(header: MJRSectionHeader(title: "File Timpa", systemName: "doc.text", accent: MJRAccent.green)) {
+                        LabeledContent {
+                            Text(script.fileName)
+                        } label: {
+                            Label("File", systemImage: "doc.text")
+                        }
+                        LabeledContent {
+                            Text("~/workspace/bindmount/\(script.fileName)")
+                        } label: {
+                            Label("Copy di VM",
+                                  systemImage: "doc.on.doc")
+                        }
                         pathRow(label: "TARGET", value: $targetValue,
                                 kind: .file)
                     }
                 } else {
                     if !pathVars.isEmpty {
-                        Section(prompt) {
+                        Section(header: MJRSectionHeader(title: prompt, systemName: "terminal", accent: MJRAccent.green)) {
                             ForEach(pathVars) { pathVar in
                                 pathRow(
                                     label: pathVar.name,
@@ -3530,15 +5595,25 @@ struct ScriptRunView: View {
                                     sourcePicker()
                                 }
                             }
-                            Text(browseProfile.map {
-                                "Browse membuka direktori \($0.name) (server terpilih pertama). Klik Set & Run, script langsung bekerja; kode tidak diubah."
-                            } ?? "Tambah akun SFTP/VPS dulu untuk Browse.")
+                            Label(
+                                browseProfile.map {
+                                    "Browse membuka direktori \($0.name) (server terpilih pertama). Klik Set & Run, script langsung bekerja; kode tidak diubah."
+                                } ?? "Tambah akun SFTP/VPS dulu untuk Browse.",
+                                systemImage: "info.circle")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
                     }
                 }
-                Section("Jalankan di server") {
+                Section(header: MJRSectionHeader(title: "Jalankan di server", systemName: "play.circle", accent: MJRAccent.green)) {
+                    if servers.isEmpty {
+                        MJREmptyState(
+                            title: "Belum ada akun",
+                            systemName: "server.rack",
+                            accent: MJRAccent.teal,
+                            message: "Belum ada akun SFTP/VPS. "
+                                + "Tambah akun di tab SFTP dulu.")
+                    }
                     Button {
                         if selected.count == servers.count {
                             selected = []
@@ -3550,7 +5625,13 @@ struct ScriptRunView: View {
                             Image(systemName: selected.count == servers.count
                                   && !servers.isEmpty
                                   ? "checkmark.circle.fill" : "circle")
-                                .foregroundStyle(.blue)
+                                .foregroundStyle(
+                                    selected.count == servers.count
+                                        && !servers.isEmpty
+                                        ? .green : .secondary)
+                            MJRPlainIcon(
+                                systemName: "square.grid.2x2",
+                                accent: MJRAccent.gray, size: 15)
                             Text("Pilih Semua VM").foregroundStyle(.primary)
                             Spacer()
                             Text("\(selected.count)/\(servers.count)")
@@ -3572,6 +5653,11 @@ struct ScriptRunView: View {
                                     .foregroundStyle(
                                         selected.contains(profile.id)
                                             ? .green : .secondary)
+                                OSLogoView(
+                                    osId: UserDefaults.standard
+                                        .string(
+                                            forKey: "osid_\(profile.id)")
+                                        ?? "")
                                 Text(profile.name).foregroundStyle(.primary)
                                 if activeNames.contains(profile.name) {
                                     ProgressView().controlSize(.small)
@@ -3585,7 +5671,7 @@ struct ScriptRunView: View {
                     }
                 }
                 if !log.isEmpty {
-                    Section("Log") {
+                    Section(header: MJRSectionHeader(title: "Log", systemName: "list.bullet.rectangle", accent: MJRAccent.gray)) {
                         Text(log)
                             .font(.caption.monospaced())
                             .textSelection(.enabled)
@@ -3597,13 +5683,13 @@ struct ScriptRunView: View {
                     }
                 }
                 if !results.isEmpty {
-                    Section("Hasil") {
+                    Section(header: MJRSectionHeader(title: "Hasil", systemName: "checkmark.circle", accent: MJRAccent.green)) {
                         ForEach(Array(results.enumerated()), id: \.offset) { _, result in
                             VStack(alignment: .leading, spacing: 4) {
                                 Label(result.name,
                                       systemImage: result.ok
-                                          ? "checkmark.circle.fill"
-                                          : "xmark.circle.fill")
+                                          ? "checkmark.circle"
+                                          : "xmark.circle")
                                     .foregroundStyle(result.ok ? .green : .red)
                                     .font(.headline)
                                 Text(result.output)
@@ -3617,11 +5703,16 @@ struct ScriptRunView: View {
             .navigationTitle(script.name)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Tutup") { dismiss() }
+                    Button { dismiss() } label: {
+                        Label("Tutup", systemImage: "xmark.circle")
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(running ? "Menjalankan…" : "Set & Run") {
+                    Button {
                         run()
+                    } label: {
+                        Label(running ? "Menjalankan…" : "Set & Run",
+                              systemImage: "play.circle")
                     }
                     .disabled(running || selected.isEmpty
                               || !pathsReady)
@@ -3632,7 +5723,7 @@ struct ScriptRunView: View {
                     run()
                 } label: {
                     Label(running ? "Menjalankan…" : "Set & Run",
-                          systemImage: "play.fill")
+                          systemImage: "play.circle")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
@@ -3954,10 +6045,12 @@ struct PrivateKeysView: View {
     var body: some View {
         List {
             if keys.isEmpty {
-                ContentUnavailableView(
-                    "Belum ada private key",
-                    systemImage: "key",
-                    description: Text("Ketuk + untuk generate Ed25519 baru atau impor PEM yang sudah ada."))
+                MJREmptyState(
+                    title: "Belum ada private key",
+                    systemName: "key",
+                    accent: MJRAccent.teal,
+                    message: "Ketuk + untuk generate Ed25519 baru "
+                        + "atau impor PEM yang sudah ada.")
             }
             ForEach(keys) { key in
                 NavigationLink {
@@ -3968,20 +6061,24 @@ struct PrivateKeysView: View {
                     }
                 } label: {
                     HStack(spacing: 12) {
-                        Image(systemName: "key.fill")
-                            .foregroundStyle(.white)
-                            .frame(width: 48, height: 48)
-                            .background(Color.teal.gradient,
-                                        in: RoundedRectangle(cornerRadius: 12))
+                        MJRIconTile(systemName: "key",
+                                    accent: MJRAccent.teal, size: 48)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(key.name).font(.headline)
                             HStack(spacing: 8) {
-                                Text("ED25519 · 256")
-                                    .font(.caption2.bold())
-                                    .foregroundStyle(.teal)
-                                    .padding(.horizontal, 7).padding(.vertical, 2)
-                                    .background(Color.teal.opacity(0.15),
-                                                in: Capsule())
+                                HStack(spacing: 3) {
+                                    MJRPlainIcon(systemName: "key",
+                                                 accent: MJRAccent.teal,
+                                                 size: 10)
+                                    Text("ED25519 · 256")
+                                        .font(.caption2.bold())
+                                        .foregroundStyle(.secondary)
+                                }
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(
+                                    Color.primary.opacity(0.06),
+                                    in: Capsule())
                                 Label("\(usedBy(key).count) servers",
                                       systemImage: "server.rack")
                                     .font(.caption).foregroundStyle(.secondary)
@@ -3994,13 +6091,13 @@ struct PrivateKeysView: View {
                         Button {
                             UIPasteboard.general.string = key.publicKey
                         } label: {
-                            Image(systemName: "doc.on.doc")
-                                .foregroundStyle(.teal)
-                                .padding(10)
-                                .background(Color.teal.opacity(0.15),
-                                            in: Circle())
+                            MJRIconTile(systemName: "doc.on.doc",
+                                        accent: MJRAccent.teal,
+                                        size: 38)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(
+                            "Salin public key \(key.name)")
                     }
                     .padding(.vertical, 4)
                 }
@@ -4008,7 +6105,10 @@ struct PrivateKeysView: View {
         }
         .navigationTitle("SSH Private Keys")
         .toolbar {
-            Button { adding = true } label: { Image(systemName: "plus") }
+            Button { adding = true } label: {
+                Image(systemName: "plus.circle")
+                    .accessibilityLabel("Tambah private key")
+            }
         }
         .sheet(isPresented: $adding) {
             AddKeyView { key in
@@ -4048,23 +6148,45 @@ struct AddKeyView: View {
                     Text("Impor PEM").tag(1)
                 }
                 .pickerStyle(.segmented)
-                Section("Nama") {
-                    TextField("mis. muse.ai", text: $name)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                }
-                if mode == 1 {
-                    Section("Private key PEM") {
-                        TextEditor(text: $pem)
-                            .font(.caption.monospaced())
-                            .frame(minHeight: 160)
+                Section {
+                    HStack(spacing: 10) {
+                        MJRPlainIcon(systemName: "tag",
+                                     accent: MJRAccent.teal, size: 20)
+                        TextField("mis. muse.ai", text: $name)
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
                     }
+                } header: {
+                    MJRSectionHeader(title: "Nama",
+                                     systemName: "tag",
+                                     accent: MJRAccent.teal)
+                }
+                if mode == 1 {
+                    Section {
+                        HStack(alignment: .top, spacing: 10) {
+                            MJRPlainIcon(systemName: "key",
+                                         accent: MJRAccent.teal,
+                                         size: 20)
+                            TextEditor(text: $pem)
+                                .font(.caption.monospaced())
+                                .frame(minHeight: 160)
+                                .autocorrectionDisabled()
+                                .textInputAutocapitalization(.never)
+                        }
+                    } header: {
+                        MJRSectionHeader(title: "Private key PEM",
+                                         systemName: "key",
+                                         accent: MJRAccent.teal)
+                    }
                 } else {
                     Section {
-                        Text("Keypair Ed25519 baru dibuat di HP ini. Public key-nya tinggal dipasang ke server lewat Add to Servers atau manual install.")
+                        Label("Keypair Ed25519 baru dibuat di HP ini. Public key-nya tinggal dipasang ke server lewat Add to Servers atau manual install.",
+                              systemImage: "key")
                             .font(.caption).foregroundStyle(.secondary)
+                    } header: {
+                        MJRSectionHeader(title: "Generate",
+                                         systemName: "sparkles",
+                                         accent: MJRAccent.teal)
                     }
                 }
             }
@@ -4110,11 +6232,8 @@ struct PrivateKeyDetailView: View {
         List {
             Section {
                 HStack(spacing: 14) {
-                    Image(systemName: "key.fill")
-                        .font(.title2).foregroundStyle(.white)
-                        .frame(width: 64, height: 64)
-                        .background(Color.teal.gradient,
-                                    in: RoundedRectangle(cornerRadius: 16))
+                    MJRIconTile(systemName: "key",
+                                accent: MJRAccent.teal, size: 64)
                     VStack(alignment: .leading, spacing: 6) {
                         Text(key.name).font(.title2.bold())
                         HStack(spacing: 8) {
@@ -4163,7 +6282,8 @@ struct PrivateKeyDetailView: View {
                 .listRowSeparator(.hidden)
             }
 
-            Section("Public Key") {
+            Section {
+
                 Text(key.publicKey.isEmpty
                      ? "Public key tidak tersimpan untuk key impor ini."
                      : key.publicKey)
@@ -4171,9 +6291,14 @@ struct PrivateKeyDetailView: View {
                     .textSelection(.enabled)
                 Text("Add this line to ~/.ssh/authorized_keys on any server you want to sign in to.")
                     .font(.caption).foregroundStyle(.secondary)
+            } header: {
+                MJRSectionHeader(title: "Public Key",
+                                 systemName: "key",
+                                 accent: MJRAccent.teal)
             }
 
-            Section("Manual Install") {
+            Section {
+
                 Text("$ \(manualInstall)")
                     .font(.caption.monospaced())
                     .foregroundStyle(.green)
@@ -4181,11 +6306,17 @@ struct PrivateKeyDetailView: View {
                 Button {
                     UIPasteboard.general.string = manualInstall
                 } label: { Label("Copy perintah", systemImage: "doc.on.doc") }
+            } header: {
+                MJRSectionHeader(title: "Manual Install",
+                                 systemName: "terminal",
+                                 accent: MJRAccent.green)
             }
 
-            Section("Used By (\(usedBy.count))") {
+            Section {
+
                 if usedBy.isEmpty {
-                    Text("Belum dipakai server mana pun.")
+                    Label("Belum dipakai server mana pun.",
+                          systemImage: "server.rack")
                         .foregroundStyle(.secondary)
                 }
                 ForEach(usedBy) { profile in
@@ -4200,9 +6331,13 @@ struct PrivateKeyDetailView: View {
                         }
                     }
                 }
+            } header: {
+                MJRSectionHeader(title: "Used By (\(usedBy.count))",
+                                 systemName: "server.rack",
+                                 accent: MJRAccent.blue)
             }
 
-            Section("Private Key") {
+            Section {
                 if revealed {
                     Text(key.pem)
                         .font(.caption2.monospaced())
@@ -4225,8 +6360,12 @@ struct PrivateKeyDetailView: View {
                     }
                 }
                 Label("Never share your private key. Anyone holding it can sign in to your servers.",
-                      systemImage: "hand.raised.fill")
+                      systemImage: "hand.raised")
                     .font(.caption).foregroundStyle(.secondary)
+            } header: {
+                MJRSectionHeader(title: "Private Key",
+                                 systemName: "lock.shield",
+                                 accent: MJRAccent.red)
             }
 
             Section {
@@ -4255,10 +6394,7 @@ struct PrivateKeyDetailView: View {
     func actionLabel(_ icon: String, _ title: String,
                      _ color: Color) -> some View {
         VStack(spacing: 6) {
-            Image(systemName: icon)
-                .foregroundStyle(color)
-                .padding(12)
-                .background(color.opacity(0.15), in: Circle())
+            MJRIconTile(systemName: icon, accent: color, size: 46)
             Text(title).font(.caption).foregroundStyle(.primary)
                 .lineLimit(1).minimumScaleFactor(0.7)
         }
@@ -4284,7 +6420,8 @@ struct AddKeyToServersView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("Pasang public key + pakai key ini untuk login") {
+                Section {
+
                     ForEach(servers) { profile in
                         Button {
                             if selected.contains(profile.id) {
@@ -4299,6 +6436,9 @@ struct AddKeyToServersView: View {
                                     .foregroundStyle(
                                         selected.contains(profile.id)
                                             ? .green : .secondary)
+                                MJRPlainIcon(systemName: "server.rack",
+                                             accent: MJRAccent.teal,
+                                             size: 18)
                                 Text(profile.name).foregroundStyle(.primary)
                                 Spacer()
                                 Text(profile.detail)
@@ -4307,6 +6447,12 @@ struct AddKeyToServersView: View {
                             }
                         }
                     }
+                } header: {
+                    MJRSectionHeader(
+                        title: "Pasang public key + pakai key ini "
+                            + "untuk login",
+                        systemName: "key",
+                        accent: MJRAccent.teal)
                 }
                 if done {
                     Text("Terpasang. Server terpilih sekarang login pakai key ini.")

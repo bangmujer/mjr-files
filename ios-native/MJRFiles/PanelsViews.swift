@@ -3,6 +3,8 @@ import UniformTypeIdentifiers
 import UIKit
 import Network
 import Crypto
+import Security
+import Darwin
 
 // MARK: - Panel lain satu tempat (DirectAdmin, Plesk, Cloudflare,
 // FTP/FTPS, WebDAV, S3-compatible) gaya Liquid Glass yang sama.
@@ -533,6 +535,25 @@ struct CloudflareClient {
         }
     }
 
+    /// Account ID Cloudflare dari API (untuk endpoint R2 S3);
+    /// nil bila token tidak mengizinkan membaca akun/zona.
+    func accountId() async -> String? {
+        if let data = try? await call(
+            method: "GET", path: "/accounts?per_page=5"),
+           let first = cpRows(data).first,
+           let id = cpString(first["id"]) {
+            return id
+        }
+        if let data = try? await call(
+            method: "GET", path: "/zones?per_page=1"),
+           let first = cpRows(data).first,
+           let account = first["account"] as? [String: Any],
+           let id = cpString(account["id"]) {
+            return id
+        }
+        return nil
+    }
+
     func testConnection() async throws -> String {
         let data = try await call(method: "GET", path: "/zones?per_page=5")
         let rows = cpRows(data)
@@ -874,9 +895,29 @@ func cloudflareModules() -> [CPModule] {
 // MARK: - Dashboard panel generik (Liquid Glass)
 
 struct PanelDashboardView: View {
+    @EnvironmentObject var store: Store
     let profile: HostProfile
     @State var status: String?
     @State var error: String?
+    @State var showR2 = false
+    @State var r2Busy = false
+    @State var r2AccountId = ""
+    @State var openS3: HostProfile?
+    @State var creatingS3: HostProfile?
+
+    var r2Endpoint: String {
+        r2AccountId.isEmpty ? ""
+            : "https://\(r2AccountId).r2.cloudflarestorage.com"
+    }
+    var s3Profiles: [HostProfile] {
+        store.profiles.filter { $0.type == .s3 }.sorted {
+            let a = !r2AccountId.isEmpty
+                && $0.host.contains(r2AccountId)
+            let b = !r2AccountId.isEmpty
+                && $1.host.contains(r2AccountId)
+            return a && !b
+        }
+    }
 
     var config: (title: String, icon: String, color: Color,
                  modules: [CPModule], call: PanelCall,
@@ -884,16 +925,19 @@ struct PanelDashboardView: View {
         switch profile.type {
         case .directadmin:
             let client = DirectAdminClient(profile: profile)
-            return ("DirectAdmin", "server.rack", .blue,
+            let spec = mjrProfileIconSpec(.directadmin)
+            return ("DirectAdmin", spec.symbol, spec.accent,
                     directAdminModules(domain: client.host),
                     client.panelCall, { try await client.testConnection() })
         case .plesk:
             let client = PleskClient(profile: profile)
-            return ("Plesk", "server.rack", .purple, pleskModules(),
+            let spec = mjrProfileIconSpec(.plesk)
+            return ("Plesk", spec.symbol, spec.accent, pleskModules(),
                     client.panelCall, { try await client.testConnection() })
         case .cloudflare:
             let client = CloudflareClient(profile: profile)
-            return ("Cloudflare", "cloud.fill", .orange,
+            let spec = mjrProfileIconSpec(.cloudflare)
+            return ("Cloudflare", spec.symbol, spec.accent,
                     cloudflareModules(), client.panelCall,
                     { try await client.testConnection() })
         default:
@@ -909,11 +953,8 @@ struct PanelDashboardView: View {
             ScrollView {
                 VStack(spacing: 16) {
                     HStack(spacing: 12) {
-                        Image(systemName: cfg.icon)
-                            .font(.title2).foregroundStyle(.white)
-                            .frame(width: 52, height: 52)
-                            .background(cfg.color.gradient,
-                                        in: RoundedRectangle(cornerRadius: 14))
+                        MJRIconTile(systemName: cfg.icon,
+                                    accent: cfg.color, size: 52)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(cfg.title).font(.headline)
                             Text(profile.detail)
@@ -933,12 +974,39 @@ struct PanelDashboardView: View {
                     .padding(16)
                     .cpGlass()
                     if profile.type == .cloudflare {
-                        Text("Objek R2 dikelola lewat profil S3 "
-                             + "(endpoint R2 + access key). Menu yang "
-                             + "izin tokennya kurang menampilkan error "
-                             + "Cloudflare asli.")
-                            .font(.caption).foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label("Objek R2",
+                                  systemImage: "cylinder")
+                                .font(.headline)
+                            Text("Objek R2 dibuka lewat profil S3 "
+                                 + "(endpoint R2 + access key R2). "
+                                 + "Menu yang izin tokennya kurang "
+                                 + "menampilkan error Cloudflare "
+                                 + "asli.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Button {
+                                r2Busy = true
+                                Task {
+                                    r2AccountId = await
+                                        CloudflareClient(
+                                            profile: profile)
+                                        .accountId() ?? ""
+                                    r2Busy = false
+                                    showR2 = true
+                                }
+                            } label: {
+                                Label(r2Busy
+                                        ? "Mengambil account ID…"
+                                        : "Buka lewat profil S3",
+                                      systemImage: "cylinder")
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(r2Busy)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(16)
+                        .cpGlass()
                     }
                     LazyVGrid(columns: [GridItem(.flexible()),
                                         GridItem(.flexible()),
@@ -950,14 +1018,10 @@ struct PanelDashboardView: View {
                                                  call: cfg.call)
                             } label: {
                                 VStack(spacing: 8) {
-                                    Image(systemName: module.icon)
-                                        .font(.title3)
-                                        .foregroundStyle(.white)
-                                        .frame(width: 46, height: 46)
-                                        .background(
-                                            module.color.gradient,
-                                            in: RoundedRectangle(
-                                                cornerRadius: 13))
+                                    MJRIconTile(
+                                        systemName: module.icon,
+                                        accent: module.color,
+                                        size: 46)
                                     Text(module.title)
                                         .font(.caption.bold())
                                         .multilineTextAlignment(.center)
@@ -981,6 +1045,60 @@ struct PanelDashboardView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
         .refreshable { await load() }
+        .sheet(isPresented: $showR2) {
+            NavigationStack {
+                List {
+                    Section {
+                        Text(r2Endpoint.isEmpty
+                            ? "Account ID tidak terbaca dari token "
+                                + "ini. Buat profil S3 dan isi "
+                                + "endpoint https://<account-id>"
+                                + ".r2.cloudflarestorage.com + "
+                                + "access key R2 sendiri di editor."
+                            : "Endpoint R2: \(r2Endpoint) "
+                                + "(region auto). Pilih profil S3 "
+                                + "tersimpan atau buat baru; Access "
+                                + "Key ID + Secret R2 diisi sendiri "
+                                + "di editor, tidak diminta di chat.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(s3Profiles) { target in
+                        Button {
+                            showR2 = false
+                            openS3 = target
+                        } label: {
+                            MJRMenuRow(
+                                systemName: "cylinder",
+                                accent: MJRAccent.cyan,
+                                title: target.name,
+                                subtitle: target.host)
+                        }
+                    }
+                    Button {
+                        var draft = HostProfile(
+                            name: "R2 Cloudflare", type: .s3)
+                        draft.host = r2Endpoint
+                        draft.apiBase = "auto"
+                        draft.user = ""
+                        draft.path = ""
+                        showR2 = false
+                        creatingS3 = draft
+                    } label: {
+                        Label("Buat profil S3 R2…",
+                              systemImage: "plus.circle")
+                    }
+                }
+                .navigationTitle("Objek R2 lewat S3")
+                .navigationBarTitleDisplayMode(.inline)
+            }
+        }
+        .navigationDestination(item: $openS3) { target in
+            RemoteBrowserView(profile: target)
+        }
+        .sheet(item: $creatingS3) { draft in
+            ProfileEditor(profile: draft)
+        }
     }
 
     func load() async {
@@ -1000,6 +1118,7 @@ struct PanelEntry: Identifiable {
     let name: String
     let isDir: Bool
     var size: Int64 = 0
+    var isSymlink: Bool = false
     var id: String { name }
 }
 
@@ -1018,8 +1137,10 @@ func joinPanelPath(_ base: String, _ name: String) -> String {
 }
 
 struct RemoteBrowserView: View {
-    let profile: HostProfile
-    let backend: RemoteBackend
+    @EnvironmentObject var store: Store
+    @State var profile: HostProfile
+    var backend: RemoteBackend { panelBackend(profile) }
+    @State var tofuPrompt: FtpCertTofuError?
     @State var path: String
     @State var entries: [PanelEntry] = []
     @State var loading = true
@@ -1031,18 +1152,18 @@ struct RemoteBrowserView: View {
     @State var editing: PanelEntry?
     @State var editText = ""
 
-    init(profile: HostProfile) {
-        self.profile = profile
-        self.backend = panelBackend(profile)
-        _path = State(initialValue: profile.type == .s3
-                      ? profile.path.trimmingCharacters(
-                        in: CharacterSet(charactersIn: "/"))
-                      : (profile.path == "/" ? "" : profile.path))
+    init(profile: HostProfile, initialPath: String? = nil) {
+        _profile = State(initialValue: profile)
+        _path = State(initialValue: initialPath ?? (
+            profile.type == .s3
+                ? profile.path.trimmingCharacters(
+                    in: CharacterSet(charactersIn: "/"))
+                : (profile.path == "/" ? "" : profile.path)))
     }
 
     var title: String {
         switch profile.type {
-        case .ftp: return "FTP"
+        case .ftp: return profile.ftpModeLabel
         case .webdav: return "WebDAV"
         case .s3: return "S3"
         default: return profile.name
@@ -1061,7 +1182,7 @@ struct RemoteBrowserView: View {
                         Task { await load() }
                     } label: { Image(systemName: "chevron.up") }
                     .disabled(path.isEmpty)
-                    Image(systemName: "folder.fill").foregroundStyle(.blue)
+                    MJRPlainIcon(systemName: "folder", accent: MJRAccent.orange, size: 18)
                     Text(path.isEmpty ? "/" : path)
                         .font(.subheadline.monospaced()).lineLimit(1)
                     Spacer()
@@ -1076,16 +1197,25 @@ struct RemoteBrowserView: View {
                     ProgressView("Memuat…")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if let error {
-                    ContentUnavailableView(
-                        "Tidak bisa membuka", systemImage: "folder",
-                        description: Text(error))
+                    MJREmptyState(
+                        title: "Tidak bisa membuka",
+                        systemName: "folder",
+                        accent: MJRAccent.red,
+                        message: error)
+                        .frame(maxWidth: .infinity,
+                               maxHeight: .infinity)
                 } else {
                     ScrollView {
                         LazyVStack(spacing: 8) {
                             ForEach(entries) { entry in row(entry) }
                             if entries.isEmpty {
-                                Text("Kosong.").foregroundStyle(.secondary)
-                                    .padding(.top, 40)
+                                MJREmptyState(
+                                    title: "Folder kosong",
+                                    systemName: "folder",
+                                    accent: MJRAccent.orange,
+                                    message: "Upload file atau buat "
+                                        + "folder baru dari menu di "
+                                        + "kanan atas.")
                             }
                         }
                         .padding(.horizontal, 16)
@@ -1117,13 +1247,47 @@ struct RemoteBrowserView: View {
                     Image(systemName: "arrow.up.doc")
                 }
                 Menu {
-                    Button("Folder Baru") { promptKind = "folder" }
-                    Button("File Baru") { promptKind = "file" }
-                    Button("Muat Ulang") { Task { await load() } }
+                    Button { promptKind = "folder" } label: {
+                        Label("Folder Baru",
+                              systemImage: "folder.badge.plus")
+                    }
+                    Button { promptKind = "file" } label: {
+                        Label("File Baru",
+                              systemImage: "doc.badge.plus")
+                    }
+                    Button { Task { await load() } } label: {
+                        Label("Muat Ulang",
+                              systemImage: "arrow.clockwise")
+                    }
                 } label: { Image(systemName: "ellipsis.circle") }
             }
         }
         .task { await load() }
+        .alert(
+            tofuPrompt?.pinMismatch == true
+                ? "Sertifikat FTPS berubah"
+                : "Sertifikat FTPS tidak terpercaya",
+            isPresented: Binding(
+                get: { tofuPrompt != nil },
+                set: { if !$0 { tofuPrompt = nil } })
+        ) {
+            Button("Batal", role: .cancel) { tofuPrompt = nil }
+            Button("Percaya & simpan pin") {
+                if let prompt = tofuPrompt {
+                    profile.ftpCertPin = prompt.fingerprint
+                    store.upsert(profile)
+                }
+                tofuPrompt = nil
+                Task { await load() }
+            }
+        } message: {
+            if let prompt = tofuPrompt {
+                Text(prompt.reason + "\n\nSubjek: " + prompt.subject
+                     + "\nSHA-256:\n" + prompt.fingerprint
+                     + "\n\nPercaya sertifikat ini dan simpan "
+                     + "pin-nya di profile \(profile.name)?")
+            }
+        }
         .fileImporter(isPresented: $showUpload,
                       allowedContentTypes: [.item],
                       allowsMultipleSelection: true) { result in
@@ -1175,11 +1339,8 @@ struct RemoteBrowserView: View {
 
     func row(_ entry: PanelEntry) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: entry.isDir ? "folder.fill" : "doc.text")
-                .foregroundStyle(entry.isDir ? .blue : .orange)
-                .frame(width: 38, height: 38)
-                .background(.white.opacity(0.55),
-                            in: RoundedRectangle(cornerRadius: 10))
+            MJRFileIconView(name: entry.name, isDir: entry.isDir,
+                            isSymlink: entry.isSymlink, size: 38)
             VStack(alignment: .leading, spacing: 2) {
                 Text(entry.name).font(.subheadline.bold()).lineLimit(1)
                 if !entry.isDir {
@@ -1191,16 +1352,21 @@ struct RemoteBrowserView: View {
             Spacer()
             Menu {
                 if !entry.isDir {
-                    Button("Edit Teks") { Task { await openEdit(entry) } }
-                    Button("Download ke HP") {
-                        Task { await download(entry) }
+                    Button { Task { await openEdit(entry) } } label: {
+                        Label("Edit Teks", systemImage: "pencil")
+                    }
+                    Button { Task { await download(entry) } } label: {
+                        Label("Download ke HP",
+                              systemImage: "arrow.down.circle")
                     }
                 }
-                Button("Ganti Nama") {
+                Button {
                     newName = entry.name
                     promptKind = "rename:\(entry.name)"
+                } label: {
+                    Label("Ganti Nama", systemImage: "pencil.line")
                 }
-                Button("Hapus", role: .destructive) {
+                Button(role: .destructive) {
                     Task {
                         do {
                             try await backend.delete(
@@ -1212,12 +1378,15 @@ struct RemoteBrowserView: View {
                                 + error.localizedDescription
                         }
                     }
+                } label: {
+                    Label("Hapus", systemImage: "trash")
                 }
             } label: {
-                Image(systemName: "ellipsis")
+                Image(systemName: "ellipsis.circle")
                     .foregroundStyle(.secondary)
                     .frame(width: 32, height: 32)
             }
+            .accessibilityLabel("Menu \(entry.name)")
         }
         .padding(10)
         .cpGlass(radius: 16)
@@ -1240,6 +1409,10 @@ struct RemoteBrowserView: View {
                 if $0.isDir != $1.isDir { return $0.isDir }
                 return $0.name.lowercased() < $1.name.lowercased()
             }
+        } catch let tofu as FtpCertTofuError {
+            self.error = tofu.localizedDescription
+            entries = []
+            tofuPrompt = tofu
         } catch {
             self.error = error.localizedDescription
             entries = []
@@ -1338,7 +1511,24 @@ func panelTestConnection(_ profile: HostProfile) async throws -> String {
     case .cloudflare:
         return try await CloudflareClient(profile: profile)
             .testConnection()
-    case .ftp, .webdav, .s3:
+    case .ftp:
+        return try await Task.detached(priority: .userInitiated) {
+            let ftp = FTPConnection(profile: profile)
+            do {
+                try ftp.connect()
+                let start = profile.path == "/" ? "" : profile.path
+                let entries = try ftp.list(start)
+                let info = ftp.tlsInfo
+                ftp.close()
+                return "Terhubung. " + info + ". "
+                    + "\(entries.count) item di "
+                    + (start.isEmpty ? "root" : start) + "."
+            } catch {
+                ftp.close()
+                throw error
+            }
+        }.value
+    case .webdav, .s3:
         let backend = panelBackend(profile)
         let start = profile.type == .s3
             ? profile.path.trimmingCharacters(
@@ -1679,311 +1869,813 @@ func s3Backend(_ profile: HostProfile) -> RemoteBackend {
         })
 }
 
-// MARK: FTP / FTPS implicit (port 990). FTPS explicit AUTH TLS
-// tidak didukung jalur ini; error-nya dinyatakan apa adanya.
+// MARK: FTP / FTPS (biasa, eksplisit AUTH TLS, implisit 990)
+//
+// NWConnection tidak bisa upgrade socket polos menjadi TLS di
+// tengah koneksi, jadi transport FTP memakai socket POSIX +
+// SecureTransport (SSLContext) di background queue. Mode eksplisit
+// nyata: connect polos -> banner -> AUTH TLS -> handshake TLS
+// kontrol (validasi sertifikat + hostname; self-signed hanya lewat
+// pin SHA-256 TOFU yang dikonfirmasi user) -> PBSZ 0 -> PROT P
+// (default) / PROT C (hanya pilihan eksplisit user) -> login
+// sesudah TLS. Data channel EPSV/PASV; PROT P = TLS data dengan
+// peerID yang sama dengan kontrol supaya sesi TLS bisa di-reuse
+// (server require_ssl_reuse). Mode eksplisit TIDAK PERNAH turun
+// diam-diam ke plain: AUTH TLS/PROT P ditolak = error jelas.
 
-@MainActor
-final class FTPConnection {
-    let profile: HostProfile
-    private var conn: NWConnection?
-    private var buffer = ""
-    private var waiters: [CheckedContinuation<String, Error>] = []
+/// Sertifikat tidak terpercaya dan belum ada pin yang cocok. UI
+/// menangkap ini, menampilkan fingerprint untuk konfirmasi user,
+/// menyimpan pin ke profile, lalu mencoba lagi.
+struct FtpCertTofuError: LocalizedError {
+    let fingerprint: String
+    let subject: String
+    let reason: String
+    let pinMismatch: Bool
+    var errorDescription: String? {
+        (pinMismatch
+            ? "Sertifikat FTPS berubah dari pin yang tersimpan. "
+            : "Sertifikat FTPS tidak terpercaya (self-signed / "
+                + "tidak valid untuk host ini). ")
+            + reason + " Subjek: " + subject
+            + " SHA-256: " + fingerprint
+            + " [FTPS_CERT_TOFU fp=" + fingerprint + "]"
+    }
+}
 
-    init(profile: HostProfile) { self.profile = profile }
+func ftpCleanHost(_ raw: String) -> String {
+    var h = raw.trimmingCharacters(in: .whitespaces)
+    for prefix in ["ftps://", "ftp://", "https://", "http://"]
+    where h.hasPrefix(prefix) {
+        h = String(h.dropFirst(prefix.count))
+    }
+    h = h.split(separator: "/").first.map(String.init) ?? h
+    if h.hasPrefix("["), let close = h.firstIndex(of: "]") {
+        return String(h[h.index(after: h.startIndex)..<close])
+    }
+    if h.filter({ $0 == ":" }).count == 1,
+       let colon = h.lastIndex(of: ":") {
+        h = String(h[..<colon])
+    }
+    return h
+}
 
-    var host: String { panelCleanHost(profile.host) }
-    var port: Int { profile.port == 22 || profile.port <= 0 ? 21 : profile.port }
+// Callback IO SecureTransport: connection ref = fd socket.
+private func ftpSSLRead(
+    _ connection: SSLConnectionRef,
+    _ data: UnsafeMutableRawPointer,
+    _ dataLength: UnsafeMutablePointer<Int>
+) -> OSStatus {
+    let fd = Int32(Int(bitPattern: connection))
+    let requested = dataLength.pointee
+    let n = Darwin.recv(fd, data, requested, 0)
+    if n > 0 {
+        dataLength.pointee = n
+        return errSecSuccess
+    }
+    dataLength.pointee = 0
+    if n == 0 { return OSStatus(-9805) }  // errSSLClosedGraceful
+    if errno == EAGAIN || errno == EWOULDBLOCK {
+        return OSStatus(-9803)  // errSSLWouldBlock
+    }
+    return errSecIO
+}
 
-    func connect() async throws {
-        if profile.apiBase.lowercased() == "ftps" && port != 990 {
+private func ftpSSLWrite(
+    _ connection: SSLConnectionRef,
+    _ data: UnsafeRawPointer,
+    _ dataLength: UnsafeMutablePointer<Int>
+) -> OSStatus {
+    let fd = Int32(Int(bitPattern: connection))
+    let requested = dataLength.pointee
+    let n = Darwin.send(fd, data, requested, 0)
+    if n >= 0 {
+        dataLength.pointee = n
+        return n == requested ? errSecSuccess : OSStatus(-9803)
+    }
+    dataLength.pointee = 0
+    if errno == EAGAIN || errno == EWOULDBLOCK {
+        return OSStatus(-9803)
+    }
+    return errSecIO
+}
+
+/// Satu socket FTP (kontrol atau data), polos atau TLS.
+final class FtpTransport {
+    private var fd: Int32 = -1
+    private var ssl: SSLContext?
+    private var lineBuffer = Data()
+
+    init(host: String, port: Int) throws {
+        fd = try Self.openSocket(host: host, port: port)
+    }
+
+    private static func openSocket(host: String, port: Int) throws
+        -> Int32 {
+        var hints = addrinfo()
+        hints.ai_family = AF_UNSPEC
+        hints.ai_socktype = SOCK_STREAM
+        hints.ai_protocol = IPPROTO_TCP
+        var result: UnsafeMutablePointer<addrinfo>?
+        let gai = getaddrinfo(host, String(port), &hints, &result)
+        guard gai == 0, let first = result else {
             throw RemoteError.message(
-                "FTPS explicit (AUTH TLS) belum didukung; pakai FTPS "
-                + "implicit port 990 atau FTP biasa port 21.")
+                "Host FTP tidak ter-resolve: \(host) "
+                + "(getaddrinfo \(gai)).")
         }
-        let params: NWParameters = port == 990
-            ? NWParameters(tls: NWProtocolTLS.Options())
-            : .tcp
-        let connection = NWConnection(
-            host: NWEndpoint.Host(host),
-            port: NWEndpoint.Port(rawValue: UInt16(port)) ?? 21,
-            using: params)
-        conn = connection
-        connection.stateUpdateHandler = { [weak self] state in
-            if case .failed(let error) = state {
-                Task { @MainActor in self?.failAll(error) }
+        defer { freeaddrinfo(result) }
+        var lastError = "tidak ada alamat"
+        var node: UnsafeMutablePointer<addrinfo>? = first
+        while let current = node {
+            let sock = Darwin.socket(
+                current.pointee.ai_family,
+                current.pointee.ai_socktype,
+                current.pointee.ai_protocol)
+            if sock >= 0 {
+                var noSigPipe: Int32 = 1
+                setsockopt(sock, SOL_SOCKET, SO_NOSIGPIPE,
+                           &noSigPipe,
+                           socklen_t(MemoryLayout<Int32>.size))
+                // Connect dengan timeout 20 detik (nonblocking +
+                // select), lalu kembali blocking dengan timeout IO.
+                let flags = fcntl(sock, F_GETFL, 0)
+                _ = fcntl(sock, F_SETFL, flags | O_NONBLOCK)
+                let rc = Darwin.connect(
+                    sock, current.pointee.ai_addr,
+                    current.pointee.ai_addrlen)
+                var connected = rc == 0
+                if !connected, errno == EINPROGRESS {
+                    var writeSet = fd_set()
+                    fdZero(&writeSet)
+                    fdSet(sock, &writeSet)
+                    var tv = timeval(tv_sec: 20, tv_usec: 0)
+                    let ready = Darwin.select(
+                        sock + 1, nil, &writeSet, nil, &tv)
+                    if ready > 0 {
+                        var soError: Int32 = 0
+                        var len = socklen_t(
+                            MemoryLayout<Int32>.size)
+                        getsockopt(sock, SOL_SOCKET, SO_ERROR,
+                                   &soError, &len)
+                        connected = soError == 0
+                        if !connected {
+                            lastError = String(cString:
+                                strerror(soError))
+                        }
+                    } else {
+                        lastError = "timeout connect 20 detik"
+                    }
+                } else if !connected {
+                    lastError = String(cString: strerror(errno))
+                }
+                _ = fcntl(sock, F_SETFL, flags)
+                if connected {
+                    var ioTimeout = timeval(tv_sec: 60, tv_usec: 0)
+                    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO,
+                               &ioTimeout,
+                               socklen_t(
+                                MemoryLayout<timeval>.size))
+                    setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO,
+                               &ioTimeout,
+                               socklen_t(
+                                MemoryLayout<timeval>.size))
+                    return sock
+                }
+                Darwin.close(sock)
+            }
+            node = current.pointee.ai_next
+        }
+        throw RemoteError.message(
+            "Tidak bisa connect ke \(host):\(port) — \(lastError).")
+    }
+
+    var isTLS: Bool { ssl != nil }
+
+    /// Upgrade socket polos ini menjadi TLS (AUTH TLS / implisit /
+    /// data PROT P). peerID sama untuk kontrol+data = session
+    /// resumption cache SecureTransport dipakai ulang.
+    func startTLS(host: String, pin: String, peerID: String,
+                  what: String) throws -> String {
+        guard let context = SSLCreateContext(
+            nil, .clientSide, .streamType) else {
+            throw RemoteError.message(
+                "\(what): SSLContext tidak bisa dibuat.")
+        }
+        ssl = context
+        SSLSetIOFuncs(context, ftpSSLRead, ftpSSLWrite)
+        if let ref = UnsafeRawPointer(bitPattern: Int(fd)) {
+            SSLSetConnection(context, ref)
+        }
+        let isIP = host.contains(":")
+            || host.allSatisfy { $0.isNumber || $0 == "." }
+        if !isIP {
+            _ = host.withCString {
+                SSLSetPeerDomainName(context, $0, host.utf8.count)
             }
         }
-        connection.start(queue: .main)
-        receiveLoop()
-        _ = try await readReply()
-        var reply = try await command("USER \(profile.user)")
-        if reply.0 == 331 {
-            reply = try await command("PASS \(profile.password)")
+        SSLSetProtocolVersionMin(context, .tlsProtocol12)
+        let peerBytes = Array(peerID.utf8)
+        peerBytes.withUnsafeBufferPointer { buffer in
+            if let base = buffer.baseAddress {
+                SSLSetPeerID(context, base, buffer.count)
+            }
         }
-        guard reply.0 == 230 else {
+        // Berhenti sesudah sertifikat server diterima supaya
+        // validasi + TOFU pin diputuskan di sini, bukan diam-diam.
+        SSLSetSessionOption(context, .breakOnServerAuth, true)
+        var status = SSLHandshake(context)
+        var evaluated = false
+        while status == OSStatus(-9841) {  // errSSLServerAuthCompleted
+            var trust: SecTrust?
+            let copyStatus = SSLCopyPeerTrust(context, &trust)
+            guard copyStatus == errSecSuccess, let trust else {
+                throw RemoteError.message(
+                    "\(what): sertifikat server tidak terbaca "
+                    + "(OSStatus \(copyStatus)).")
+            }
+            try Self.evaluate(trust: trust, host: host, pin: pin)
+            evaluated = true
+            status = SSLHandshake(context)
+        }
+        while status == OSStatus(-9803) {  // errSSLWouldBlock
+            status = SSLHandshake(context)
+        }
+        guard status == errSecSuccess else {
             throw RemoteError.message(
-                "Login FTP gagal: \(reply.0) \(reply.1)")
+                "\(what) gagal (OSStatus \(status)). Mode FTPS "
+                + "tidak diturunkan ke FTP biasa.")
         }
-        _ = try await command("TYPE I")
+        _ = evaluated
+        var version = SSLProtocol.tlsProtocol12
+        SSLGetNegotiatedProtocolVersion(context, &version)
+        var cipher = SSLCipherSuite(0)
+        SSLGetNegotiatedCipher(context, &cipher)
+        return Self.versionName(version) + " · "
+            + Self.cipherName(cipher)
+    }
+
+    private static func evaluate(trust: SecTrust, host: String,
+                                 pin: String) throws {
+        let policy = SecPolicyCreateSSL(true, host as CFString)
+        SecTrustSetPolicies(trust, policy)
+        var cfError: CFError?
+        let trusted = SecTrustEvaluateWithError(trust, &cfError)
+        let chain = SecTrustCopyCertificateChain(trust)
+            as? [SecCertificate]
+        guard let leaf = chain?.first else {
+            throw RemoteError.message(
+                "Server tidak mengirim sertifikat TLS.")
+        }
+        let der = SecCertificateCopyData(leaf) as Data
+        let fingerprint = SHA256.hash(data: der)
+            .map { String(format: "%02x", $0) }.joined()
+        if trusted { return }
+        let savedPin = pin.lowercased()
+            .replacingOccurrences(of: ":", with: "")
+            .replacingOccurrences(of: " ", with: "")
+        if !savedPin.isEmpty, savedPin == fingerprint { return }
+        let subject = (SecCertificateCopySubjectSummary(leaf)
+            as String?) ?? "-"
+        let detail = cfError.map {
+            CFErrorCopyDescription($0) as String
+        } ?? "validasi sertifikat gagal"
+        throw FtpCertTofuError(
+            fingerprint: fingerprint,
+            subject: subject,
+            reason: "Validasi sertifikat untuk \(host) gagal: "
+                + detail + ".",
+            pinMismatch: !savedPin.isEmpty)
+    }
+
+    private static func versionName(_ version: SSLProtocol) -> String {
+        switch version {
+        case .tlsProtocol13: return "TLS 1.3"
+        case .tlsProtocol12: return "TLS 1.2"
+        case .tlsProtocol11: return "TLS 1.1"
+        case .tlsProtocol1: return "TLS 1.0"
+        default: return "TLS"
+        }
+    }
+
+    private static func cipherName(_ cipher: SSLCipherSuite) -> String {
+        switch cipher {
+        case 0x1301: return "TLS_AES_128_GCM_SHA256"
+        case 0x1302: return "TLS_AES_256_GCM_SHA384"
+        case 0x1303: return "TLS_CHACHA20_POLY1305_SHA256"
+        case 0xC02F: return "ECDHE-RSA-AES128-GCM-SHA256"
+        case 0xC030: return "ECDHE-RSA-AES256-GCM-SHA384"
+        case 0xC02B: return "ECDHE-ECDSA-AES128-GCM-SHA256"
+        case 0xC02C: return "ECDHE-ECDSA-AES256-GCM-SHA384"
+        case 0xCCA8: return "ECDHE-RSA-CHACHA20-POLY1305"
+        case 0xCCA9: return "ECDHE-ECDSA-CHACHA20-POLY1305"
+        default:
+            return String(format: "cipher 0x%04X", Int(cipher))
+        }
+    }
+
+    func write(_ data: Data) throws {
+        if let ssl {
+            var sent = 0
+            try data.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                while sent < data.count {
+                    var processed = 0
+                    let status = SSLWrite(
+                        ssl, base.advanced(by: sent),
+                        data.count - sent, &processed)
+                    sent += processed
+                    if status == errSecSuccess { continue }
+                    if status == OSStatus(-9803), processed > 0 {
+                        continue
+                    }
+                    throw RemoteError.message(
+                        "Kirim TLS gagal (OSStatus \(status)).")
+                }
+            }
+            return
+        }
+        var sent = 0
+        try data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            while sent < data.count {
+                let n = Darwin.send(
+                    fd, base.advanced(by: sent), data.count - sent, 0)
+                if n <= 0 {
+                    throw RemoteError.message(
+                        "Kirim FTP gagal: "
+                        + String(cString: strerror(errno)))
+                }
+                sent += n
+            }
+        }
+    }
+
+    /// Baca sebagian data; Data kosong = EOF/tertutup rapi.
+    func readSome(max: Int = 262144) throws -> Data {
+        var buffer = [UInt8](repeating: 0, count: max)
+        if let ssl {
+            var processed = 0
+            let status = SSLRead(ssl, &buffer, max, &processed)
+            if processed > 0 {
+                return Data(buffer[0..<processed])
+            }
+            if status == OSStatus(-9805)
+                || status == OSStatus(-9806) {
+                return Data()  // closed graceful / abort
+            }
+            throw RemoteError.message(
+                "Baca TLS gagal (OSStatus \(status)).")
+        }
+        let n = Darwin.recv(fd, &buffer, max, 0)
+        if n > 0 { return Data(buffer[0..<n]) }
+        if n == 0 { return Data() }
+        throw RemoteError.message(
+            "Baca FTP gagal: " + String(cString: strerror(errno)))
+    }
+
+    func readLine() throws -> String {
+        while true {
+            if let range = lineBuffer.range(of: Data([13, 10])) {
+                let line = lineBuffer[..<range.lowerBound]
+                lineBuffer = Data(lineBuffer[range.upperBound...])
+                return String(data: line, encoding: .utf8) ?? ""
+            }
+            let chunk = try readSome(max: 65536)
+            if chunk.isEmpty {
+                throw RemoteError.message(
+                    "Koneksi FTP tertutup server.")
+            }
+            lineBuffer.append(chunk)
+        }
+    }
+
+    func readAll() throws -> Data {
+        var collected = lineBuffer
+        lineBuffer = Data()
+        while true {
+            let chunk = try readSome()
+            if chunk.isEmpty { return collected }
+            collected.append(chunk)
+        }
+    }
+
+    func shutdownWrite() {
+        if let ssl {
+            SSLClose(ssl)
+        } else if fd >= 0 {
+            Darwin.shutdown(fd, SHUT_WR)
+        }
     }
 
     func close() {
-        conn?.cancel()
-        conn = nil
+        if let ssl {
+            SSLClose(ssl)
+            self.ssl = nil
+        }
+        if fd >= 0 {
+            Darwin.close(fd)
+            fd = -1
+        }
     }
+}
 
-    private func failAll(_ error: Error) {
-        let pending = waiters
-        waiters = []
-        for waiter in pending { waiter.resume(throwing: error) }
+// fd_set tidak punya helper Swift; set bit manual (Darwin layout:
+// 32 x Int32).
+private func fdZero(_ set: inout fd_set) {
+    set = fd_set()
+    withUnsafeMutableBytes(of: &set) { raw in
+        for index in raw.indices { raw[index] = 0 }
     }
+}
 
-    private func receiveLoop() {
-        conn?.receive(minimumIncompleteLength: 1,
-                      maximumLength: 65536) { [weak self] data, _, _, error in
-            Task { @MainActor in
-                guard let self else { return }
-                if let data, let text = String(data: data, encoding: .utf8) {
-                    self.buffer += text
-                    self.pumpLines()
+private func fdSet(_ fd: Int32, _ set: inout fd_set) {
+    let index = Int(fd) / 32
+    let bit = Int32(1) << Int32(Int(fd) % 32)
+    withUnsafeMutableBytes(of: &set) { raw in
+        let words = raw.bindMemory(to: Int32.self)
+        if index < words.count {
+            words[index] |= bit
+        }
+    }
+}
+
+final class FTPConnection {
+    let profile: HostProfile
+    private var control: FtpTransport?
+    private(set) var tlsInfo = ""
+
+    init(profile: HostProfile) { self.profile = profile }
+
+    var host: String { ftpCleanHost(profile.host) }
+    var port: Int { profile.resolvedFtpPort }
+    var mode: String { profile.resolvedFtpMode }
+    var prot: String { profile.resolvedFtpProt }
+    private var peerID: String { "mjr-ftp:\(host):\(port)" }
+
+    func connect() throws {
+        guard !host.isEmpty else {
+            throw RemoteError.message("Host FTP masih kosong.")
+        }
+        let transport = try FtpTransport(host: host, port: port)
+        control = transport
+        do {
+            switch mode {
+            case "implicit":
+                let info = try transport.startTLS(
+                    host: host, pin: profile.ftpCertPin ?? "",
+                    peerID: peerID,
+                    what: "Handshake TLS implisit")
+                tlsInfo = profile.ftpModeLabel + " · " + info
+                    + " · PROT " + prot
+                try readBanner()
+                // Implisit: data selalu TLS; PBSZ/PROT dicoba
+                // untuk server yang memintanya, penolakan tidak
+                // fatal di mode ini.
+                _ = try? command("PBSZ 0")
+                _ = try? command("PROT " + prot)
+            case "explicit":
+                try readBanner()
+                let auth = try command("AUTH TLS")
+                guard auth.0 == 234 else {
+                    throw RemoteError.message(
+                        "AUTH TLS ditolak server (\(auth.0) "
+                        + auth.1.trimmingCharacters(
+                            in: .whitespacesAndNewlines)
+                        + "). Server ini mungkin hanya FTP biasa "
+                        + "atau FTPS implisit; mode eksplisit tidak "
+                        + "diturunkan diam-diam ke plain. Ganti "
+                        + "mode di profile bila memang mau plain.")
                 }
-                if let error {
-                    self.failAll(error)
-                } else {
-                    self.receiveLoop()
+                let info = try transport.startTLS(
+                    host: host, pin: profile.ftpCertPin ?? "",
+                    peerID: peerID,
+                    what: "Handshake TLS sesudah AUTH TLS")
+                tlsInfo = profile.ftpModeLabel + " · " + info
+                    + " · PROT " + prot
+                let pbsz = try command("PBSZ 0")
+                guard pbsz.0 == 200 else {
+                    throw RemoteError.message(
+                        "PBSZ 0 ditolak server (\(pbsz.0) "
+                        + pbsz.1.trimmingCharacters(
+                            in: .whitespacesAndNewlines)
+                        + "); FTPS eksplisit tidak dilanjutkan "
+                        + "tanpa PBSZ/PROT.")
                 }
+                let protReply = try command("PROT " + prot)
+                guard protReply.0 == 200 else {
+                    throw RemoteError.message(
+                        prot == "P"
+                            ? "PROT P ditolak server "
+                                + "(\(protReply.0) "
+                                + protReply.1.trimmingCharacters(
+                                    in: .whitespacesAndNewlines)
+                                + "); data channel terenkripsi "
+                                + "tidak tersedia dan tidak "
+                                + "diturunkan ke PROT C diam-diam. "
+                                + "Pilih PROT C eksplisit di "
+                                + "profile hanya bila data polos "
+                                + "memang diterima."
+                            : "PROT C ditolak server "
+                                + "(\(protReply.0) "
+                                + protReply.1.trimmingCharacters(
+                                    in: .whitespacesAndNewlines)
+                                + ").")
+                }
+            default:
+                tlsInfo = "FTP biasa (tanpa TLS)"
+                try readBanner()
             }
+            // Login SELALU sesudah TLS pada mode FTPS.
+            var reply = try command("USER \(profile.user)")
+            if reply.0 == 331 {
+                reply = try command("PASS \(profile.password)")
+            }
+            guard reply.0 == 230 else {
+                throw RemoteError.message(
+                    "Login \(profile.ftpModeLabel) gagal: "
+                    + "\(reply.0) "
+                    + reply.1.trimmingCharacters(
+                        in: .whitespacesAndNewlines))
+            }
+            _ = try? command("OPTS UTF8 ON")
+            _ = try command("TYPE I")
+        } catch {
+            transport.close()
+            control = nil
+            throw error
         }
     }
 
-    private func pumpLines() {
-        while !waiters.isEmpty,
-              let range = buffer.range(of: "\r\n") {
-            let line = String(buffer[..<range.lowerBound])
-            buffer = String(buffer[range.upperBound...])
-            waiters.removeFirst().resume(returning: line)
+    private func readBanner() throws {
+        let banner = try readReply()
+        guard banner.0 == 220 else {
+            throw RemoteError.message(
+                "Banner FTP tidak siap (\(banner.0) "
+                + banner.1.trimmingCharacters(
+                    in: .whitespacesAndNewlines) + ").")
         }
     }
 
-    private func readLine() async throws -> String {
-        if let range = buffer.range(of: "\r\n") {
-            let line = String(buffer[..<range.lowerBound])
-            buffer = String(buffer[range.upperBound...])
-            return line
+    func close() {
+        if control != nil {
+            _ = try? command("QUIT")
         }
-        return try await withCheckedThrowingContinuation { cont in
-            waiters.append(cont)
-        }
+        control?.close()
+        control = nil
     }
 
-    func readReply() async throws -> (Int, String) {
+    func readReply() throws -> (Int, String) {
+        guard let control else {
+            throw RemoteError.message("Koneksi FTP belum terbuka.")
+        }
         var lines: [String] = []
         while true {
-            let line = try await readLine()
+            let line = try control.readLine()
             lines.append(line)
             if line.count >= 4,
                let code = Int(line.prefix(3)),
                line[line.index(line.startIndex, offsetBy: 3)] == " " {
                 return (code, lines.joined(separator: "\n"))
             }
-            if line.count < 4 { continue }
+            if line.count == 3, let code = Int(line) {
+                return (code, lines.joined(separator: "\n"))
+            }
         }
     }
 
     @discardableResult
-    func command(_ text: String) async throws -> (Int, String) {
-        guard let conn else {
+    func command(_ text: String) throws -> (Int, String) {
+        guard let control else {
             throw RemoteError.message("Koneksi FTP belum terbuka.")
         }
-        try await withCheckedThrowingContinuation {
-            (cont: CheckedContinuation<Void, Error>) in
-            conn.send(content: Data((text + "\r\n").utf8),
-                      completion: .contentProcessed { error in
-                if let error { cont.resume(throwing: error) }
-                else { cont.resume() }
-            })
-        }
-        return try await readReply()
+        try control.write(Data((text + "\r\n").utf8))
+        return try readReply()
     }
 
-    private func dataConnection() async throws -> NWConnection {
-        let reply = try await command("PASV")
-        guard reply.0 == 227,
-              let open = reply.1.firstIndex(of: "("),
-              let close = reply.1.firstIndex(of: ")") else {
-            throw RemoteError.message(
-                "PASV ditolak server: \(reply.0) \(reply.1)")
-        }
-        let numbers = reply.1[reply.1.index(after: open)..<close]
-            .split(separator: ",").compactMap { Int($0) }
-        guard numbers.count == 6 else {
-            throw RemoteError.message("Respons PASV tidak terbaca.")
-        }
-        let dataHost = numbers[0...3].map(String.init)
-            .joined(separator: ".")
-        let dataPort = numbers[4] * 256 + numbers[5]
-        let params: NWParameters = port == 990
-            ? NWParameters(tls: NWProtocolTLS.Options()) : .tcp
-        let connection = NWConnection(
-            host: NWEndpoint.Host(dataHost),
-            port: NWEndpoint.Port(rawValue: UInt16(dataPort)) ?? 20,
-            using: params)
-        connection.start(queue: .main)
-        return connection
-    }
-
-    private func receiveAll(_ connection: NWConnection) async throws -> Data {
-        try await withCheckedThrowingContinuation { cont in
-            var collected = Data()
-            func step() {
-                connection.receive(minimumIncompleteLength: 1,
-                                   maximumLength: 262144) {
-                    data, _, isComplete, error in
-                    if let data { collected.append(data) }
-                    if let error {
-                        cont.resume(throwing: error)
-                    } else if isComplete {
-                        cont.resume(returning: collected)
-                    } else {
-                        step()
-                    }
-                }
+    /// Socket data polos (EPSV dulu, fallback PASV). TLS data
+    /// dibungkus SESUDAH perintah transfer diterima server:
+    /// server FTPS baru accept+handshake data sesudah
+    /// LIST/RETR/STOR, membungkus lebih dulu bisa deadlock.
+    private func openDataPlain() throws -> (FtpTransport, Int) {
+        var dataHost = host
+        var dataPort: Int?
+        if let epsv = try? command("EPSV"), epsv.0 == 229,
+           let open = epsv.1.firstIndex(of: "("),
+           let close = epsv.1.firstIndex(of: ")") {
+            let inside = epsv.1[epsv.1.index(after: open)..<close]
+            let parts = inside.split(separator: "|",
+                                     omittingEmptySubsequences: false)
+            if parts.count >= 4 {
+                dataPort = Int(parts[3])
             }
-            step()
+        }
+        if dataPort == nil {
+            let reply = try command("PASV")
+            guard reply.0 == 227,
+                  let open = reply.1.firstIndex(of: "("),
+                  let close = reply.1.firstIndex(of: ")") else {
+                throw RemoteError.message(
+                    "EPSV dan PASV ditolak server: \(reply.0) "
+                    + reply.1.trimmingCharacters(
+                        in: .whitespacesAndNewlines))
+            }
+            let numbers = reply.1[reply.1.index(after: open)..<close]
+                .split(separator: ",").compactMap {
+                    Int($0.trimmingCharacters(in: .whitespaces))
+                }
+            guard numbers.count == 6 else {
+                throw RemoteError.message(
+                    "Respons PASV tidak terbaca.")
+            }
+            let pasvHost = numbers[0...3].map(String.init)
+                .joined(separator: ".")
+            dataPort = numbers[4] * 256 + numbers[5]
+            // Server di belakang NAT sering mengumumkan IP privat
+            // di PASV; pakai host kontrol supaya data bisa sampai.
+            let pasvPrivate = pasvHost.hasPrefix("10.")
+                || pasvHost.hasPrefix("192.168.")
+                || (pasvHost.hasPrefix("172.")
+                    && (16...31).contains(numbers[1]))
+            dataHost = (pasvPrivate && pasvHost != host)
+                ? host : pasvHost
+        }
+        guard let port = dataPort, (1...65535).contains(port) else {
+            throw RemoteError.message("Port data FTP tidak valid.")
+        }
+        return (try FtpTransport(host: dataHost, port: port), port)
+    }
+
+    private func prepareData(_ transport: FtpTransport) throws {
+        if mode == "plain" || prot == "C" { return }
+        do {
+            _ = try transport.startTLS(
+                host: host, pin: profile.ftpCertPin ?? "",
+                peerID: peerID, what: "Data channel TLS")
+        } catch let tofu as FtpCertTofuError {
+            throw tofu
+        } catch {
+            throw RemoteError.message(
+                "Data channel TLS gagal padahal kontrol TLS OK: "
+                + error.localizedDescription
+                + ". Penyebab umum: server mewajibkan session "
+                + "reuse (peerID sesi kontrol sudah dipakai ulang "
+                + "di sini), firewall memblokir port data, atau "
+                + "PROT P tidak didukung penuh. Tidak diturunkan "
+                + "ke data polos diam-diam.")
         }
     }
 
-    func list(_ path: String) async throws -> [PanelEntry] {
-        let data = try await dataConnection()
-        let reply = try await command(
-            path.isEmpty ? "LIST" : "LIST \(path)")
+    func list(_ path: String) throws -> [PanelEntry] {
+        let (data, _) = try openDataPlain()
+        let reply = try command(path.isEmpty ? "LIST" : "LIST \(path)")
         guard [125, 150].contains(reply.0) else {
-            data.cancel()
+            data.close()
             throw RemoteError.message(
-                "LIST gagal: \(reply.0) \(reply.1)")
+                "LIST gagal: \(reply.0) "
+                + reply.1.trimmingCharacters(
+                    in: .whitespacesAndNewlines))
         }
-        let raw = try await receiveAll(data)
-        data.cancel()
-        _ = try await readReply()
+        try prepareData(data)
+        let raw = try data.readAll()
+        data.close()
+        _ = try readReply()
         let text = String(data: raw, encoding: .utf8) ?? ""
         return text.split(separator: "\n").compactMap { rawLine in
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             if line.isEmpty { return nil }
-            // Unix: drwxr-xr-x 2 user group 4096 Jan 1 2026 nama
             let parts = line.split(separator: " ",
                                    omittingEmptySubsequences: true)
             if parts.count >= 9,
                let first = parts.first,
-               first.first == "d" || first.first == "-" || first.first == "l" {
-                let name = parts[8...].joined(separator: " ")
+               first.first == "d" || first.first == "l"
+                || first.first == "-" {
+                var name = parts[8...].joined(separator: " ")
+                if let arrow = name.range(of: " -> ") {
+                    name = String(name[..<arrow.lowerBound])
+                }
                 if name == "." || name == ".." { return nil }
-                return PanelEntry(name: name, isDir: first.first == "d",
-                                  size: Int64(parts[4]) ?? 0)
+                return PanelEntry(
+                    name: name, isDir: first.first == "d",
+                    size: Int64(parts[4]) ?? 0,
+                    isSymlink: first.first == "l")
             }
-            // Windows: 01-01-26  01:00PM <DIR> nama
             if parts.count >= 4 {
                 let name = parts[3...].joined(separator: " ")
-                return PanelEntry(name: name,
-                                  isDir: line.contains("<DIR>"),
-                                  size: Int64(parts[2]) ?? 0)
+                return PanelEntry(
+                    name: name, isDir: line.contains("<DIR>"),
+                    size: Int64(parts[2]) ?? 0)
             }
             return PanelEntry(name: line, isDir: false)
         }
     }
 
-    func download(_ path: String) async throws -> Data {
-        let data = try await dataConnection()
-        let reply = try await command("RETR \(path)")
+    func download(_ path: String) throws -> Data {
+        let (data, _) = try openDataPlain()
+        let reply = try command("RETR \(path)")
         guard [125, 150].contains(reply.0) else {
-            data.cancel()
+            data.close()
             throw RemoteError.message(
-                "RETR gagal: \(reply.0) \(reply.1)")
+                "RETR gagal: \(reply.0) "
+                + reply.1.trimmingCharacters(
+                    in: .whitespacesAndNewlines))
         }
-        let raw = try await receiveAll(data)
-        data.cancel()
-        _ = try await readReply()
+        try prepareData(data)
+        let raw = try data.readAll()
+        data.close()
+        _ = try readReply()
         return raw
     }
 
-    func upload(_ path: String, _ body: Data) async throws {
-        let data = try await dataConnection()
-        let reply = try await command("STOR \(path)")
+    func upload(_ path: String, _ body: Data) throws {
+        let (data, _) = try openDataPlain()
+        let reply = try command("STOR \(path)")
         guard [125, 150].contains(reply.0) else {
-            data.cancel()
+            data.close()
             throw RemoteError.message(
-                "STOR gagal: \(reply.0) \(reply.1)")
+                "STOR gagal: \(reply.0) "
+                + reply.1.trimmingCharacters(
+                    in: .whitespacesAndNewlines))
         }
-        try await withCheckedThrowingContinuation {
-            (cont: CheckedContinuation<Void, Error>) in
-            data.send(content: body,
-                      completion: .contentProcessed { error in
-                if let error { cont.resume(throwing: error) }
-                else { cont.resume() }
-            })
-        }
-        data.cancel()
-        let done = try await readReply()
+        try prepareData(data)
+        try data.write(body)
+        data.shutdownWrite()
+        data.close()
+        let done = try readReply()
         guard [226, 250].contains(done.0) else {
             throw RemoteError.message(
-                "Upload FTP gagal: \(done.0) \(done.1)")
+                "Upload FTP gagal: \(done.0) "
+                + done.1.trimmingCharacters(
+                    in: .whitespacesAndNewlines))
         }
     }
 }
 
 func ftpBackend(_ profile: HostProfile) -> RemoteBackend {
-    func run<T>(_ body: @escaping @MainActor (FTPConnection) async throws -> T)
+    // Socket blocking: semua operasi FTP di background, bukan
+    // MainActor, supaya UI tidak membeku saat handshake/transfer.
+    func run<T>(_ body: @escaping (FTPConnection) throws -> T)
         async throws -> T {
-        let ftp = await MainActor.run { FTPConnection(profile: profile) }
-        do {
-            try await ftp.connect()
-            let result = try await body(ftp)
-            await ftp.close()
-            return result
-        } catch {
-            await ftp.close()
-            throw error
-        }
+        try await Task.detached(priority: .userInitiated) {
+            let ftp = FTPConnection(profile: profile)
+            do {
+                try ftp.connect()
+                let result = try body(ftp)
+                ftp.close()
+                return result
+            } catch {
+                ftp.close()
+                throw error
+            }
+        }.value
     }
     return RemoteBackend(
-        list: { path in try await run { try await $0.list(path) } },
-        download: { path in try await run { try await $0.download(path) } },
+        list: { path in try await run { try $0.list(path) } },
+        download: { path in try await run { try $0.download(path) } },
         upload: { path, data in
-            try await run { try await $0.upload(path, data) }
+            try await run { try $0.upload(path, data) }
         },
         delete: { path, isDir in
             try await run { ftp in
-                let reply = try await ftp.command(
+                let reply = try ftp.command(
                     isDir ? "RMD \(path)" : "DELE \(path)")
                 guard [250, 200].contains(reply.0) else {
                     throw RemoteError.message(
-                        "Hapus FTP gagal: \(reply.0) \(reply.1)")
+                        "Hapus FTP gagal: \(reply.0) "
+                        + reply.1.trimmingCharacters(
+                            in: .whitespacesAndNewlines))
                 }
             }
         },
         mkdir: { path in
             try await run { ftp in
-                let reply = try await ftp.command("MKD \(path)")
+                let reply = try ftp.command("MKD \(path)")
                 guard [257, 250].contains(reply.0) else {
                     throw RemoteError.message(
-                        "MKD gagal: \(reply.0) \(reply.1)")
+                        "MKD gagal: \(reply.0) "
+                        + reply.1.trimmingCharacters(
+                            in: .whitespacesAndNewlines))
                 }
             }
         },
         rename: { from, to in
             try await run { ftp in
-                var reply = try await ftp.command("RNFR \(from)")
+                var reply = try ftp.command("RNFR \(from)")
                 guard reply.0 == 350 else {
                     throw RemoteError.message(
-                        "RNFR gagal: \(reply.0) \(reply.1)")
+                        "RNFR gagal: \(reply.0) "
+                        + reply.1.trimmingCharacters(
+                            in: .whitespacesAndNewlines))
                 }
-                reply = try await ftp.command("RNTO \(to)")
+                reply = try ftp.command("RNTO \(to)")
                 guard [250, 200].contains(reply.0) else {
                     throw RemoteError.message(
-                        "RNTO gagal: \(reply.0) \(reply.1)")
+                        "RNTO gagal: \(reply.0) "
+                        + reply.1.trimmingCharacters(
+                            in: .whitespacesAndNewlines))
                 }
             }
         })
 }
+
 
 // MARK: - Alat AI panel lain
 

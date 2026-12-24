@@ -30,11 +30,69 @@ data class HostProfile(
     var password: String = "",
     var privateKey: String = "",
     var path: String = "/",
-    var fingerprint: String = ""
+    var fingerprint: String = "",
+    // Jump/Bastion + failover (NeoServer): default kosong/aman supaya
+    // JSON lama tanpa field ini tetap terbaca apa adanya.
+    var bastionId: String = "",
+    var failoverHost: String = "",
+    var failoverPort: Int = 0,
+    var failoverBastionId: String = "",
+    var startupScript: String = "",
+    var wolMac: String = "",
+    var enableMetrics: Boolean = true,
+    var enableContainer: Boolean = true,
+    var containerType: String = "docker",
+    var agentForwarding: Boolean = false,
+    var privateKeyName: String = "",
+    var groupId: String = "",
+    // Proxy hop terluar + tmux: default aman, JSON lama tetap terbaca.
+    // proxyPassword ikut JSON profile di EncryptedSharedPreferences
+    // yang sama dengan password profile; jangan pernah di-log.
+    var proxyType: String = "none",
+    var proxyHost: String = "",
+    var proxyPort: Int = 0,
+    var proxyUser: String = "",
+    var proxyPassword: String = "",
+    var tmuxAttach: Boolean = false,
+    // FTP/FTPS: ftpMode "plain" | "explicit" (AUTH TLS) |
+    // "implicit"; ftpProt "P" (data TLS, default) | "C" (data
+    // polos, hanya pilihan eksplisit user); ftpCertPin SHA-256 hex
+    // sertifikat leaf TOFU. Kosong = profile lama, mode efektif
+    // diturunkan dari apiBase/port lama.
+    var ftpMode: String = "",
+    var ftpProt: String = "",
+    var ftpCertPin: String = ""
 ) {
     val isApi: Boolean get() = type == "api"
     val isPanel: Boolean get() = type in panelTypes
     val isSSH: Boolean get() = type == "sftp" || type == "vps"
+    /** Mode FTP efektif; eksplisit tidak pernah turun diam-diam. */
+    val resolvedFtpMode: String
+        get() = when (ftpMode.lowercase()) {
+            "explicit" -> "explicit"
+            "implicit" -> "implicit"
+            "plain" -> "plain"
+            else -> if (apiBase.lowercase() == "ftps" || port == 990) {
+                "implicit"
+            } else {
+                "plain"
+            }
+        }
+    val ftpModeLabel: String
+        get() = when (resolvedFtpMode) {
+            "explicit" -> "FTPS eksplisit (AUTH TLS)"
+            "implicit" -> "FTPS implisit"
+            else -> "FTP biasa"
+        }
+    /** PROT C hanya bila user memilihnya eksplisit di editor. */
+    val resolvedFtpProt: String
+        get() = if (ftpProt.uppercase() == "C") "C" else "P"
+    val resolvedFtpPort: Int
+        get() = if (port == 22 || port <= 0) {
+            if (resolvedFtpMode == "implicit") 990 else 21
+        } else {
+            port
+        }
     val detail: String
         get() = when (type) {
             "api" -> apiBase.removePrefix("https://")
@@ -42,12 +100,98 @@ data class HostProfile(
             "cpanel" -> "cPanel · $user@$host"
             "directadmin" -> "DirectAdmin · $user@$host"
             "plesk" -> "Plesk · $host"
-            "ftp" -> "FTP · $user@$host:$port"
+            "ftp" -> ftpModeLabel + " · $user@$host:$resolvedFtpPort"
             "webdav" -> "WebDAV · $apiBase"
             "s3" -> "S3 · $host"
             "cloudflare" -> "Cloudflare · API Token"
             else -> "$user@$host:$port"
         }
+    /** Lewat bastion/jump host (badge Jump di daftar Server). */
+    val hasJump: Boolean get() = bastionId.isNotBlank()
+    val hasFailover: Boolean
+        get() = failoverHost.isNotBlank() || failoverPort > 0 ||
+            failoverBastionId.isNotBlank()
+    /** Binary container yang benar-benar dijalankan di server. */
+    val containerCommand: String
+        get() = if (containerType.equals("podman", ignoreCase = true)) {
+            "podman"
+        } else {
+            "docker"
+        }
+    val containerLabel: String
+        get() = if (containerCommand == "podman") "Podman" else "Docker"
+    /** Proxy ternormalisasi: hanya socks5/http yang dianggap aktif. */
+    val normalizedProxyType: String
+        get() = proxyType.trim().lowercase()
+            .takeIf { it == "socks5" || it == "http" } ?: "none"
+    val hasProxy: Boolean get() = normalizedProxyType != "none"
+    /** Ada identity private key (inline / Saved Key) untuk agent
+     *  forwarding; password-only tidak punya identity untuk ditandatangani. */
+    val hasPrivateKeyIdentity: Boolean
+        get() = privateKey.isNotBlank() || privateKeyName.isNotBlank()
+}
+
+/** Grup server (NeoServer): membership = daftar id profile berurutan;
+ *  HostProfile.groupId menyimpan grup pertama sebagai penanda utama. */
+data class ServerGroup(
+    var id: String = UUID.randomUUID().toString(),
+    var name: String = "",
+    var profileIds: List<String> = emptyList()
+)
+
+/**
+ * Registry profile/key terakhir yang dimuat AppStore. Dipakai resolver
+ * bastion + SavedKey oleh Remote(profile)/SshShell yang dipanggil tanpa
+ * store (mis. pencarian target script), supaya jump tetap jalan.
+ * AppStore memperbaruinya tiap load/simpan/urut/hapus.
+ */
+object ProfileRegistry {
+    @Volatile var profiles: List<HostProfile> = emptyList()
+        private set
+    @Volatile var keys: List<SavedKey> = emptyList()
+        private set
+    /** Store aktif untuk pin host key bila Remote dipanggil tanpa
+     *  store; tanpa ini pin TOFU tidak bisa dibaca/ditulis. */
+    @Volatile var store: AppStore? = null
+        private set
+
+    fun register(
+        profiles: List<HostProfile>,
+        keys: List<SavedKey>,
+        store: AppStore? = null
+    ) {
+        this.profiles = profiles.toList()
+        this.keys = keys.toList()
+        if (store != null) this.store = store
+    }
+
+    fun profileById(id: String): HostProfile? =
+        if (id.isBlank()) null else profiles.firstOrNull { it.id == id }
+
+    fun keyByName(name: String): SavedKey? =
+        if (name.isBlank()) null else keys.firstOrNull { it.name == name }
+}
+
+// Destinasi utama yang benar-benar ada. Safety Templates butuh
+// profile/Remote aktif, jadi bukan destinasi mandiri.
+enum class AppDestination(val id: String, val label: String, val subtitle: String) {
+    Metrics("metrics", "Metrics", "CPU, memory, disk per server"),
+    Terminal("terminal", "Terminal", "Sesi terminal SSH"),
+    Sftp("sftp", "SFTP", "Akun dan file manager"),
+    Container("container", "Container", "Docker dan dashboard VPS"),
+    Server("server", "Server", "Server SSH, jump/bastion, dan grup"),
+    Forward("forward", "Forward", "SSH tunnel local, dynamic SOCKS5, dan remote"),
+    Script("script", "Script", "Script & Group, jalankan ke banyak server"),
+    AiChat("aiChat", "AI Chat", "Asisten AI dengan akses SFTP/Backend"),
+    PrivateKey("privateKey", "Private Key", "SSH keys, fingerprint, add to servers"),
+    Update("update", "Pembaruan", "Cek rilis terbaru dari GitHub"),
+    Settings("settings", "Settings", "Terminal, SFTP, Metrics, tab, tema");
+
+    companion object {
+        val defaultOrder: List<AppDestination> = entries.toList()
+        fun fromId(id: String): AppDestination? =
+            entries.firstOrNull { it.id == id }
+    }
 }
 
 data class FileEntry(val name: String, val path: String, val isDir: Boolean, val size: Long)
@@ -573,15 +717,69 @@ class AppStore(context: Context) {
         appContext.getSharedPreferences("mjr_plain_v1", Context.MODE_PRIVATE)
 
     val profiles = mutableStateListOf<HostProfile>()
+    val groups = mutableStateListOf<ServerGroup>()
     val bookmarks = mutableStateListOf<Bookmark>()
     val scripts = mutableStateListOf<SavedScript>()
     val keys = mutableStateListOf<SavedKey>()
     val quickCommands = mutableStateListOf<Pair<String, String>>()
     var themeMode by mutableStateOf("system")
+    val tabOrder = mutableStateListOf<AppDestination>()
+        .apply { addAll(AppDestination.defaultOrder) }
+    var metricsTempUnit by mutableStateOf("C")
+    var metricsStorageUnit by mutableStateOf("decimal")
+    var metricsRefreshSeconds by mutableStateOf(5)
+    var metricsShowLatency by mutableStateOf(false)
+    var metricsOfflineBottom by mutableStateOf(true)
+    var metricsSummaryCard by mutableStateOf(false)
+    var metricsStartOnLaunch by mutableStateOf(false)
+    var metricsSingleFullView by mutableStateOf(false)
 
     init { load() }
 
     private fun load() {
+        // Tab order + Metrics Settings tidak rahasia: plain prefs.
+        val savedOrder = plain.getString("tab_menu_order_v1", "") ?: ""
+        val parsed = savedOrder.split(",")
+            .mapNotNull { AppDestination.fromId(it.trim()) }
+            .distinct()
+        if (parsed.isNotEmpty()) {
+            tabOrder.clear()
+            tabOrder.addAll(parsed)
+            AppDestination.defaultOrder.forEach { destination ->
+                if (destination !in tabOrder) {
+                    // Destinasi baru masuk di posisi defaultnya pada
+                    // urutan tersimpan lama, bukan di ujung: Server
+                    // sesudah Container, Forward sesudah Server
+                    // (Server diproses lebih dulu di defaultOrder,
+                    // jadi sudah ada di tabOrder saat Forward giliran).
+                    val anchor = when (destination) {
+                        AppDestination.Server -> AppDestination.Container
+                        AppDestination.Forward -> AppDestination.Server
+                        else -> null
+                    }
+                    val anchorIndex = anchor?.let {
+                        tabOrder.indexOf(it)
+                    } ?: -1
+                    if (anchorIndex >= 0) {
+                        tabOrder.add(anchorIndex + 1, destination)
+                    } else {
+                        tabOrder.add(destination)
+                    }
+                }
+            }
+        }
+        metricsTempUnit = plain.getString("metrics_temp_unit", "C") ?: "C"
+        metricsStorageUnit =
+            plain.getString("metrics_storage_unit", "decimal") ?: "decimal"
+        metricsRefreshSeconds = plain.getInt("metrics_refresh_seconds", 5)
+        metricsShowLatency = plain.getBoolean("metrics_show_latency", false)
+        metricsOfflineBottom =
+            plain.getBoolean("metrics_offline_bottom", true)
+        metricsSummaryCard = plain.getBoolean("metrics_summary_card", false)
+        metricsStartOnLaunch =
+            plain.getBoolean("metrics_start_on_launch", false)
+        metricsSingleFullView =
+            plain.getBoolean("metrics_single_full_view", false)
         try {
             val arr = JSONArray(prefs.getString("profiles", "[]") ?: "[]")
             for (i in 0 until arr.length()) {
@@ -591,8 +789,57 @@ class AppStore(context: Context) {
                     o.optString("type", "sftp"), o.optString("apiBase", "https://files.mjr-dev.my.id"),
                     o.optString("apiToken"), o.optString("host"), o.optInt("port", 22),
                     o.optString("user", "root"), o.optString("password"),
-                    o.optString("privateKey"), o.optString("path", "/"), o.optString("fingerprint")
+                    o.optString("privateKey"), o.optString("path", "/"), o.optString("fingerprint"),
+                    bastionId = o.optString("bastionId"),
+                    failoverHost = o.optString("failoverHost"),
+                    failoverPort = o.optInt("failoverPort", 0),
+                    failoverBastionId = o.optString("failoverBastionId"),
+                    startupScript = o.optString("startupScript"),
+                    wolMac = o.optString("wolMac"),
+                    enableMetrics = o.optBoolean("enableMetrics", true),
+                    enableContainer = o.optBoolean("enableContainer", true),
+                    containerType = o.optString("containerType", "docker")
+                        .ifBlank { "docker" },
+                    agentForwarding = o.optBoolean("agentForwarding", false),
+                    privateKeyName = o.optString("privateKeyName"),
+                    groupId = o.optString("groupId"),
+                    proxyType = o.optString("proxyType", "none")
+                        .trim().lowercase()
+                        .takeIf { it == "socks5" || it == "http" }
+                        ?: "none",
+                    proxyHost = o.optString("proxyHost"),
+                    proxyPort = o.optInt("proxyPort", 0),
+                    proxyUser = o.optString("proxyUser"),
+                    proxyPassword = o.optString("proxyPassword"),
+                    tmuxAttach = o.optBoolean("tmuxAttach", false),
+                    ftpMode = o.optString("ftpMode"),
+                    ftpProt = o.optString("ftpProt"),
+                    ftpCertPin = o.optString("ftpCertPin")
                 ))
+            }
+            val garr = JSONArray(prefs.getString("serverGroups", "[]") ?: "[]")
+            for (i in 0 until garr.length()) {
+                val o = garr.getJSONObject(i)
+                val ids = mutableListOf<String>()
+                val iarr = o.optJSONArray("profileIds") ?: JSONArray()
+                for (j in 0 until iarr.length()) {
+                    val pid = iarr.optString(j)
+                    if (pid.isNotBlank() && pid !in ids) ids.add(pid)
+                }
+                groups.add(ServerGroup(
+                    o.optString("id", UUID.randomUUID().toString()),
+                    o.optString("name"), ids
+                ))
+            }
+            // Membership lama hanya lewat groupId: gabungkan ke grup.
+            for (profile in profiles) {
+                if (profile.groupId.isBlank()) continue
+                val idx = groups.indexOfFirst { it.id == profile.groupId }
+                if (idx >= 0 && profile.id !in groups[idx].profileIds) {
+                    groups[idx] = groups[idx].copy(
+                        profileIds = groups[idx].profileIds + profile.id
+                    )
+                }
             }
             val barr = JSONArray(prefs.getString("bookmarks", "[]") ?: "[]")
             for (i in 0 until barr.length()) {
@@ -663,16 +910,209 @@ class AppStore(context: Context) {
         } catch (e: Exception) {
             // Store rusak tidak boleh membuat app crash saat dibuka.
         }
+        ProfileRegistry.register(profiles, keys, this)
+    }
+
+    // ---------- Resolver + grup server ----------
+
+    fun profileById(id: String): HostProfile? =
+        if (id.isBlank()) null
+        else profiles.firstOrNull { it.id == id }
+            ?: ProfileRegistry.profileById(id)
+
+    fun keyByName(name: String): SavedKey? =
+        if (name.isBlank()) null
+        else keys.firstOrNull { it.name == name }
+            ?: ProfileRegistry.keyByName(name)
+
+    fun groupById(id: String): ServerGroup? =
+        groups.firstOrNull { it.id == id }
+
+    /** Anggota grup berurutan membership; id yatim dibuang dari hasil. */
+    fun groupMembers(group: ServerGroup): List<HostProfile> =
+        group.profileIds.mapNotNull { pid ->
+            profiles.firstOrNull { it.id == pid }
+        }
+
+    fun isInGroup(group: ServerGroup, profileId: String): Boolean =
+        profileId in group.profileIds ||
+            profiles.firstOrNull { it.id == profileId }?.groupId == group.id
+
+    private fun syncGroupIds() {
+        for (i in profiles.indices) {
+            val first = groups.firstOrNull {
+                profiles[i].id in it.profileIds
+            }?.id ?: ""
+            if (profiles[i].groupId != first) {
+                profiles[i] = profiles[i].copy(groupId = first)
+            }
+        }
+    }
+
+    fun upsertGroup(group: ServerGroup) {
+        val clean = group.copy(
+            name = group.name.trim(),
+            profileIds = group.profileIds.distinct()
+                .filter { pid -> profiles.any { it.id == pid } }
+        )
+        val idx = groups.indexOfFirst { it.id == clean.id }
+        if (idx >= 0) groups[idx] = clean else groups.add(clean)
+        syncGroupIds()
+        saveGroups()
+        saveProfiles()
+    }
+
+    fun deleteGroup(group: ServerGroup) {
+        groups.removeAll { it.id == group.id }
+        syncGroupIds()
+        saveGroups()
+        saveProfiles()
+    }
+
+    fun setGroupMembership(groupId: String, profileId: String, included: Boolean) {
+        val idx = groups.indexOfFirst { it.id == groupId }
+        if (idx < 0) return
+        val ids = groups[idx].profileIds.toMutableList()
+        if (included) {
+            if (profileId !in ids) ids.add(profileId)
+        } else {
+            ids.remove(profileId)
+        }
+        groups[idx] = groups[idx].copy(profileIds = ids)
+        syncGroupIds()
+        saveGroups()
+        saveProfiles()
+    }
+
+    /** Urut ulang anggota di dalam grup (checklist editor grup). */
+    fun moveGroupMember(groupId: String, profileId: String, delta: Int) {
+        val idx = groups.indexOfFirst { it.id == groupId }
+        if (idx < 0) return
+        val ids = groups[idx].profileIds.toMutableList()
+        val from = ids.indexOf(profileId)
+        val to = from + delta
+        if (from < 0 || to !in ids.indices) return
+        ids.removeAt(from)
+        ids.add(to, profileId)
+        groups[idx] = groups[idx].copy(profileIds = ids)
+        saveGroups()
+    }
+
+    fun moveGroup(
+        groupId: String,
+        delta: Int,
+        withinIds: List<String>? = null
+    ) {
+        if (withinIds != null) {
+            val visibleIndex = withinIds.indexOf(groupId)
+            val neighborId = withinIds.getOrNull(visibleIndex + delta)
+                ?: return
+            val from = groups.indexOfFirst { it.id == groupId }
+            val to = groups.indexOfFirst { it.id == neighborId }
+            if (from < 0 || to < 0) return
+            val item = groups.removeAt(from)
+            groups.add(to, item)
+            saveGroups()
+            return
+        }
+        val from = groups.indexOfFirst { it.id == groupId }
+        val to = from + delta
+        if (from < 0 || to !in groups.indices) return
+        val item = groups.removeAt(from)
+        groups.add(to, item)
+        saveGroups()
+    }
+
+    /**
+     * Geser profile dalam urutan global (dipakai SFTP/Metrics/
+     * Container/Terminal/Server). Tukar dengan tetangga SSH terdekat
+     * searah delta supaya urutan yang terlihat benar-benar berubah
+     * walau ada akun panel/API di antaranya.
+     */
+    fun moveProfile(
+        profileId: String,
+        delta: Int,
+        withinIds: List<String>? = null
+    ) {
+        if (withinIds != null) {
+            // Reorder dalam daftar terfilter (chip grup/search):
+            // tukar posisi global dengan tetangga yang terlihat.
+            val visibleIndex = withinIds.indexOf(profileId)
+            val neighborId = withinIds.getOrNull(visibleIndex + delta)
+                ?: return
+            val from = profiles.indexOfFirst { it.id == profileId }
+            val to = profiles.indexOfFirst { it.id == neighborId }
+            if (from < 0 || to < 0) return
+            val item = profiles.removeAt(from)
+            profiles.add(to, item)
+            saveProfiles()
+            return
+        }
+        val from = profiles.indexOfFirst { it.id == profileId }
+        if (from < 0 || delta == 0) return
+        val step = if (delta > 0) 1 else -1
+        var to = from + step
+        while (to in profiles.indices && !profiles[to].isSSH) to += step
+        if (to !in profiles.indices) return
+        val item = profiles.removeAt(from)
+        profiles.add(to, item)
+        saveProfiles()
+    }
+
+    private fun saveGroups() {
+        val arr = JSONArray()
+        for (g in groups) {
+            val ids = JSONArray()
+            for (pid in g.profileIds) ids.put(pid)
+            arr.put(JSONObject()
+                .put("id", g.id).put("name", g.name)
+                .put("profileIds", ids))
+        }
+        prefs.edit().putString("serverGroups", arr.toString()).apply()
     }
 
     fun upsertProfile(profile: HostProfile) {
-        val idx = profiles.indexOfFirst { it.id == profile.id }
-        if (idx >= 0) profiles[idx] = profile else profiles.add(profile)
+        // Bastion/failover tidak boleh menunjuk diri sendiri.
+        val clean = profile.copy(
+            bastionId = profile.bastionId.takeIf { it != profile.id } ?: "",
+            failoverBastionId = profile.failoverBastionId
+                .takeIf { it != profile.id } ?: ""
+        )
+        val idx = profiles.indexOfFirst { it.id == clean.id }
+        if (idx >= 0) profiles[idx] = clean else profiles.add(clean)
         saveProfiles()
     }
 
     fun deleteProfile(profile: HostProfile) {
         profiles.removeAll { it.id == profile.id }
+        // Bersihkan referensi: membership grup + bastion/failover
+        // profile lain yang menunjuk profile terhapus.
+        var groupsChanged = false
+        for (i in groups.indices) {
+            if (profile.id in groups[i].profileIds) {
+                groups[i] = groups[i].copy(
+                    profileIds = groups[i].profileIds - profile.id
+                )
+                groupsChanged = true
+            }
+        }
+        for (i in profiles.indices) {
+            val p = profiles[i]
+            if (p.bastionId == profile.id ||
+                p.failoverBastionId == profile.id
+            ) {
+                profiles[i] = p.copy(
+                    bastionId = if (p.bastionId == profile.id) "" else p.bastionId,
+                    failoverBastionId = if (p.failoverBastionId == profile.id) {
+                        ""
+                    } else {
+                        p.failoverBastionId
+                    }
+                )
+            }
+        }
+        syncGroupIds()
+        if (groupsChanged) saveGroups()
         saveProfiles()
     }
 
@@ -684,9 +1124,31 @@ class AppStore(context: Context) {
                 .put("apiBase", p.apiBase).put("apiToken", p.apiToken)
                 .put("host", p.host).put("port", p.port).put("user", p.user)
                 .put("password", p.password).put("privateKey", p.privateKey)
-                .put("path", p.path).put("fingerprint", p.fingerprint))
+                .put("path", p.path).put("fingerprint", p.fingerprint)
+                .put("bastionId", p.bastionId)
+                .put("failoverHost", p.failoverHost)
+                .put("failoverPort", p.failoverPort)
+                .put("failoverBastionId", p.failoverBastionId)
+                .put("startupScript", p.startupScript)
+                .put("wolMac", p.wolMac)
+                .put("enableMetrics", p.enableMetrics)
+                .put("enableContainer", p.enableContainer)
+                .put("containerType", p.containerCommand)
+                .put("agentForwarding", p.agentForwarding)
+                .put("privateKeyName", p.privateKeyName)
+                .put("groupId", p.groupId)
+                .put("proxyType", p.normalizedProxyType)
+                .put("proxyHost", p.proxyHost)
+                .put("proxyPort", p.proxyPort)
+                .put("proxyUser", p.proxyUser)
+                .put("proxyPassword", p.proxyPassword)
+                .put("tmuxAttach", p.tmuxAttach)
+                .put("ftpMode", p.ftpMode)
+                .put("ftpProt", p.ftpProt)
+                .put("ftpCertPin", p.ftpCertPin))
         }
         prefs.edit().putString("profiles", arr.toString()).apply()
+        ProfileRegistry.register(profiles, keys, this)
     }
 
     fun isBookmarked(path: String): Boolean = bookmarks.any { it.path == path }
@@ -731,6 +1193,7 @@ class AppStore(context: Context) {
                 .put("pem", k.pem).put("publicKey", k.publicKey))
         }
         prefs.edit().putString("keys", arr.toString()).apply()
+        ProfileRegistry.register(profiles, keys, this)
     }
 
     fun saveSettings() {
@@ -741,6 +1204,31 @@ class AppStore(context: Context) {
         prefs.edit().putString("themeMode", themeMode)
             .putString("quickCommands", qarr.toString()).apply()
         saveBookmarks()
+    }
+
+    fun saveTabOrder() {
+        plain.edit().putString(
+            "tab_menu_order_v1", tabOrder.joinToString(",") { it.id }
+        ).apply()
+    }
+
+    fun resetTabOrder() {
+        tabOrder.clear()
+        tabOrder.addAll(AppDestination.defaultOrder)
+        saveTabOrder()
+    }
+
+    fun saveMetricsSettings() {
+        plain.edit()
+            .putString("metrics_temp_unit", metricsTempUnit)
+            .putString("metrics_storage_unit", metricsStorageUnit)
+            .putInt("metrics_refresh_seconds", metricsRefreshSeconds)
+            .putBoolean("metrics_show_latency", metricsShowLatency)
+            .putBoolean("metrics_offline_bottom", metricsOfflineBottom)
+            .putBoolean("metrics_summary_card", metricsSummaryCard)
+            .putBoolean("metrics_start_on_launch", metricsStartOnLaunch)
+            .putBoolean("metrics_single_full_view", metricsSingleFullView)
+            .apply()
     }
 
     fun osId(profileId: String): String = plain.getString("osid_$profileId", "") ?: ""

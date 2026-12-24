@@ -8,6 +8,8 @@ import com.jcraft.jsch.HostKey
 import com.jcraft.jsch.HostKeyRepository
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.KeyPair
+import com.jcraft.jsch.ProxyHTTP
+import com.jcraft.jsch.ProxySOCKS5
 import com.jcraft.jsch.Session
 import com.jcraft.jsch.UserInfo
 import kotlinx.coroutines.Dispatchers
@@ -19,8 +21,17 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.security.MessageDigest
+import java.net.ConnectException
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.net.NoRouteToHostException
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.util.concurrent.ConcurrentHashMap
 
-class RemoteException(message: String) : Exception(message)
+open class RemoteException(message: String) : Exception(message)
 
 /** Jenis path yang wajib ada pada preflight [Remote.checkPath]. */
 enum class PathKind { ANY, FILE, DIR }
@@ -79,7 +90,545 @@ fun generateEd25519Key(name: String): SavedKey {
     )
 }
 
+/** Kegagalan konek SSH; [failoverEligible] hanya untuk unreachable/timeout. */
+class SshConnectException(
+    message: String,
+    val failoverEligible: Boolean
+) : RemoteException(message)
+
+/**
+ * Satu koneksi SSH target + rantai bastion yang menopangnya.
+ * [hops] urut dari bastion terluar ke terdalam; tiap hop mencatat
+ * port forwarding ephemeral di sesi bastion itu. Tutup WAJIB urut:
+ * sesi target -> hapus forwarding bastion terdalam -> bastion itu ->
+ * ... -> bastion terluar (rekursif untuk rantai bertingkat).
+ */
+class SshConnection(
+    val session: Session,
+    private val hops: List<Hop>
+) {
+    data class Hop(
+        val session: Session,
+        val forwardingPort: Int,
+        val label: String
+    )
+
+    val isConnected: Boolean get() = session.isConnected
+
+    fun close() {
+        try { session.disconnect() } catch (e: Exception) {}
+        for (hop in hops.asReversed()) {
+            if (hop.forwardingPort > 0) {
+                try {
+                    hop.session.delPortForwardingL(
+                        "127.0.0.1", hop.forwardingPort
+                    )
+                } catch (e: Exception) {}
+            }
+            try { hop.session.disconnect() } catch (e: Exception) {}
+        }
+    }
+}
+
+/**
+ * Konektor SSH nyata dengan jump/bastion + failover.
+ *
+ * Jalur bastion (bukan sekadar UI): sesi JSch ke bastion ->
+ * bastionSession.setPortForwardingL("127.0.0.1", 0, targetHost,
+ * targetPort) (port lokal ephemeral) -> sesi target JSch ke
+ * 127.0.0.1:assignedPort dengan auth target sendiri. HostKeyRepository
+ * sesi target mengabaikan argumen host "127.0.0.1" dari JSch dan
+ * mem-pin fingerprint terhadap host:port target ASLI (closure
+ * pinHost/pinPort), jadi pin tidak dilonggarkan oleh forwarding.
+ * Bastion bertingkat rekursif (bastion-nya bastion) + deteksi siklus.
+ * Failover dicoba SEKALI hanya bila primary unreachable/timeout;
+ * auth gagal / host key berubah / siklus / konfigurasi salah tidak
+ * memicu failover.
+ */
+class SshConnector(store: AppStore?) {
+    // Remote(profile) tanpa store tetap memakai store terdaftar
+    // supaya bastion, SavedKey, dan pin host key tidak dilonggarkan.
+    private val store: AppStore? = store ?: ProfileRegistry.store
+
+    private fun resolveProfile(id: String): HostProfile? =
+        store?.profileById(id) ?: ProfileRegistry.profileById(id)
+
+    private fun resolveKeyPem(profile: HostProfile): String {
+        val inline = profile.privateKey.trim()
+        if (inline.isNotEmpty()) return inline
+        if (profile.privateKeyName.isBlank()) return ""
+        val saved = store?.keyByName(profile.privateKeyName)
+            ?: ProfileRegistry.keyByName(profile.privateKeyName)
+            ?: throw SshConnectException(
+                "Private key \"${profile.privateKeyName}\" untuk " +
+                    "${profile.name} tidak ditemukan di Saved Keys.",
+                failoverEligible = false
+            )
+        return saved.pem.trim()
+    }
+
+    fun connect(profile: HostProfile): SshConnection {
+        try {
+            return connectRoute(
+                profile, profile.host.trim(), profile.port,
+                profile.bastionId.trim(), "primary"
+            )
+        } catch (e: SshConnectException) {
+            if (!e.failoverEligible || !profile.hasFailover) throw e
+            // Backup host kosong = host+port primary, lewat bastion
+            // failover. Port kosong = port primary.
+            val backupHost = profile.failoverHost.trim()
+                .ifEmpty { profile.host.trim() }
+            val backupPort = if (profile.failoverPort > 0) {
+                profile.failoverPort
+            } else {
+                profile.port
+            }
+            val backupBastion = profile.failoverBastionId.trim()
+            if (backupHost == profile.host.trim() &&
+                backupPort == profile.port &&
+                backupBastion == profile.bastionId.trim()
+            ) throw e
+            return try {
+                connectRoute(
+                    profile, backupHost, backupPort, backupBastion,
+                    "failover"
+                )
+            } catch (failoverError: Exception) {
+                throw SshConnectException(
+                    "Primary ${profile.host}:${profile.port} tidak " +
+                        "terjangkau (${e.message}); failover " +
+                        "$backupHost:$backupPort juga gagal: " +
+                        (failoverError.message ?: "tidak diketahui"),
+                    failoverEligible = false
+                )
+            }
+        }
+    }
+
+    private fun connectRoute(
+        profile: HostProfile,
+        host: String,
+        port: Int,
+        bastionId: String,
+        routeLabel: String
+    ): SshConnection {
+        val hops = mutableListOf<SshConnection.Hop>()
+        try {
+            val session = connectHop(
+                profile, host, port, bastionId,
+                visited = setOf(profile.id), hops = hops,
+                // Route ini (primary maupun failover) mulai dari
+                // koneksi langsung pertama: hop terluar.
+                outermost = true
+            )
+            return SshConnection(session, hops.toList())
+        } catch (e: Exception) {
+            // Gagal di tengah rantai: tutup hop yang sudah terbuka
+            // urut terdalam -> terluar, forwarding dihapus dulu.
+            for (hop in hops.asReversed()) {
+                if (hop.forwardingPort > 0) {
+                    try {
+                        hop.session.delPortForwardingL(
+                            "127.0.0.1", hop.forwardingPort
+                        )
+                    } catch (ignored: Exception) {}
+                }
+                try { hop.session.disconnect() } catch (ignored: Exception) {}
+            }
+            if (e is SshConnectException) throw e
+            throw classify(e, "${profile.name} ($routeLabel $host:$port)")
+        }
+    }
+
+    /**
+     * Sesi ke [host]:[port] sebagai [profile], lewat bastion
+     * [bastionId] bila ada. Rekursi: bastion sendiri disambungkan
+     * lewat bastion-nya (profile.bastionId milik bastion).
+     *
+     * [outermost] menandai rantai ini masih menuju koneksi langsung
+     * PERTAMA (hop terluar): proxy hanya dipasang di directSession
+     * hop terluar itu, memakai pengaturan proxy profile hop terluar
+     * (bastion terluar bila ada bastion, target bila tanpa bastion).
+     * Sesi yang disambungkan lewat forwarding lokal 127.0.0.1 dari
+     * bastion TIDAK memakai proxy (sudah di dalam tunnel bastion).
+     */
+    private fun connectHop(
+        profile: HostProfile,
+        host: String,
+        port: Int,
+        bastionId: String,
+        visited: Set<String>,
+        hops: MutableList<SshConnection.Hop>,
+        outermost: Boolean
+    ): Session {
+        if (host.isBlank() || port !in 1..65535) {
+            throw SshConnectException(
+                "Host/port ${profile.name} tidak valid: $host:$port",
+                failoverEligible = false
+            )
+        }
+        if (bastionId.isBlank()) {
+            // Koneksi langsung: proxy hanya bila ini hop terluar.
+            return directSession(
+                profile, host, port, host, port,
+                useProxy = outermost
+            )
+        }
+        if (bastionId in visited) {
+            throw SshConnectException(
+                "Siklus bastion terdeteksi di ${profile.name}: " +
+                    "rantai jump menunjuk kembali ke profile yang sama.",
+                failoverEligible = false
+            )
+        }
+        val bastion = resolveProfile(bastionId)
+            ?: throw SshConnectException(
+                "Bastion untuk ${profile.name} tidak ditemukan " +
+                    "(id $bastionId). Pilih bastion lain di editor Server.",
+                failoverEligible = false
+            )
+        if (!bastion.isSSH) {
+            throw SshConnectException(
+                "Bastion ${bastion.name} bukan profile SSH/SFTP.",
+                failoverEligible = false
+            )
+        }
+        // Flag outermost diteruskan apa adanya ke rantai bastion:
+        // koneksi langsung pertamanya adalah bastion terluar, dan
+        // proxy yang dipakai adalah proxy profile bastion itu.
+        val bastionSession = connectHop(
+            bastion, bastion.host.trim(), bastion.port,
+            bastion.bastionId.trim(), visited + bastionId, hops,
+            outermost = outermost
+        )
+        // Forwarding ephemeral hanya di loopback HP: 127.0.0.1:0 ->
+        // (dari bastion) host:port target asli.
+        val assignedPort = try {
+            bastionSession.setPortForwardingL("127.0.0.1", 0, host, port)
+        } catch (e: Exception) {
+            hops.add(SshConnection.Hop(bastionSession, 0, bastion.name))
+            throw classify(
+                e,
+                "forwarding lewat bastion ${bastion.name} ke $host:$port"
+            )
+        }
+        hops.add(SshConnection.Hop(bastionSession, assignedPort, bastion.name))
+        // Sesi target ke loopback:assigned, TAPI pin host key tetap
+        // host:port asli (pinHost/pinPort), bukan 127.0.0.1.
+        // Lewat forwarding lokal bastion: TANPA proxy.
+        return directSession(
+            profile, "127.0.0.1", assignedPort, host, port,
+            useProxy = false
+        )
+    }
+
+    private fun directSession(
+        profile: HostProfile,
+        connectHost: String,
+        connectPort: Int,
+        pinHost: String,
+        pinPort: Int,
+        useProxy: Boolean
+    ): Session {
+        if (profile.user.isBlank()) {
+            throw SshConnectException(
+                "User SSH ${profile.name} masih kosong.",
+                failoverEligible = false
+            )
+        }
+        val keyPem = resolveKeyPem(profile)
+        val jsch = JSch()
+        if (keyPem.isNotEmpty()) {
+            try {
+                jsch.addIdentity(
+                    "mjr-${profile.id}",
+                    keyPem.toByteArray(Charsets.UTF_8), null, null
+                )
+            } catch (e: Exception) {
+                throw SshConnectException(
+                    "Private key ${profile.name} tidak terbaca: pakai " +
+                        "format OpenSSH ed25519/RSA tanpa passphrase.",
+                    failoverEligible = false
+                )
+            }
+        }
+        // Fingerprint manual hanya untuk endpoint primary profile ini;
+        // endpoint failover beda host memakai pin TOFU-nya sendiri.
+        val pinned = if (pinHost == profile.host.trim() &&
+            pinPort == profile.port
+        ) {
+            profile.fingerprint.trim().ifEmpty {
+                store?.hostKeyPin(pinHost, pinPort) ?: ""
+            }
+        } else {
+            store?.hostKeyPin(pinHost, pinPort) ?: ""
+        }
+        jsch.hostKeyRepository = object : HostKeyRepository {
+            override fun check(host: String?, key: ByteArray?): Int {
+                // `host` dari JSch bisa "127.0.0.1" saat lewat bastion;
+                // yang di-pin selalu pinHost:pinPort asli di closure ini.
+                if (key == null) return HostKeyRepository.NOT_INCLUDED
+                val fp = sha256Fingerprint(key)
+                if (pinned.isEmpty()) {
+                    store?.setHostKeyPin(pinHost, pinPort, fp)
+                    return HostKeyRepository.OK
+                }
+                return if (pinned == fp) {
+                    HostKeyRepository.OK
+                } else {
+                    HostKeyRepository.CHANGED
+                }
+            }
+            override fun add(hostkey: HostKey?, ui: UserInfo?) {}
+            override fun remove(host: String?, type: String?) {}
+            override fun remove(host: String?, type: String?, key: ByteArray?) {}
+            override fun getHostKey(): Array<HostKey> = emptyArray()
+            override fun getHostKey(host: String?, type: String?): Array<HostKey> =
+                emptyArray()
+            override fun getKnownHostsRepositoryID(): String = "mjr-tofu"
+        }
+        val session = jsch.getSession(profile.user, connectHost, connectPort)
+        if (keyPem.isEmpty()) session.setPassword(profile.password)
+        session.setConfig("StrictHostKeyChecking", "yes")
+        session.setConfig(
+            "PreferredAuthentications",
+            if (keyPem.isNotEmpty()) {
+                "publickey"
+            } else {
+                "password,keyboard-interactive"
+            }
+        )
+        // Proxy hop terluar saja (lihat connectHop): SOCKS5 / HTTP
+        // CONNECT JSch, dipasang sebelum connect. Password proxy
+        // tidak pernah ditulis ke log/pesan error.
+        if (useProxy && profile.hasProxy) {
+            val proxyHost = profile.proxyHost.trim()
+            val proxyPort = profile.proxyPort
+            if (proxyHost.isBlank() || proxyPort !in 1..65535) {
+                throw SshConnectException(
+                    "Proxy ${profile.name} belum lengkap: host proxy " +
+                        "dan port 1-65535 wajib diisi (atau pilih " +
+                        "Proxy None di editor Server).",
+                    failoverEligible = false
+                )
+            }
+            val proxy = if (profile.normalizedProxyType == "socks5") {
+                ProxySOCKS5(proxyHost, proxyPort)
+            } else {
+                ProxyHTTP(proxyHost, proxyPort)
+            }
+            if (profile.proxyUser.isNotBlank()) {
+                when (proxy) {
+                    is ProxySOCKS5 -> proxy.setUserPasswd(
+                        profile.proxyUser.trim(), profile.proxyPassword
+                    )
+                    is ProxyHTTP -> proxy.setUserPasswd(
+                        profile.proxyUser.trim(), profile.proxyPassword
+                    )
+                }
+            }
+            session.setProxy(proxy)
+        }
+        // Agent forwarding per-channel (shell/exec), bukan per-session:
+        // lihat SshShell.connect + Remote.execRaw. Identity yang
+        // ditandatangani adalah identity yang di-addIdentity ke JSch
+        // instance sesi ini di atas.
+        session.timeout = 30000
+        try {
+            session.connect(30000)
+        } catch (e: Exception) {
+            try { session.disconnect() } catch (ignored: Exception) {}
+            val msg = e.message ?: "SSH gagal"
+            if (msg.contains("HostKey", true) ||
+                msg.contains("host key", true)
+            ) {
+                throw SshConnectException(
+                    "Host key $pinHost:$pinPort berubah. Kalau server " +
+                        "memang baru ter-replace, hapus pin lama di " +
+                        "More > Known Hosts, lalu sambung lagi. ($msg)",
+                    failoverEligible = false
+                )
+            }
+            throw classify(e, "${profile.name} ($pinHost:$pinPort)")
+        }
+        return session
+    }
+
+    /** Hanya unreachable/timeout yang boleh failover. */
+    private fun classify(e: Exception, context: String): SshConnectException {
+        if (e is SshConnectException) return e
+        val messages = generateSequence<Throwable>(e) { it.cause }
+            .mapNotNull { it.message }
+            .joinToString(" | ")
+        val lower = messages.lowercase()
+        val authOrConfig = listOf(
+            "auth fail", "authentication", "permission denied",
+            "hostkey", "host key", "administratively prohibited",
+            "private key", "siklus", "tidak ditemukan", "tidak valid"
+        ).any { lower.contains(it) }
+        val networkCause = generateSequence<Throwable>(e) { it.cause }
+            .any {
+                it is SocketTimeoutException || it is ConnectException ||
+                    it is UnknownHostException ||
+                    it is NoRouteToHostException || it is SocketException
+            }
+        val networkMessage = listOf(
+            "timeout", "timed out", "connection refused", "unreachable",
+            "unknown host", "failed to connect", "connection reset",
+            "broken pipe", "session is down", "channel is not opened"
+        ).any { lower.contains(it) }
+        val eligible = !authOrConfig && (networkCause || networkMessage)
+        return SshConnectException(
+            if (messages.isBlank()) "SSH $context gagal." else "$context: $messages",
+            failoverEligible = eligible
+        )
+    }
+}
+
+/**
+ * Session target BERSAMA per profile: Remote (SFTP/exec Metrics,
+ * Container, Script, AI) dan SshShell (Terminal) memperoleh
+ * SshConnection yang sama (channel SSH terpisah di atasnya), jadi
+ * rantai bastion tidak dibuka berulang dan forwarding tidak bocor
+ * tiap refresh. Refcount: tutup hanya saat pemegang terakhir lepas;
+ * profile berubah (signature beda) = koneksi lama ditutup, buat baru.
+ */
+object SharedSshConnections {
+    private class Entry(
+        val signature: String,
+        val connection: SshConnection,
+        var refs: Int
+    )
+
+    private val entries = ConcurrentHashMap<String, Entry>()
+    // Koneksi lama yang digantikan signature baru tapi masih dipegang
+    // (mis. terminal terbuka): tutup hanya saat refcount habis.
+    private val orphans = ConcurrentHashMap<SshConnection, Entry>()
+    private val locks = ConcurrentHashMap<String, Any>()
+
+    private fun lockFor(id: String): Any =
+        locks.computeIfAbsent(id) { Any() }
+
+    private fun signature(profile: HostProfile, storeArg: AppStore?): String {
+        val store = storeArg ?: ProfileRegistry.store
+        val parts = mutableListOf<String>()
+        val seen = mutableSetOf<String>()
+        // Sertakan rantai bastion primary+failover supaya edit bastion
+        // membatalkan koneksi bersama yang lama.
+        val queue = ArrayDeque<HostProfile>()
+        queue.add(profile)
+        while (queue.isNotEmpty()) {
+            val current = queue.removeFirst()
+            if (!seen.add(current.id)) continue
+            parts.add(
+                listOf(
+                    current.id, current.host, current.port.toString(),
+                    current.user, current.password, current.privateKey,
+                    current.privateKeyName, current.fingerprint,
+                    current.normalizedProxyType, current.proxyHost,
+                    current.proxyPort.toString(), current.proxyUser,
+                    current.proxyPassword,
+                    current.bastionId, current.failoverHost,
+                    current.failoverPort.toString(),
+                    current.failoverBastionId
+                ).joinToString("\u0001")
+            )
+            for (nextId in listOf(
+                current.bastionId, current.failoverBastionId
+            )) {
+                if (nextId.isBlank()) continue
+                val next = store?.profileById(nextId)
+                    ?: ProfileRegistry.profileById(nextId)
+                if (next != null) queue.add(next)
+            }
+        }
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(parts.joinToString("\u0002").toByteArray(Charsets.UTF_8))
+        return Base64.encodeToString(digest, Base64.NO_WRAP)
+    }
+
+    fun acquire(profile: HostProfile, store: AppStore?): SshConnection {
+        val sig = signature(profile, store)
+        synchronized(lockFor(profile.id)) {
+            val existing = entries[profile.id]
+            if (existing != null && existing.signature == sig &&
+                existing.connection.isConnected
+            ) {
+                existing.refs++
+                return existing.connection
+            }
+            if (existing != null) {
+                entries.remove(profile.id)
+                if (existing.refs > 0 && existing.connection.isConnected) {
+                    orphans[existing.connection] = existing
+                } else {
+                    existing.connection.close()
+                }
+            }
+            val connection = SshConnector(store).connect(profile)
+            entries[profile.id] = Entry(sig, connection, 1)
+            return connection
+        }
+    }
+
+    fun release(profileId: String, connection: SshConnection?) {
+        if (connection == null) return
+        synchronized(lockFor(profileId)) {
+            val entry = entries[profileId]
+            if (entry != null && entry.connection === connection) {
+                entry.refs--
+                if (entry.refs <= 0) {
+                    entries.remove(profileId)
+                    entry.connection.close()
+                }
+                return
+            }
+            val orphan = orphans[connection]
+            if (orphan != null) {
+                orphan.refs--
+                if (orphan.refs <= 0) {
+                    orphans.remove(connection)
+                    connection.close()
+                }
+                return
+            }
+            connection.close()
+        }
+    }
+}
+
+/**
+ * Wake-on-LAN: magic packet UDP broadcast port 9
+ * (6 byte 0xFF + MAC diulang 16x). MAC format AA:BB:CC:DD:EE:FF
+ * (pemisah : atau - atau tanpa pemisah).
+ */
+fun sendWakeOnLan(mac: String): String {
+    val hex = mac.trim().replace(":", "").replace("-", "")
+        .replace(".", "")
+    require(hex.length == 12 && hex.all {
+        it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F'
+    }) { "MAC tidak valid: $mac (contoh AA:BB:CC:DD:EE:FF)" }
+    val macBytes = ByteArray(6) {
+        hex.substring(it * 2, it * 2 + 2).toInt(16).toByte()
+    }
+    val packet = ByteArray(102)
+    for (i in 0 until 6) packet[i] = 0xFF.toByte()
+    for (i in 0 until 16) {
+        macBytes.copyInto(packet, 6 + i * 6)
+    }
+    DatagramSocket().use { socket ->
+        socket.broadcast = true
+        val address = InetAddress.getByName("255.255.255.255")
+        socket.send(DatagramPacket(packet, packet.size, address, 9))
+    }
+    return "Magic packet terkirim ke $mac (UDP broadcast :9). " +
+        "Perangkat harus satu LAN dan WOL aktif di BIOS/OS-nya."
+}
+
+
 class Remote(val profile: HostProfile, val store: AppStore? = null) {
+    private var connection: SshConnection? = null
     private var session: Session? = null
 
     private val cleanBase: String get() = profile.apiBase.trimEnd('/')
@@ -136,57 +685,30 @@ class Remote(val profile: HostProfile, val store: AppStore? = null) {
 
     // ---------- SSH ----------
 
+    /**
+     * Session target bersama (lihat SharedSshConnections): langsung,
+     * lewat bastion, atau failover — semua SFTP/exec Remote memakai
+     * jalur SshConnector yang sama dengan Terminal.
+     */
     @Synchronized
     private fun sshSession(): Session {
         session?.let { if (it.isConnected) return it }
-        val jsch = JSch()
-        val key = profile.privateKey.trim()
-        if (key.isNotEmpty()) {
-            try {
-                jsch.addIdentity("mjr", key.toByteArray(Charsets.UTF_8), null, null)
-            } catch (e: Exception) {
-                throw RemoteException("Private key tidak terbaca: pakai format OpenSSH ed25519/RSA tanpa passphrase")
-            }
-        }
-        val pinned = profile.fingerprint.trim().ifEmpty {
-            store?.hostKeyPin(profile.host, profile.port) ?: ""
-        }
-        jsch.hostKeyRepository = object : HostKeyRepository {
-            override fun check(host: String?, key: ByteArray?): Int {
-                if (key == null) return HostKeyRepository.NOT_INCLUDED
-                val fp = sha256Fingerprint(key)
-                if (pinned.isEmpty()) {
-                    store?.setHostKeyPin(profile.host, profile.port, fp)
-                    return HostKeyRepository.OK
-                }
-                return if (pinned == fp) HostKeyRepository.OK else HostKeyRepository.CHANGED
-            }
-            override fun add(hostkey: HostKey?, ui: UserInfo?) {}
-            override fun remove(host: String?, type: String?) {}
-            override fun remove(host: String?, type: String?, key: ByteArray?) {}
-            override fun getHostKey(): Array<HostKey> = emptyArray()
-            override fun getHostKey(host: String?, type: String?): Array<HostKey> = emptyArray()
-            override fun getKnownHostsRepositoryID(): String = "mjr-tofu"
-        }
-        val s = jsch.getSession(profile.user, profile.host, profile.port)
-        if (key.isEmpty()) s.setPassword(profile.password)
-        s.setConfig("StrictHostKeyChecking", "yes")
-        s.setConfig("PreferredAuthentications", "publickey,password,keyboard-interactive")
-        s.timeout = 30000
-        try {
-            s.connect(30000)
-        } catch (e: Exception) {
-            val msg = e.message ?: "SSH gagal"
-            if (msg.contains("HostKey", true) || msg.contains("host key", true)) {
-                throw RemoteException(
-                    "Host key server berubah. Kalau VM memang baru ter-replace, " +
-                    "hapus pin lama di More > Known Hosts, lalu sambung lagi. ($msg)"
-                )
-            }
-            throw RemoteException(msg)
-        }
-        session = s
-        return s
+        connection?.let { SharedSshConnections.release(profile.id, it) }
+        connection = null
+        session = null
+        val acquired = SharedSshConnections.acquire(profile, store)
+        connection = acquired
+        session = acquired.session
+        return acquired.session
+    }
+
+    /** Lepas pegangan session bersama; tutup urut target->bastion
+     *  hanya bila ini pemegang terakhir. */
+    @Synchronized
+    fun close() {
+        connection?.let { SharedSshConnections.release(profile.id, it) }
+        connection = null
+        session = null
     }
 
     private fun <T> sftp(block: (ChannelSftp) -> T): T {
@@ -201,6 +723,16 @@ class Remote(val profile: HostProfile, val store: AppStore? = null) {
 
     private fun execRaw(command: String): String {
         val channel = sshSession().openChannel("exec") as ChannelExec
+        // Agent forwarding nyata JSch: server membuka
+        // auth-agent@openssh.com dan JSch menandatangani memakai
+        // identity yang dimuat di sesi ini TANPA konfirmasi per
+        // request (API publik JSch tidak menyediakan callback
+        // konfirmasi). Hanya bila toggle profile menyala DAN ada
+        // private key; password-only tidak punya identity.
+        // Data yang ditandatangani tidak pernah di-log di sini.
+        if (profile.agentForwarding && profile.hasPrivateKeyIdentity) {
+            channel.setAgentForwarding(true)
+        }
         channel.setCommand(command)
         channel.setErrStream(null)
         val input = channel.inputStream
@@ -232,10 +764,16 @@ class Remote(val profile: HostProfile, val store: AppStore? = null) {
         return out.toString("UTF-8")
     }
 
-    suspend fun run(command: String): String = withContext(Dispatchers.IO) {
+    suspend fun run(
+        command: String, timeoutSeconds: Int = 0
+    ): String = withContext(Dispatchers.IO) {
         if (profile.isApi) {
+            // timeoutSeconds>0: minta /api/exec backend menunggu
+            // lebih lama dari default 120 dtk (maks 600 di backend).
+            val body = JSONObject().put("command", command)
+            if (timeoutSeconds > 0) body.put("timeout", timeoutSeconds)
             val data = api("POST", "/api/exec",
-                JSONObject().put("command", command).toString().toByteArray(Charsets.UTF_8), true)
+                body.toString().toByteArray(Charsets.UTF_8), true)
             String(data, Charsets.UTF_8)
         } else {
             execRaw("{ $command\n} 2>&1; echo \"[exit \$?]\"")
@@ -933,10 +1471,16 @@ systemctl is-enabled ${shellQuote(serviceName)}
             "systemctl status ${shellQuote(serviceName)} --no-pager 2>&1 | head -n 12")
 }
 
+/**
+ * Terminal SSH di atas session target BERSAMA yang sama dengan Remote
+ * (SharedSshConnections): bastion/failover/hostkey-pin persis jalur
+ * SshConnector, channel shell terpisah. Tidak ada cek TCP mentah ke
+ * target (target di belakang bastion memang tidak terjangkau langsung,
+ * dan cek itu akan menggagalkan failover sebelum dicoba).
+ */
 class SshShell(private val profile: HostProfile, private val store: AppStore? = null) {
-    private val remote = Remote(profile, store)
     private var channel: ChannelShell? = null
-    private var session: com.jcraft.jsch.Session? = null
+    private var connection: SshConnection? = null
     @Volatile private var closed = false
 
     // onStage: 0 Network, 1 Auth, 2 Shell, 3 Initialize (prompt pertama
@@ -948,63 +1492,57 @@ class SshShell(private val profile: HostProfile, private val store: AppStore? = 
         onData: (ByteArray) -> Unit
     ) {
         withContext(Dispatchers.IO) {
-            onStage(0, "Connecting to ${profile.host}:${profile.port}")
-            // Cek TCP mentah supaya tahap Network nyata, terpisah dari Auth.
-            java.net.Socket().use { socket ->
-                socket.connect(
-                    java.net.InetSocketAddress(profile.host, profile.port), 10000
-                )
+            val bastionName = if (profile.bastionId.isBlank()) {
+                null
+            } else {
+                (store?.profileById(profile.bastionId)
+                    ?: ProfileRegistry.profileById(profile.bastionId))?.name
+                    ?: profile.bastionId
             }
-            onStage(1, "Network reachable")
-            onStage(1, if (profile.privateKey.trim().isEmpty()) {
+            onStage(
+                0,
+                if (bastionName != null) {
+                    "Connecting to ${profile.host}:${profile.port} " +
+                        "via bastion $bastionName (jump)"
+                } else {
+                    "Connecting to ${profile.host}:${profile.port}"
+                }
+            )
+            onStage(1, if (profile.privateKey.trim().isEmpty() &&
+                profile.privateKeyName.isBlank()
+            ) {
                 "Authenticating (Password)"
             } else {
                 "Authenticating (Key)"
             })
-            // Pakai session Remote lewat refleksi internal: buat session sendiri
-            // dengan kredensial sama supaya channel shell terpisah.
-            val jsch = JSch()
-            val key = profile.privateKey.trim()
-            if (key.isNotEmpty()) {
-                jsch.addIdentity("mjr", key.toByteArray(Charsets.UTF_8), null, null)
-            }
-            val pinned = profile.fingerprint.trim().ifEmpty {
-                store?.hostKeyPin(profile.host, profile.port) ?: ""
-            }
-            jsch.hostKeyRepository = object : HostKeyRepository {
-                override fun check(host: String?, key: ByteArray?): Int {
-                    if (key == null) return HostKeyRepository.NOT_INCLUDED
-                    val fp = sha256Fingerprint(key)
-                    if (pinned.isEmpty()) {
-                        store?.setHostKeyPin(profile.host, profile.port, fp)
-                        return HostKeyRepository.OK
-                    }
-                    return if (pinned == fp) HostKeyRepository.OK else HostKeyRepository.CHANGED
-                }
-                override fun add(hostkey: HostKey?, ui: UserInfo?) {}
-                override fun remove(host: String?, type: String?) {}
-                override fun remove(host: String?, type: String?, key: ByteArray?) {}
-                override fun getHostKey(): Array<HostKey> = emptyArray()
-                override fun getHostKey(host: String?, type: String?): Array<HostKey> = emptyArray()
-                override fun getKnownHostsRepositoryID(): String = "mjr-tofu"
-            }
-            // Nama lokal sess: this di dalam withContext adalah
-            // CoroutineScope, jadi this.session tidak ter-resolve dan
-            // properti session tidak pernah terisi untuk close().
-            val sess = jsch.getSession(profile.user, profile.host, profile.port)
-            if (key.isEmpty()) sess.setPassword(profile.password)
-            sess.setConfig("StrictHostKeyChecking", "yes")
-            sess.timeout = 30000
-            sess.connect(30000)
-            session = sess
+            // Acquire session target bersama: langsung / setPortForwardingL
+            // bastion / failover unreachable, auth + pin target asli.
+            val acquired = SharedSshConnections.acquire(profile, store)
+            connection = acquired
             onStage(2, "Authenticated")
             onStage(2, "Opening shell channel")
-            val ch = sess.openChannel("shell") as ChannelShell
-            ch.setPtyType("xterm-256color")
-            ch.setPtySize(cols, rows, cols * 8, rows * 16)
-            val input = ch.inputStream
-            ch.connect(30000)
+            val ch = try {
+                val shell = acquired.session.openChannel("shell")
+                    as ChannelShell
+                // Agent forwarding: sama seperti exec (lihat execRaw)
+                // — tanpa konfirmasi per request, hanya profile
+                // private-key yang toggle-nya menyala.
+                if (profile.agentForwarding &&
+                    profile.hasPrivateKeyIdentity
+                ) {
+                    shell.setAgentForwarding(true)
+                }
+                shell.setPtyType("xterm-256color")
+                shell.setPtySize(cols, rows, cols * 8, rows * 16)
+                shell.connect(30000)
+                shell
+            } catch (e: Exception) {
+                SharedSshConnections.release(profile.id, acquired)
+                connection = null
+                throw e
+            }
             channel = ch
+            val input = ch.inputStream
             onStage(3, "Shell PTY open (${cols}x${rows})")
             onStage(3, "Initializing shell")
             Thread {
@@ -1019,6 +1557,40 @@ class SshShell(private val profile: HostProfile, private val store: AppStore? = 
                     // Sesi ditutup.
                 }
             }.apply { isDaemon = true }.start()
+            // tmux auto-attach (pengganti praktis Mosh, BUKAN Mosh:
+            // tetap SSH/TCP) dikirim SEBELUM startup script, jadi
+            // startup script berjalan di dalam tmux bila attach
+            // berhasil; tmux tidak ada di server = shell biasa.
+            // Startup script tetap dikirim tiap terminal dibuka.
+            val startup = profile.startupScript.trim()
+            val initial = buildString {
+                if (profile.tmuxAttach) {
+                    append(
+                        "command -v tmux >/dev/null 2>&1 && " +
+                            "tmux new-session -A -s mjr\n"
+                    )
+                }
+                if (startup.isNotEmpty()) append(startup + "\n")
+            }
+            if (initial.isNotEmpty()) {
+                try {
+                    ch.outputStream.let { out ->
+                        out.write(initial.toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    }
+                    onStage(
+                        3,
+                        when {
+                            profile.tmuxAttach && startup.isNotEmpty() ->
+                                "tmux attach + startup script terkirim"
+                            profile.tmuxAttach -> "tmux attach terkirim"
+                            else -> "Startup script terkirim"
+                        }
+                    )
+                } catch (e: Exception) {
+                    onStage(3, "Startup script gagal terkirim: ${e.message}")
+                }
+            }
         }
     }
 
@@ -1036,7 +1608,9 @@ class SshShell(private val profile: HostProfile, private val store: AppStore? = 
         closed = true
         try { channel?.disconnect() } catch (e: Exception) {}
         channel = null
-        try { session?.disconnect() } catch (e: Exception) {}
-        session = null
+        // Lepas session bersama: bila pemegang terakhir, tutup urut
+        // target -> hapus forwarding -> bastion (rekursif rantai).
+        connection?.let { SharedSshConnections.release(profile.id, it) }
+        connection = null
     }
 }
