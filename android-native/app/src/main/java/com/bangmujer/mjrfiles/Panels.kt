@@ -2003,20 +2003,30 @@ fun PanelFileBrowser(
     var editing by remember { mutableStateOf<PanelEntry?>(null) }
     var editText by remember { mutableStateOf("") }
     var menuFor by remember { mutableStateOf<String?>(null) }
+    // Generasi load: hasil load lama tidak boleh menimpa daftar baru
+    // (mis. arsip hasil Kompres ZIP cPanel hilang sampai dibuka ulang).
+    var loadGeneration by remember { mutableIntStateOf(0) }
 
     fun load() {
+        val generation = ++loadGeneration
+        val targetPath = path
         loading = true
         error = null
         scope.launch {
             try {
-                entries = backend.list(path).sortedWith(
+                val listed = backend.list(targetPath).sortedWith(
                     compareByDescending<PanelEntry> { it.isDir }
                         .thenBy { it.name.lowercase() })
+                if (generation == loadGeneration && targetPath == path) {
+                    entries = listed
+                }
             } catch (e: Exception) {
-                entries = emptyList()
-                error = e.message ?: e.javaClass.simpleName
+                if (generation == loadGeneration && targetPath == path) {
+                    entries = emptyList()
+                    error = e.message ?: e.javaClass.simpleName
+                }
             }
-            loading = false
+            if (generation == loadGeneration) loading = false
         }
     }
     LaunchedEffect(path) { load() }

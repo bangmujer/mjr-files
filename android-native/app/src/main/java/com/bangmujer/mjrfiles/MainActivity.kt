@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -938,7 +939,14 @@ fun BrowserScreen(
     var loading by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var busyMessage by remember { mutableStateOf<String?>(null) }
-    var refreshTick by remember { mutableIntStateOf(0) }
+    // Generasi load: hanya hasil load terakhir yang boleh menulis
+    // entries, hasil basi dibuang (arsip hasil compress tidak lagi
+    // hilang tertimpa daftar lama sampai back+masuk lagi).
+    var loadGeneration by remember { mutableIntStateOf(0) }
+    var highlightPath by remember { mutableStateOf<String?>(null) }
+    var pendingReveal by remember { mutableStateOf<String?>(null) }
+    val listState = rememberLazyListState()
+    val gridState = rememberLazyGridState()
 
     var showHidden by remember { mutableStateOf(true) }
     var gridMode by remember { mutableStateOf(false) }
@@ -981,14 +989,56 @@ fun BrowserScreen(
     fun snack(message: String) { scope.launch { snackbar.showSnackbar(message) } }
     fun fail(e: Throwable) { errorText = errText(e) }
 
+    // Refresh daftar yang bisa di-await; generasi memastikan hasil
+    // load lama tidak menimpa daftar yang lebih baru.
+    suspend fun reload() {
+        val generation = ++loadGeneration
+        val targetPath = path
+        loading = true
+        try {
+            val listed = remote.list(targetPath)
+            val binds = runCatching { remote.bindMounts() }
+                .getOrDefault(emptyList()).toSet()
+            if (generation == loadGeneration && targetPath == path) {
+                entries = listed
+                bindPaths = binds
+                errorText = null
+            }
+        } catch (e: Exception) {
+            if (generation == loadGeneration && targetPath == path) {
+                fail(e)
+                entries = emptyList()
+            }
+        } finally {
+            if (generation == loadGeneration) loading = false
+        }
+    }
+
+    fun load() { scope.launch { reload() } }
+
+    // Pesan selesai: nama hasil bila di folder saat ini, path penuh
+    // bila hasil jatuh di folder lain (fallback EROFS).
+    fun resultMessage(verb: String, result: String): String =
+        if (parentPath(result) == path) "$verb selesai: ${baseName(result)}"
+        else "$verb selesai: $result"
+
     fun runOp(message: String?, reload: Boolean = true, block: suspend () -> String?) {
         scope.launch {
             if (message != null) busyMessage = message
             try {
                 val result = block()
+                // Refresh ditunggu selesai sebelum busy mati/pesan
+                // tampil, lalu baris hasil di-highlight + di-scroll.
+                if (reload) reload()
+                val reveal = pendingReveal
+                pendingReveal = null
+                if (reveal != null && parentPath(reveal) == path &&
+                    entries.any { it.path == reveal }) {
+                    highlightPath = reveal
+                }
                 if (!result.isNullOrBlank()) snack(result)
-                if (reload) refreshTick++
             } catch (e: Exception) {
+                pendingReveal = null
                 fail(e)
             } finally {
                 busyMessage = null
@@ -1005,33 +1055,24 @@ fun BrowserScreen(
         }
         runOp("Decompress ${archives.size} arsip…") {
             val lines = mutableListOf<String>()
+            val dests = mutableListOf<String>()
             for (entry in archives) {
                 try {
                     val dest = remote.extract(entry.path)
+                    dests.add(dest)
                     lines.add("OK ${entry.name} -> $dest")
                 } catch (e: Exception) {
                     lines.add("GAGAL ${entry.name}: ${errText(e)}")
                 }
             }
             if (skipped > 0) lines.add("Dilewati $skipped item bukan arsip.")
+            pendingReveal = dests.firstOrNull()
             infoDialog = "Hasil Decompress" to lines.joinToString("\n")
             null
         }
     }
 
-    LaunchedEffect(path, refreshTick) {
-        loading = true
-        try {
-            entries = remote.list(path)
-            bindPaths = runCatching { remote.bindMounts() }.getOrDefault(emptyList()).toSet()
-            errorText = null
-        } catch (e: Exception) {
-            fail(e)
-            entries = emptyList()
-        } finally {
-            loading = false
-        }
-    }
+    LaunchedEffect(path) { reload() }
 
     // Back: tutup layar dalam dulu, lalu naik folder, terakhir keluar browser.
     BackHandler(enabled = editorEntry != null || showSafety) {
@@ -1114,6 +1155,16 @@ fun BrowserScreen(
                 .thenBy { it.name.lowercase() }
         )
     }
+    LaunchedEffect(highlightPath) {
+        val target = highlightPath ?: return@LaunchedEffect
+        val index = visible.indexOfFirst { it.path == target }
+        if (index >= 0) {
+            if (gridMode) gridState.animateScrollToItem(index)
+            else listState.animateScrollToItem(index)
+        }
+        delay(10_000)
+        if (highlightPath == target) highlightPath = null
+    }
     val folderCount = visible.count { it.isDir }
     val fileCount = visible.size - folderCount
     val totalSize = visible.sumOf { it.size }
@@ -1129,7 +1180,7 @@ fun BrowserScreen(
     }
 
     if (showSafety) {
-        SafetyTemplatesScreen(store = store, profile = profile, onBack = { showSafety = false; refreshTick++ })
+        SafetyTemplatesScreen(store = store, profile = profile, onBack = { showSafety = false; load() })
     } else if (editorEntry != null) {
         EditorScreen(store = store, profile = profile, entry = editorEntry!!, onBack = { editorEntry = null })
     } else {
@@ -1235,7 +1286,7 @@ fun BrowserScreen(
                                 DropdownMenuItem(
                                     text = { Text("Refresh") },
                                     leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null) },
-                                    onClick = { mainMenu = false; refreshTick++ }
+                                    onClick = { mainMenu = false; load() }
                                 )
                                 DropdownMenuItem(
                                     text = { Text("Folder baru") },
@@ -1403,11 +1454,16 @@ fun BrowserScreen(
                                 val targets = selected.toList()
                                 selecting = false; selected = emptySet()
                                 runOp("Mengompres ${targets.size} item…") {
-                                    var ok = 0
+                                    val dests = mutableListOf<String>()
                                     for (target in targets) {
-                                        runCatching { remote.compress(target, "tar.gz") }.onSuccess { ok++ }
+                                        runCatching { remote.compress(target, "tar.gz") }
+                                            .onSuccess { dests.add(it) }
                                     }
-                                    "$ok/${targets.size} item terkompres (tar.gz)"
+                                    pendingReveal = dests.firstOrNull()
+                                    val names = dests.joinToString(", ") {
+                                        if (parentPath(it) == path) baseName(it) else it
+                                    }
+                                    "${dests.size}/${targets.size} item terkompres: $names"
                                 }
                             }
                         ) { Text("Compress") }
@@ -1450,6 +1506,7 @@ fun BrowserScreen(
                         }
                     } else if (gridMode && searchResults == null) {
                         LazyVerticalGrid(
+                            state = gridState,
                             columns = GridCells.Adaptive(minSize = 92.dp),
                             contentPadding = PaddingValues(12.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1459,6 +1516,7 @@ fun BrowserScreen(
                             items(visible, key = { it.path }) { entry ->
                                 FileGridCell(
                                     entry = entry,
+                                    highlighted = highlightPath == entry.path,
                                     bookmarked = store.isBookmarked(entry.path),
                                     selectedMark = if (selecting) entry.path in selected else null,
                                     onClick = { openEntry(entry) },
@@ -1467,10 +1525,11 @@ fun BrowserScreen(
                             }
                         }
                     } else {
-                        LazyColumn(modifier = Modifier.fillMaxSize()) {
+                        LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                             items(visible, key = { it.path }) { entry ->
                                 FileRow(
                                     entry = entry,
+                                    highlighted = highlightPath == entry.path,
                                     subtitle = searchSnippets[entry.path],
                                     bookmarked = store.isBookmarked(entry.path),
                                     selectedMark = if (selecting) entry.path in selected else null,
@@ -1758,7 +1817,8 @@ fun BrowserScreen(
                     archiveEntry = null
                     runOp("Decompress ${entry.name}…") {
                         val dest = remote.extract(entry.path)
-                        "Decompress selesai: ${entry.name} -> $dest"
+                        pendingReveal = dest
+                        resultMessage("Decompress", dest)
                     }
                 }) { Text("Decompress") }
             },
@@ -1826,10 +1886,18 @@ fun BrowserScreen(
                     runOp(null) { remote.duplicate(entry.path); "Duplikat dibuat: ${entry.name}" }
                 })
                 add("Compress zip" to {
-                    runOp("Mengompres ${entry.name}…") { remote.compress(entry.path, "zip"); "Arsip zip dibuat" }
+                    runOp("Mengompres ${entry.name}…") {
+                        val dest = remote.compress(entry.path, "zip")
+                        pendingReveal = dest
+                        resultMessage("Compress", dest)
+                    }
                 })
                 add("Compress tar.gz" to {
-                    runOp("Mengompres ${entry.name}…") { remote.compress(entry.path, "tar.gz"); "Arsip tar.gz dibuat" }
+                    runOp("Mengompres ${entry.name}…") {
+                        val dest = remote.compress(entry.path, "tar.gz")
+                        pendingReveal = dest
+                        resultMessage("Compress", dest)
+                    }
                 })
                 if (isArchive) {
                     add("Lihat Isi Arsip" to {
@@ -1843,7 +1911,8 @@ fun BrowserScreen(
                     add("Decompress" to {
                         runOp("Decompress ${entry.name}…") {
                             val dest = remote.extract(entry.path)
-                            "Decompress selesai: ${entry.name} -> $dest"
+                            pendingReveal = dest
+                            resultMessage("Decompress", dest)
                         }
                     })
                     add("Restore/Timpa ke Folder EROFS…" to {
@@ -1885,8 +1954,10 @@ fun BrowserScreen(
                 if (entry.isDir) {
                     add("Download Folder (zip ke Local)" to {
                         runOp("Mengompres & mengunduh ${entry.name}…") {
-                            remote.compress(entry.path, "zip")
-                            "Arsip zip ${entry.name}.zip dibuat di server — unduh file zip-nya dari daftar."
+                            val dest = remote.compress(entry.path, "zip")
+                            pendingReveal = dest
+                            resultMessage("Compress", dest) +
+                                " — unduh file zip-nya dari daftar."
                         }
                     })
                 } else {
@@ -1912,6 +1983,7 @@ fun BrowserScreen(
 @Composable
 private fun FileRow(
     entry: FileEntry,
+    highlighted: Boolean = false,
     subtitle: String?,
     bookmarked: Boolean,
     selectedMark: Boolean?,
@@ -1921,6 +1993,9 @@ private fun FileRow(
 ) {
     Row(
         modifier = Modifier.fillMaxWidth()
+            .background(
+                if (highlighted) MaterialTheme.colorScheme.primaryContainer
+                    .copy(alpha = 0.55f) else Color.Transparent)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -1950,7 +2025,16 @@ private fun FileRow(
         }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(entry.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(entry.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false))
+                if (highlighted) {
+                    Spacer(Modifier.width(6.dp))
+                    Text("Baru", style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary)
+                }
+            }
             Text(
                 subtitle ?: if (entry.isDir) "Folder" else formatSize(entry.size),
                 style = MaterialTheme.typography.bodySmall,
@@ -1970,6 +2054,7 @@ private fun FileRow(
 @Composable
 private fun FileGridCell(
     entry: FileEntry,
+    highlighted: Boolean = false,
     bookmarked: Boolean,
     selectedMark: Boolean?,
     onClick: () -> Unit,
@@ -1977,6 +2062,9 @@ private fun FileGridCell(
 ) {
     Column(
         modifier = Modifier.clip(RoundedCornerShape(12.dp))
+            .background(
+                if (highlighted) MaterialTheme.colorScheme.primaryContainer
+                    .copy(alpha = 0.55f) else Color.Transparent)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
