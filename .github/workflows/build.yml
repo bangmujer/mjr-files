@@ -50,13 +50,12 @@ jobs:
     with:
       runner: macos-26
 
-  # Fallback otomatis: hanya jalan kalau job utama dibatalkan GitHub
-  # (tidak dapat runner / antre terlalu lama). Error compile (failure)
-  # tidak diulang karena hasilnya akan sama. Utama arm64 (macos-26);
-  # fallback-nya Intel (macos-26-intel).
+  # Fallback otomatis ke Intel: jalan bila job utama macos-26 gagal
+  # (failure) ATAU dibatalkan (cancelled, mis. tidak dapat runner
+  # karena kapasitas pool arm64). Release menerima sukses salah satu.
   build-ipa-intel:
     needs: build-ipa
-    if: ${{ always() && needs.build-ipa.result == 'cancelled' }}
+    if: ${{ always() && (needs.build-ipa.result == 'failure' || needs.build-ipa.result == 'cancelled') }}
     uses: ./.github/workflows/build-ipa.yml
     with:
       runner: macos-26-intel
