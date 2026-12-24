@@ -72,6 +72,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.ThumbUp
@@ -997,6 +998,11 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
     val attachments = remember { mutableStateListOf<AIAttachment>() }
     var attachError by remember { mutableStateOf("") }
     var uploading by remember { mutableStateOf(false) }
+    // Pesan user yang sedang diedit: Pair(id item, teks lama).
+    var editTarget by remember {
+        mutableStateOf<Pair<String, String>?>(null)
+    }
+    var editText by remember { mutableStateOf("") }
     var pendingVideoUri by remember { mutableStateOf<Uri?>(null) }
 
     fun addAttachment(att: AIAttachment) {
@@ -1538,6 +1544,141 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         launchAgentLoop()
     }
 
+    // Indeks entri user ke-ordinal (0-based) di history API;
+    // urutannya sama dengan urutan item user di sesi.
+    fun historyUserIndex(ordinal: Int): Int {
+        var seen = 0
+        for ((i, raw) in session.history.withIndex()) {
+            val role = try {
+                JSONObject(raw).optString("role")
+            } catch (e: Exception) { "" }
+            if (role == "user") {
+                if (seen == ordinal) return i
+                seen++
+            }
+        }
+        return -1
+    }
+
+    // Potong sesi sampai item user di userIndex: item sesudahnya
+    // (jawaban/reasoning/alat/error lama) dibuang, history API
+    // dipotong sampai entri user itu. editedText mengganti teks
+    // item + content history (bagian gambar lampiran dipertahankan).
+    fun truncateToUser(userIndex: Int, editedText: String?) {
+        if (editedText != null) {
+            items[userIndex] = items[userIndex].copy(text = editedText)
+        }
+        val ordinal = items.take(userIndex + 1)
+            .count { it.kind == "user" } - 1
+        val item = items[userIndex]
+        while (items.size > userIndex + 1) {
+            items.removeAt(items.size - 1)
+        }
+        val h = historyUserIndex(ordinal)
+        if (h >= 0) {
+            if (editedText != null) {
+                try {
+                    val obj = JSONObject(session.history[h])
+                    val content = obj.opt("content")
+                    if (content is JSONArray) {
+                        var replaced = false
+                        for (i in 0 until content.length()) {
+                            val part = content.optJSONObject(i)
+                            if (part != null &&
+                                part.optString("type") == "text") {
+                                part.put("text", editedText)
+                                replaced = true
+                                break
+                            }
+                        }
+                        if (!replaced) {
+                            val parts = JSONArray()
+                            parts.put(JSONObject()
+                                .put("type", "text")
+                                .put("text", editedText))
+                            for (i in 0 until content.length()) {
+                                parts.put(content.get(i))
+                            }
+                            obj.put("content", parts)
+                        }
+                    } else {
+                        obj.put("content", editedText)
+                    }
+                    session.history[h] = obj.toString()
+                } catch (e: Exception) {
+                    // History rusak: bangun ulang entri prompt ini.
+                    session.history[h] = JSONObject()
+                        .put("role", "user")
+                        .put("content", editedText).toString()
+                }
+            }
+            while (session.history.size > h + 1) {
+                session.history.removeAt(session.history.size - 1)
+            }
+        } else {
+            // Sesi lama tanpa entri history user yang cocok.
+            session.history.clear()
+            if (item.images.isEmpty()) {
+                session.history.add(JSONObject().put("role", "user")
+                    .put("content", item.text).toString())
+            } else {
+                val parts = JSONArray()
+                parts.put(JSONObject().put("type", "text")
+                    .put("text", item.text))
+                for (url in item.images) {
+                    parts.put(JSONObject().put("type", "image_url")
+                        .put("image_url",
+                            JSONObject().put("url", url)))
+                }
+                session.history.add(JSONObject().put("role", "user")
+                    .put("content", parts).toString())
+            }
+        }
+        persist()
+    }
+
+    // Coba lagi dari pesan user ini: prompt sama dikirim ulang,
+    // error/jawaban lama sesudahnya dibuang supaya tidak menumpuk.
+    fun retryFromUser(id: String) {
+        if (running || uploading) return
+        val idx = items.indexOfFirst {
+            it.id == id && it.kind == "user"
+        }
+        if (idx < 0) return
+        truncateToUser(idx, null)
+        launchAgentLoop()
+    }
+
+    // Tombol "Coba lagi" bubble error: prompt user terakhir
+    // sebelum error itu yang dikirim ulang.
+    fun retryError(id: String) {
+        if (running || uploading) return
+        val e = items.indexOfFirst {
+            it.id == id && it.kind == "error"
+        }
+        if (e < 0) return
+        val u = items.take(e).indexOfLast { it.kind == "user" }
+        if (u < 0) return
+        truncateToUser(u, null)
+        launchAgentLoop()
+    }
+
+    // Edit pesan user lalu kirim ulang: teks diganti, semua item
+    // sesudahnya dibuang, loop jalan dari prompt hasil edit.
+    // Lampiran gambar pesan lama tetap ikut.
+    fun editAndResend(id: String, newText: String) {
+        if (running || uploading) return
+        val idx = items.indexOfFirst {
+            it.id == id && it.kind == "user"
+        }
+        if (idx < 0) return
+        val text = newText.trim()
+        if (text.isEmpty() && items[idx].images.isEmpty()) return
+        truncateToUser(idx,
+            if (text.isEmpty()) items[idx].text else text)
+        launchAgentLoop()
+    }
+
     fun send(raw: String) {
         val trimmed = raw.trim()
         if ((trimmed.isEmpty() && attachments.isEmpty()) || running ||
@@ -1742,18 +1883,52 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                 val lastAssistant = items.indexOfLast {
                     it.kind == "assistant"
                 }
-                AIItemRow(items[idx],
+                val lastUser = items.indexOfLast {
+                    it.kind == "user"
+                }
+                val item = items[idx]
+                // Retry bubble error + edit prompt sebelumnya;
+                // edit bubble user dirinya sendiri.
+                val retry: (() -> Unit)? = if (item.kind == "error") {
+                    { retryError(item.id) }
+                } else null
+                val edit: (() -> Unit)? = when (item.kind) {
+                    "user" -> {
+                        {
+                            editText = item.text
+                            editTarget = item.id to item.text
+                        }
+                    }
+                    "error" -> {
+                        val u = items.take(idx)
+                            .indexOfLast { it.kind == "user" }
+                        if (u >= 0) {
+                            val target = items[u]
+                            {
+                                editText = target.text
+                                editTarget = target.id to target.text
+                            }
+                        } else null
+                    }
+                    else -> null
+                }
+                AIItemRow(item,
                     initiallyExpanded = idx == items.size - 1,
                     onFeedback = { value ->
-                        updateItemFeedback(items[idx].id, value)
+                        updateItemFeedback(item.id, value)
                     },
                     onReaction = { value ->
-                        updateItemReaction(items[idx].id, value)
+                        updateItemReaction(item.id, value)
                     },
                     onRegenerate = if (idx == lastAssistant &&
                         !running) {
                         { regenerate() }
-                    } else null)
+                    } else null,
+                    onRetry = retry,
+                    onEdit = edit,
+                    showEditIcon = item.kind == "user" &&
+                        idx == lastUser && !running,
+                    actionsEnabled = !running && !uploading)
             }
             if (streamingReasoning.isNotEmpty()) {
                 item(key = "streaming-reasoning") {
@@ -2055,6 +2230,47 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         )
     }
 
+    // Dialog edit pesan user: teks lama terisi, Kirim ulang
+    // mengganti pesan itu + membuang item sesudahnya, Batal aman.
+    editTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { editTarget = null },
+            title = { Text("Edit pesan") },
+            text = {
+                Column(verticalArrangement =
+                    Arrangement.spacedBy(10.dp)) {
+                    Text("Pesan hasil edit dikirim ulang; jawaban " +
+                        "dan error sesudah pesan ini dibuang. " +
+                        "Lampiran pesan lama tetap ikut.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme
+                            .onSurfaceVariant)
+                    OutlinedTextField(
+                        value = editText,
+                        onValueChange = { editText = it },
+                        minLines = 3,
+                        modifier = Modifier.fillMaxWidth())
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val edited = editText
+                        editTarget = null
+                        editAndResend(target.first, edited)
+                    },
+                    enabled = editText.isNotBlank() && !running) {
+                    Text("Kirim ulang")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editTarget = null }) {
+                    Text("Batal")
+                }
+            }
+        )
+    }
+
     when (dialog) {
         "model" -> AIModelPopup(settings, modelName, server?.name ?: "-",
             store.profiles, { picked ->
@@ -2204,7 +2420,11 @@ private fun AIItemRow(item: AIItem,
                       initiallyExpanded: Boolean = false,
                       onFeedback: (String) -> Unit = {},
                       onReaction: (String) -> Unit = {},
-                      onRegenerate: (() -> Unit)? = null) {
+                      onRegenerate: (() -> Unit)? = null,
+                      onRetry: (() -> Unit)? = null,
+                      onEdit: (() -> Unit)? = null,
+                      showEditIcon: Boolean = false,
+                      actionsEnabled: Boolean = true) {
     val rowContext = LocalContext.current
     var userMenu by remember(item.id) { mutableStateOf(false) }
     when (item.kind) {
@@ -2255,6 +2475,15 @@ private fun AIItemRow(item: AIItem,
                 }
                 DropdownMenu(expanded = userMenu,
                     onDismissRequest = { userMenu = false }) {
+                    if (onEdit != null) {
+                        DropdownMenuItem(
+                            text = { Text("Edit pesan") },
+                            enabled = actionsEnabled,
+                            onClick = {
+                                userMenu = false
+                                onEdit()
+                            })
+                    }
                     DropdownMenuItem(
                         text = { Text("Salin") },
                         onClick = {
@@ -2285,8 +2514,25 @@ private fun AIItemRow(item: AIItem,
                     }
                 }
                 }
-                if (item.reaction.isNotEmpty()) {
-                    AIReactionChip(item.reaction) { onReaction("") }
+                Row(verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement =
+                        Arrangement.spacedBy(6.dp)) {
+                    if (showEditIcon && onEdit != null) {
+                        IconButton(onClick = onEdit,
+                            enabled = actionsEnabled,
+                            modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Filled.Edit,
+                                contentDescription = "Edit pesan",
+                                tint = MaterialTheme.colorScheme
+                                    .onSurfaceVariant,
+                                modifier = Modifier.size(15.dp))
+                        }
+                    }
+                    if (item.reaction.isNotEmpty()) {
+                        AIReactionChip(item.reaction) {
+                            onReaction("")
+                        }
+                    }
                 }
             }
         }
@@ -2296,8 +2542,39 @@ private fun AIItemRow(item: AIItem,
         "error" -> Surface(shape = RoundedCornerShape(14.dp),
             color = Color(0xFFD64545).copy(alpha = 0.12f),
             modifier = Modifier.fillMaxWidth()) {
-            Text(item.text, color = Color(0xFFD64545),
-                modifier = Modifier.padding(11.dp))
+            Column(Modifier.padding(11.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Text(item.text, color = Color(0xFFD64545))
+                if (onRetry != null || onEdit != null) {
+                    Row(horizontalArrangement =
+                        Arrangement.spacedBy(8.dp),
+                        verticalAlignment =
+                            Alignment.CenterVertically) {
+                        if (onRetry != null) {
+                            Button(onClick = onRetry,
+                                enabled = actionsEnabled) {
+                                Icon(Icons.Filled.Refresh,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Coba lagi")
+                            }
+                        }
+                        if (onEdit != null) {
+                            TextButton(onClick = onEdit,
+                                enabled = actionsEnabled) {
+                                Icon(Icons.Filled.Edit,
+                                    contentDescription = null,
+                                    tint = Color(0xFFD64545),
+                                    modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Edit pesan",
+                                    color = Color(0xFFD64545))
+                            }
+                        }
+                    }
+                }
+            }
         }
         else -> Column(
             verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2565,6 +2842,17 @@ private fun AIAssistantActionBar(
                                 send, "Ekspor jawaban .md"))
                         }
                     })
+            }
+        }
+        // Ikon retry langsung, hanya jawaban AI terakhir
+        // (onRegenerate hanya terisi untuk itu).
+        if (onRegenerate != null) {
+            IconButton(onClick = onRegenerate,
+                modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Filled.Refresh,
+                    contentDescription =
+                        "Kirim ulang, buat ulang jawaban",
+                    tint = gray, modifier = Modifier.size(18.dp))
             }
         }
     }

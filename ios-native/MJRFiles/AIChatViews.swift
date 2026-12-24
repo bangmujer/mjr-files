@@ -483,6 +483,137 @@ final class AIChatEngine: ObservableObject {
         task = Task { await runLoop(server: server) }
     }
 
+    // Indeks entri user ke-`ordinal` (0-based) di history API.
+    // Urutan entri user di history sama dengan urutan item user
+    // di sesi (tiap send menambah tepat satu entri user).
+    private func historyUserIndex(ordinal: Int) -> Int? {
+        var seen = 0
+        for (i, raw) in session.historyJSON.enumerated() {
+            guard let data = raw.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(
+                    with: data) as? [String: Any],
+                  (obj["role"] as? String) == "user"
+            else { continue }
+            if seen == ordinal { return i }
+            seen += 1
+        }
+        return nil
+    }
+
+    // Potong sesi sampai item user di `itemIndex`: item sesudahnya
+    // (jawaban/reasoning/alat/error lama) dibuang, history API
+    // dipotong sampai entri user itu. Bila `editedText` diisi,
+    // teks item + content entri history diganti (bagian gambar
+    // lampiran di content dipertahankan).
+    private func truncateToUser(itemIndex: Int,
+                                editedText: String?) {
+        if let editedText {
+            session.items[itemIndex].text = editedText
+        }
+        let ordinal = session.items[...itemIndex]
+            .filter { $0.kind == "user" }.count - 1
+        let item = session.items[itemIndex]
+        session.items = Array(session.items[...itemIndex])
+        if let h = historyUserIndex(ordinal: ordinal) {
+            if let editedText,
+               let data = session.historyJSON[h].data(using: .utf8),
+               var obj = try? JSONSerialization.jsonObject(
+                with: data) as? [String: Any] {
+                if var parts = obj["content"] as? [[String: Any]] {
+                    if let t = parts.firstIndex(
+                        where: { ($0["type"] as? String) == "text" }) {
+                        parts[t]["text"] = editedText
+                    } else {
+                        parts.insert(
+                            ["type": "text", "text": editedText],
+                            at: 0)
+                    }
+                    obj["content"] = parts
+                } else {
+                    obj["content"] = editedText
+                }
+                if let out = try? JSONSerialization.data(
+                    withJSONObject: obj),
+                   let raw = String(data: out, encoding: .utf8) {
+                    session.historyJSON[h] = raw
+                }
+            }
+            session.historyJSON = Array(session.historyJSON[...h])
+        } else {
+            // Sesi lama tanpa entri history user yang cocok:
+            // bangun ulang entri prompt ini supaya loop jalan.
+            session.historyJSON = []
+            let images = item.images ?? []
+            if images.isEmpty {
+                appendHistory(["role": "user",
+                               "content": item.text])
+            } else {
+                var parts: [[String: Any]] = [
+                    ["type": "text", "text": item.text],
+                ]
+                for url in images {
+                    parts.append(["type": "image_url",
+                                  "image_url": ["url": url]])
+                }
+                appendHistory(["role": "user", "content": parts])
+            }
+        }
+        persist()
+    }
+
+    private func rerunFromUser(itemIndex: Int,
+                               editedText: String?,
+                               server: HostProfile?) {
+        truncateToUser(itemIndex: itemIndex,
+                       editedText: editedText)
+        thinking = true
+        task = Task { await runLoop(server: server) }
+    }
+
+    // Coba lagi dari pesan user ini: kirim ulang prompt yang sama,
+    // error/jawaban lama sesudahnya dibuang dulu supaya tidak
+    // menumpuk. Gagal lagi = satu bubble error baru saja.
+    func retryFromUser(id: String, server: HostProfile?) {
+        guard !isRunning,
+              let i = session.items.firstIndex(
+                where: { $0.id == id && $0.kind == "user" })
+        else { return }
+        rerunFromUser(itemIndex: i, editedText: nil,
+                      server: server)
+    }
+
+    // Tombol "Coba lagi" di bubble error: prompt user terakhir
+    // sebelum error itu yang dikirim ulang.
+    func retryError(id: String, server: HostProfile?) {
+        guard !isRunning,
+              let e = session.items.firstIndex(
+                where: { $0.id == id && $0.kind == "error" }),
+              let u = session.items[..<e].lastIndex(
+                where: { $0.kind == "user" })
+        else { return }
+        rerunFromUser(itemIndex: u, editedText: nil,
+                      server: server)
+    }
+
+    // Edit pesan user lalu kirim ulang: teks diganti, semua item
+    // sesudahnya dibuang, loop jalan dari prompt hasil edit.
+    // Lampiran gambar pesan lama tetap ikut.
+    func editAndResend(id: String, newText: String,
+                       server: HostProfile?) {
+        let text = newText.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        guard !isRunning,
+              let i = session.items.firstIndex(
+                where: { $0.id == id && $0.kind == "user" }),
+              !text.isEmpty
+                || !(session.items[i].images ?? []).isEmpty
+        else { return }
+        rerunFromUser(itemIndex: i,
+                      editedText: text.isEmpty
+                        ? session.items[i].text : text,
+                      server: server)
+    }
+
     private var task: Task<Void, Never>?
     private var approvalContinuation: CheckedContinuation<Bool, Never>?
 
@@ -1448,6 +1579,8 @@ struct AIChatView: View {
     @State var attachError: String = ""
     @State var uploading = false
     @State var pickerPresenter = TemplatePickerPresenter()
+    // Pesan user yang sedang diedit (sheet Edit pesan).
+    @State var editTarget: AIEditTarget? = nil
 
     init() {
         let last = AIStore.sessions.first
@@ -1532,6 +1665,16 @@ struct AIChatView: View {
         .sheet(isPresented: $showUsage) {
             AIUsageView(usage: engine.usage, all: engine.allUsage)
                 .presentationDetents([.medium])
+        }
+        .sheet(item: $editTarget) { target in
+            AIEditMessageSheet(initialText: target.text) { edited in
+                editTarget = nil
+                if let edited {
+                    engine.editAndResend(id: target.id,
+                                         newText: edited,
+                                         server: server)
+                }
+            }
         }
         .confirmationDialog(
             engine.pendingApproval?.tool == "web_search"
@@ -1681,6 +1824,10 @@ struct AIChatView: View {
         engine.session.items.lastIndex(where: { $0.kind == "assistant" })
     }
 
+    private var lastUserIndex: Int? {
+        engine.session.items.lastIndex(where: { $0.kind == "user" })
+    }
+
     // Baris pesan dibuat di fungsi bertipe eksplisit supaya closure
     // bar aksi dan ternary regenerate tidak diinferensi di dalam
     // ekspresi ForEach raksasa (timeout type-check run #294).
@@ -1697,11 +1844,38 @@ struct AIChatView: View {
         if offset == lastAssistantIndex && !engine.isRunning {
             regenerate = { engine.regenerate(server: server) }
         }
+        // Retry: bubble error kirim ulang prompt user sebelumnya;
+        // jawaban AI terakhir memakai regenerate (ikon retry di
+        // bar aksi). Edit: bubble user dirinya, bubble error
+        // mengedit prompt user sebelumnya.
+        var retry: (() -> Void)? = nil
+        var edit: (() -> Void)? = nil
+        if item.kind == "error" {
+            retry = { engine.retryError(id: item.id,
+                                         server: server) }
+            let items = engine.session.items
+            if offset < items.count,
+               let u = items[..<offset].lastIndex(
+                where: { $0.kind == "user" }) {
+                let target = AIEditTarget(id: items[u].id,
+                                          text: items[u].text)
+                edit = { editTarget = target }
+            }
+        } else if item.kind == "user" {
+            let target = AIEditTarget(id: item.id, text: item.text)
+            edit = { editTarget = target }
+        }
         return AIItemView(item: item,
                           initiallyExpanded: expanded,
                           onFeedback: feedback,
                           onReaction: reaction,
-                          onRegenerate: regenerate)
+                          onRegenerate: regenerate,
+                          onRetry: retry,
+                          onEdit: edit,
+                          showEditIcon: item.kind == "user"
+                            && offset == lastUserIndex
+                            && !engine.isRunning,
+                          actionsEnabled: !engine.isRunning)
     }
 
     private var messages: some View {
@@ -2199,6 +2373,14 @@ struct AIItemView: View {
     var onFeedback: (String?) -> Void = { _ in }
     var onReaction: (String?) -> Void = { _ in }
     var onRegenerate: (() -> Void)? = nil
+    // Coba lagi (bubble error) dan Edit pesan (bubble user /
+    // prompt sebelum error). showEditIcon = pensil kecil di
+    // bawah bubble user terakhir. actionsEnabled false saat
+    // streaming/loop berjalan.
+    var onRetry: (() -> Void)? = nil
+    var onEdit: (() -> Void)? = nil
+    var showEditIcon: Bool = false
+    var actionsEnabled: Bool = true
     @State var userExpanded: Bool
     // Init eksplisit WAJIB memuat semua parameter: init kustom di
     // badan struct menekan memberwise init, jadi parameter bar aksi
@@ -2208,12 +2390,20 @@ struct AIItemView: View {
     init(item: AIItem, initiallyExpanded: Bool = false,
          onFeedback: @escaping (String?) -> Void = { _ in },
          onReaction: @escaping (String?) -> Void = { _ in },
-         onRegenerate: (() -> Void)? = nil) {
+         onRegenerate: (() -> Void)? = nil,
+         onRetry: (() -> Void)? = nil,
+         onEdit: (() -> Void)? = nil,
+         showEditIcon: Bool = false,
+         actionsEnabled: Bool = true) {
         self.item = item
         self.initiallyExpanded = initiallyExpanded
         self.onFeedback = onFeedback
         self.onReaction = onReaction
         self.onRegenerate = onRegenerate
+        self.onRetry = onRetry
+        self.onEdit = onEdit
+        self.showEditIcon = showEditIcon
+        self.actionsEnabled = actionsEnabled
         _userExpanded = State(initialValue: initiallyExpanded)
     }
     private var userLong: Bool {
@@ -2286,6 +2476,13 @@ struct AIItemView: View {
                     .shadow(color: Color.blue.opacity(0.14),
                             radius: 8, x: 0, y: 3)
                     .contextMenu {
+                        if let onEdit {
+                            Button(action: onEdit) {
+                                Label("Edit pesan",
+                                      systemImage: "pencil")
+                            }
+                            .disabled(!actionsEnabled)
+                        }
                         Button {
                             UIPasteboard.general.string = item.text
                         } label: {
@@ -2309,9 +2506,22 @@ struct AIItemView: View {
                                   systemImage: "face.smiling")
                         }
                     }
-                    if let reaction = item.reaction {
-                        AIReactionChip(emoji: reaction) {
-                            onReaction(nil)
+                    HStack(spacing: 6) {
+                        if showEditIcon, let onEdit {
+                            Button(action: onEdit) {
+                                Image(systemName: "pencil")
+                                    .font(.caption)
+                                    .foregroundStyle(Color.secondary)
+                                    .frame(width: 28, height: 24)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Edit pesan")
+                        }
+                        if let reaction = item.reaction {
+                            AIReactionChip(emoji: reaction) {
+                                onReaction(nil)
+                            }
                         }
                     }
                 }
@@ -2320,13 +2530,54 @@ struct AIItemView: View {
 
     @ViewBuilder
     private var errorBubble: some View {
-            Text(item.text)
-                .font(.subheadline)
-                .foregroundStyle(Color.red)
-                .padding(11)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 14)
-                    .fill(Color.red.opacity(0.12)))
+            VStack(alignment: .leading, spacing: 9) {
+                Text(item.text)
+                    .font(.subheadline)
+                    .foregroundStyle(Color.red)
+                if onRetry != nil || onEdit != nil {
+                    HStack(spacing: 8) {
+                        if let onRetry {
+                            Button(action: onRetry) {
+                                Label("Coba lagi",
+                                      systemImage:
+                                        "arrow.clockwise")
+                                    .font(.subheadline
+                                        .weight(.semibold))
+                                    .padding(.horizontal, 13)
+                                    .padding(.vertical, 7)
+                                    .background(Capsule().fill(
+                                        Color.red.opacity(0.16)))
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(Color.red)
+                            .disabled(!actionsEnabled)
+                            .opacity(actionsEnabled ? 1 : 0.45)
+                        }
+                        if let onEdit {
+                            Button(action: onEdit) {
+                                Label("Edit pesan",
+                                      systemImage: "pencil")
+                                    .font(.subheadline
+                                        .weight(.semibold))
+                                    .padding(.horizontal, 13)
+                                    .padding(.vertical, 7)
+                                    .background(Capsule().stroke(
+                                        Color.red.opacity(0.45),
+                                        lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(Color.red)
+                            .disabled(!actionsEnabled)
+                            .opacity(actionsEnabled ? 1 : 0.45)
+                        }
+                        Spacer()
+                    }
+                }
+            }
+            .padding(11)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 14)
+                .fill(Color.red.opacity(0.12)))
     }
 
     @ViewBuilder
@@ -2352,6 +2603,64 @@ struct AIItemView: View {
 
 // Reaksi emoji yang bisa dipilih dari menu titik 3 / long-press.
 let aiReactionEmojis = ["👍", "❤️", "😂", "😮", "😢", "🔥"]
+
+// Target sheet Edit pesan: id item user + teks lamanya.
+struct AIEditTarget: Identifiable {
+    let id: String
+    let text: String
+}
+
+// Sheet edit pesan user: teks lama terisi, Kirim ulang mengganti
+// pesan itu dan membuang semua item sesudahnya (di engine),
+// Batal tidak mengubah apa pun.
+struct AIEditMessageSheet: View {
+    let initialText: String
+    var onDone: (String?) -> Void
+    @State var text: String = ""
+    @FocusState var focused: Bool
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Pesan hasil edit dikirim ulang; jawaban dan "
+                     + "error sesudah pesan ini dibuang. Lampiran "
+                     + "pesan lama tetap ikut.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                TextEditor(text: $text)
+                    .focused($focused)
+                    .frame(minHeight: 140)
+                    .padding(8)
+                    .background(RoundedRectangle(cornerRadius: 14)
+                        .fill(Color(.secondarySystemBackground)
+                            .opacity(0.7)))
+                    .overlay(RoundedRectangle(cornerRadius: 14)
+                        .stroke(Color.primary.opacity(0.12),
+                                lineWidth: 1))
+                Spacer()
+            }
+            .padding(16)
+            .navigationTitle("Edit pesan")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Batal") { onDone(nil) }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Kirim ulang") { onDone(text) }
+                        .fontWeight(.semibold)
+                        .disabled(text.trimmingCharacters(
+                            in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .onAppear {
+                text = initialText
+                focused = true
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
 
 // Chip reaksi terpasang di pesan; tap = hapus reaksi.
 struct AIReactionChip: View {
@@ -2484,6 +2793,9 @@ struct AIAssistantActionBar: View {
             speakerButton
             shareButton
             moreMenu
+            if onRegenerate != nil {
+                retryButton
+            }
             Spacer()
         }
         .sheet(item: $exportURL) { url in
@@ -2545,6 +2857,14 @@ struct AIAssistantActionBar: View {
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("Bagikan jawaban")
+    }
+
+    @ViewBuilder
+    private var retryButton: some View {
+            iconButton("arrow.clockwise",
+                       label: "Kirim ulang, buat ulang jawaban") {
+                onRegenerate?()
+            }
     }
 
     @ViewBuilder
