@@ -2,10 +2,16 @@
 
 ## Keputusan utama
 
-Aplikasi menyediakan **dua jalur koneksi** dan pengguna memilih saat
-masuk. Keduanya mengimplementasikan antarmuka `FileSource` yang sama
-(`app/lib/src/file_source.dart`), sehingga layar browser/editor tidak
-perlu tahu transport yang dipakai.
+Aplikasi native iOS (SwiftUI, `ios-native/`) dan Android
+(Kotlin/Compose, `android-native/`) menyediakan **dua jalur koneksi
+utama** ke server dan pengguna memilih profil saat masuk. Keduanya
+melewati abstraksi `Remote` yang sama di masing-masing platform,
+sehingga layar browser/editor tidak perlu tahu transport yang dipakai.
+Di samping itu ada profil panel hosting (cPanel, DirectAdmin, Plesk,
+FTP/FTPS, WebDAV, S3, Cloudflare) yang bicara langsung ke API
+provider masing-masing dari HP, dan AI Chat yang menjalankan alatnya
+lewat jalur shell profil terpilih (SSH atau `POST /api/exec` Backend
+API) dengan persetujuan per alat.
 
 ## Jalur 1 — Backend API (HTTPS)
 
@@ -21,7 +27,9 @@ App ──HTTPS──> Cloudflare Tunnel ──> backend/server.py (127.0.0.1:87
 - App menukar kode di `POST /api/pair` menjadi token perangkat acak.
   Server hanya menyimpan hash SHA-256 token di
   `~/.mjr-files/devices.json` (mode 600).
-- Semua endpoint `/api/*` lain wajib `Authorization: Bearer <token>`.
+- Semua endpoint `/api/*` lain wajib `Authorization: Bearer <token>`,
+  termasuk `POST /api/exec` (shell untuk app mode Backend API; respons
+  teks stdout+stderr diakhiri `[exit N]`, timeout + batas output).
 - Endpoint API tidak boleh ikut dilindungi Access (app tidak punya
   cookie Access); keamanannya bertumpu pada token perangkat. Di
   Cloudflare, buat Access application hanya untuk path `/pair`, atau
