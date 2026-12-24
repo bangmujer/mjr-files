@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import AVFoundation
 import PhotosUI
 import UniformTypeIdentifiers
 import WebKit
@@ -29,6 +30,10 @@ struct AIItem: Identifiable, Codable, Equatable {
     var state: String = "done"  // done | failed | cancelled
     // Gambar lampiran foto (data URL) supaya tampil di bubble user.
     var images: [String]? = nil
+    // Bar aksi jawaban AI: like | dislike (eksklusif) dan reaksi
+    // emoji pilihan user. Opsional supaya sesi lama tetap terbaca.
+    var feedback: String? = nil
+    var reaction: String? = nil
 }
 
 struct AISession: Identifiable, Codable, Equatable {
@@ -434,6 +439,48 @@ final class AIChatEngine: ObservableObject {
     func setSkillIds(_ ids: [String]) {
         session.skillIds = ids
         persist()
+    }
+
+    // Like/dislike eksklusif per pesan; tap yang sama = batal.
+    func setFeedback(id: String, _ value: String?) {
+        guard let i = session.items.firstIndex(
+            where: { $0.id == id }) else { return }
+        session.items[i].feedback = value
+        persist()
+    }
+
+    // Reaksi emoji per pesan; nil = hapus reaksi.
+    func setReaction(id: String, _ value: String?) {
+        guard let i = session.items.firstIndex(
+            where: { $0.id == id }) else { return }
+        session.items[i].reaction = value
+        persist()
+    }
+
+    // Buat ulang jawaban AI terakhir: buang item sesudah pesan
+    // user terakhir (jawaban/reasoning/kartu alat/error) dan
+    // potong history API sampai pesan user itu, lalu jalan lagi
+    // dari prompt yang sama.
+    func regenerate(server: HostProfile?) {
+        guard !isRunning,
+              let lastUser = session.items.lastIndex(
+                where: { $0.kind == "user" }),
+              session.items[lastUser...].contains(
+                where: { $0.kind == "assistant" })
+        else { return }
+        session.items = Array(session.items[...lastUser])
+        if let h = session.historyJSON.lastIndex(where: { raw in
+            guard let data = raw.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(
+                    with: data) as? [String: Any]
+            else { return false }
+            return (obj["role"] as? String) == "user"
+        }) {
+            session.historyJSON = Array(session.historyJSON[...h])
+        }
+        persist()
+        thinking = true
+        task = Task { await runLoop(server: server) }
     }
 
     private var task: Task<Void, Never>?
@@ -1630,6 +1677,10 @@ struct AIChatView: View {
                                    model: AIStore.model)
     }
 
+    private var lastAssistantIndex: Int? {
+        engine.session.items.lastIndex(where: { $0.kind == "assistant" })
+    }
+
     private var messages: some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -1648,7 +1699,20 @@ struct AIChatView: View {
                             item: pair.element,
                             initiallyExpanded:
                                 pair.offset
-                                == engine.session.items.count - 1)
+                                == engine.session.items.count - 1,
+                            onFeedback: { value in
+                                engine.setFeedback(
+                                    id: pair.element.id, value)
+                            },
+                            onReaction: { value in
+                                engine.setReaction(
+                                    id: pair.element.id, value)
+                            },
+                            onRegenerate:
+                                pair.offset == lastAssistantIndex
+                                    && !engine.isRunning
+                                ? { engine.regenerate(server: server) }
+                                : nil)
                     }
                     if let live = engine.liveTool {
                         AIToolCard(item: live,
@@ -2126,6 +2190,9 @@ struct AIItemView: View {
     @Environment(\.colorScheme) var colorScheme
     let item: AIItem
     var initiallyExpanded: Bool = false
+    var onFeedback: (String?) -> Void = { _ in }
+    var onReaction: (String?) -> Void = { _ in }
+    var onRegenerate: (() -> Void)? = nil
     @State var userExpanded: Bool
     init(item: AIItem, initiallyExpanded: Bool = false) {
         self.item = item
@@ -2186,6 +2253,35 @@ struct AIItemView: View {
                         in: RoundedRectangle(cornerRadius: 20))
                     .shadow(color: Color.blue.opacity(0.14),
                             radius: 8, x: 0, y: 3)
+                    .contextMenu {
+                        Button {
+                            UIPasteboard.general.string = item.text
+                        } label: {
+                            Label("Salin", systemImage: "doc.on.doc")
+                        }
+                        Menu {
+                            ForEach(aiReactionEmojis, id: \.self) { e in
+                                Button(e) {
+                                    onReaction(item.reaction == e
+                                               ? nil : e)
+                                }
+                            }
+                            if item.reaction != nil {
+                                Button("Hapus reaksi",
+                                       role: .destructive) {
+                                    onReaction(nil)
+                                }
+                            }
+                        } label: {
+                            Label("Reaksi emoji",
+                                  systemImage: "face.smiling")
+                        }
+                    }
+                    if let reaction = item.reaction {
+                        AIReactionChip(emoji: reaction) {
+                            onReaction(nil)
+                        }
+                    }
                 }
             }
         case "tool":
@@ -2202,12 +2298,260 @@ struct AIItemView: View {
                 .background(RoundedRectangle(cornerRadius: 14)
                     .fill(Color.red.opacity(0.12)))
         default:
-            AICollapsibleMarkdownView(
-                text: item.text,
-                initiallyExpanded: initiallyExpanded)
-                .foregroundStyle(Color.primary.opacity(0.92))
+            VStack(alignment: .leading, spacing: 6) {
+                AICollapsibleMarkdownView(
+                    text: item.text,
+                    initiallyExpanded: initiallyExpanded)
+                    .foregroundStyle(Color.primary.opacity(0.92))
+                if let reaction = item.reaction {
+                    AIReactionChip(emoji: reaction) {
+                        onReaction(nil)
+                    }
+                }
+                AIAssistantActionBar(
+                    item: item,
+                    onFeedback: onFeedback,
+                    onReaction: onReaction,
+                    onRegenerate: onRegenerate)
+            }
         }
     }
+}
+
+// Reaksi emoji yang bisa dipilih dari menu titik 3 / long-press.
+let aiReactionEmojis = ["👍", "❤️", "😂", "😮", "😢", "🔥"]
+
+// Chip reaksi terpasang di pesan; tap = hapus reaksi.
+struct AIReactionChip: View {
+    let emoji: String
+    var onTap: () -> Void
+    var body: some View {
+        Button(action: onTap) {
+            Text(emoji)
+                .font(.subheadline)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 3)
+                .background(Capsule().fill(
+                    Color(.secondarySystemBackground).opacity(0.9)))
+                .overlay(Capsule().stroke(
+                    Color.primary.opacity(0.12), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Reaksi \(emoji), ketuk untuk menghapus")
+    }
+}
+
+// Teks jawaban dibersihkan untuk dibacakan speaker: blok kode
+// diganti sebutan, simbol markdown/link dibuang, dipotong wajar.
+func aiSpeechText(_ markdown: String) -> String {
+    var text = markdown
+    // Blok kode ```...``` jangan dibacakan mentah.
+    while let open = text.range(of: "```") {
+        if let close = text.range(
+            of: "```", range: open.upperBound..<text.endIndex) {
+            text.replaceSubrange(
+                open.lowerBound..<close.upperBound,
+                with: " blok kode. ")
+        } else {
+            text.replaceSubrange(
+                open.lowerBound..<text.endIndex,
+                with: " blok kode. ")
+            break
+        }
+    }
+    // Gambar ![alt](url) -> alt; link [teks](url) -> teks.
+    text = text.replacingOccurrences(
+        of: "!\\[([^\\]]*)\\]\\([^)]*\\)", with: "$1",
+        options: .regularExpression)
+    text = text.replacingOccurrences(
+        of: "\\[([^\\]]*)\\]\\([^)]*\\)", with: "$1",
+        options: .regularExpression)
+    // Simbol markdown dan tabel.
+    for ch in ["#", "*", "_", "`", ">", "|", "~"] {
+        text = text.replacingOccurrences(of: ch, with: " ")
+    }
+    text = text.replacingOccurrences(
+        of: "\\s+", with: " ", options: .regularExpression)
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    return String(text.prefix(4000))
+}
+
+// Speaker TTS bawaan; satu suara pada satu waktu, tap lagi stop.
+@MainActor
+final class AISpeaker: NSObject, ObservableObject,
+    AVSpeechSynthesizerDelegate {
+    static let shared = AISpeaker()
+    @Published var speakingId: String? = nil
+    private let synth = AVSpeechSynthesizer()
+    override init() {
+        super.init()
+        synth.delegate = self
+    }
+    func toggle(id: String, markdown: String) {
+        if speakingId == id {
+            synth.stopSpeaking(at: .immediate)
+            speakingId = nil
+            return
+        }
+        synth.stopSpeaking(at: .immediate)
+        let utterance = AVSpeechUtterance(
+            string: aiSpeechText(markdown))
+        // Bahasa Indonesia bila suara tersedia, selain itu default.
+        if let voice = AVSpeechSynthesisVoice(language: "id-ID") {
+            utterance.voice = voice
+        }
+        speakingId = id
+        synth.speak(utterance)
+    }
+    nonisolated func speechSynthesizer(
+        _ synthesizer: AVSpeechSynthesizer,
+        didFinish utterance: AVSpeechUtterance) {
+        Task { @MainActor in self.speakingId = nil }
+    }
+    nonisolated func speechSynthesizer(
+        _ synthesizer: AVSpeechSynthesizer,
+        didCancel utterance: AVSpeechUtterance) {
+        Task { @MainActor in self.speakingId = nil }
+    }
+}
+
+// Bar aksi di bawah jawaban AI selesai, gaya ChatGPT: salin,
+// like/dislike, speaker, bagikan, titik 3 (reaksi emoji, buat
+// ulang, salin markdown, ekspor .md).
+struct AIAssistantActionBar: View {
+    let item: AIItem
+    var onFeedback: (String?) -> Void
+    var onReaction: (String?) -> Void
+    var onRegenerate: (() -> Void)? = nil
+    @State var copied = false
+    @State var exportURL: URL? = nil
+    @ObservedObject var speaker = AISpeaker.shared
+
+    private var speaking: Bool { speaker.speakingId == item.id }
+
+    private func iconButton(_ name: String, label: String,
+                            active: Bool = false,
+                            action: @escaping () -> Void)
+        -> some View {
+        Button(action: action) {
+            Image(systemName: name)
+                .font(.subheadline)
+                .foregroundStyle(active ? Color.blue : Color.secondary)
+                .frame(width: 32, height: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    var body: some View {
+        HStack(spacing: 2) {
+            iconButton(copied ? "checkmark" : "doc.on.doc",
+                       label: "Salin jawaban",
+                       active: copied) {
+                UIPasteboard.general.string = item.text
+                copied = true
+                DispatchQueue.main.asyncAfter(
+                    deadline: .now() + 1.6) { copied = false }
+            }
+            iconButton(item.feedback == "like"
+                       ? "hand.thumbsup.fill" : "hand.thumbsup",
+                       label: "Suka",
+                       active: item.feedback == "like") {
+                onFeedback(item.feedback == "like" ? nil : "like")
+            }
+            iconButton(item.feedback == "dislike"
+                       ? "hand.thumbsdown.fill" : "hand.thumbsdown",
+                       label: "Tidak suka",
+                       active: item.feedback == "dislike") {
+                onFeedback(item.feedback == "dislike"
+                           ? nil : "dislike")
+            }
+            iconButton(speaking ? "stop.circle.fill"
+                       : "speaker.wave.2",
+                       label: speaking ? "Berhenti membaca"
+                       : "Dengarkan jawaban",
+                       active: speaking) {
+                speaker.toggle(id: item.id, markdown: item.text)
+            }
+            ShareLink(item: item.text) {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.subheadline)
+                    .foregroundStyle(Color.secondary)
+                    .frame(width: 32, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Bagikan jawaban")
+            Menu {
+                Menu {
+                    ForEach(aiReactionEmojis, id: \.self) { e in
+                        Button {
+                            onReaction(item.reaction == e ? nil : e)
+                        } label: {
+                            if item.reaction == e {
+                                Label(e, systemImage: "checkmark")
+                            } else {
+                                Text(e)
+                            }
+                        }
+                    }
+                    if item.reaction != nil {
+                        Button("Hapus reaksi", role: .destructive) {
+                            onReaction(nil)
+                        }
+                    }
+                } label: {
+                    Label("Reaksi emoji", systemImage: "face.smiling")
+                }
+                if let onRegenerate {
+                    Button(action: onRegenerate) {
+                        Label("Buat ulang jawaban",
+                              systemImage: "arrow.clockwise")
+                    }
+                }
+                Button {
+                    UIPasteboard.general.string = item.text
+                    copied = true
+                    DispatchQueue.main.asyncAfter(
+                        deadline: .now() + 1.6) { copied = false }
+                } label: {
+                    Label("Salin markdown",
+                          systemImage: "doc.on.doc")
+                }
+                Button {
+                    let url = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("jawaban-ai.md")
+                    try? item.text.write(to: url, atomically: true,
+                                         encoding: .utf8)
+                    exportURL = url
+                } label: {
+                    Label("Ekspor .md", systemImage: "doc.text")
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.subheadline)
+                    .foregroundStyle(Color.secondary)
+                    .frame(width: 32, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Menu jawaban")
+            Spacer()
+        }
+        .sheet(item: $exportURL) { url in
+            AIShareSheet(url: url)
+        }
+    }
+}
+
+struct AIShareSheet: UIViewControllerRepresentable {
+    let url: URL
+    func makeUIViewController(context: Context)
+        -> UIActivityViewController {
+        UIActivityViewController(activityItems: [url],
+                                 applicationActivities: nil)
+    }
+    func updateUIViewController(
+        _ controller: UIActivityViewController, context: Context) {}
 }
 
 // Reasoning model: pill ringkas abu terlipat default

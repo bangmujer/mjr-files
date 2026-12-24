@@ -4,10 +4,13 @@ import android.content.ContentValues
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.util.Base64
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -24,6 +27,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -66,6 +71,13 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.ThumbDown
+import androidx.compose.material.icons.filled.ThumbUp
+import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.outlined.ThumbDown
+import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -116,7 +128,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import androidx.core.content.FileProvider
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.Locale
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
@@ -136,7 +151,11 @@ data class AIItem(
     val duration: Double = 0.0,
     val state: String = "done",
     // Gambar lampiran foto (data URL) tampil di bubble user.
-    val images: List<String> = emptyList()
+    val images: List<String> = emptyList(),
+    // Bar aksi jawaban AI: "like" | "dislike" | "" (eksklusif)
+    // dan reaksi emoji pilihan user ("" = tidak ada).
+    val feedback: String = "",
+    val reaction: String = ""
 )
 
 data class AISession(
@@ -251,7 +270,9 @@ class AISettings(private val store: AppStore) {
                         it.optString("text"),
                         it.optString("script"), it.optString("output"),
                         it.optDouble("duration", 0.0),
-                        it.optString("state", "done"), imgs))
+                        it.optString("state", "done"), imgs,
+                        it.optString("feedback"),
+                        it.optString("reaction")))
                 }
                 val history = o.optJSONArray("history") ?: JSONArray()
                 for (j in 0 until history.length()) {
@@ -287,6 +308,8 @@ class AISettings(private val store: AppStore) {
                     .put("text", it.text)
                     .put("script", it.script).put("output", it.output)
                     .put("duration", it.duration).put("state", it.state)
+                    .put("feedback", it.feedback)
+                    .put("reaction", it.reaction)
                 if (it.images.isNotEmpty()) {
                     val imgs = JSONArray()
                     for (img in it.images) imgs.put(img)
@@ -1082,6 +1105,21 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         settings.saveSessions(sessions)
     }
 
+    // Like/dislike + reaksi emoji per pesan, tersimpan di sesi.
+    fun updateItemFeedback(id: String, feedback: String) {
+        val idx = items.indexOfFirst { it.id == id }
+        if (idx < 0) return
+        items[idx] = items[idx].copy(feedback = feedback)
+        persist()
+    }
+
+    fun updateItemReaction(id: String, reaction: String) {
+        val idx = items.indexOfFirst { it.id == id }
+        if (idx < 0) return
+        items[idx] = items[idx].copy(reaction = reaction)
+        persist()
+    }
+
     fun loadSession(picked: AISession) {
         session = picked
         items.clear(); items.addAll(picked.items)
@@ -1135,88 +1173,11 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         return text
     }
 
-    fun send(raw: String) {
-        val trimmed = raw.trim()
-        if ((trimmed.isEmpty() && attachments.isEmpty()) || running ||
-            uploading) return
-        val pending = attachments.toList()
-        val text = trimmed.ifEmpty { "Lihat lampiran ini." }
-        when (if (pending.isEmpty()) text.lowercase() else "") {
-            "/new" -> {
-                loadSession(AISession(serverId = server?.id ?: "",
-                    serverName = server?.name ?: "", model = settings.model))
-                return
-            }
-            "/plan" -> { planMode = !planMode; return }
-            "/model" -> { dialog = "model"; return }
-            "/skills" -> { dialog = "skills"; return }
-            "/usage" -> { dialog = "usage"; return }
-        }
-        if (pending.isNotEmpty() && server == null) {
-            attachError = "Pilih server target dulu dari chip di bawah " +
-                "composer, lampiran diupload ke AI workdir server itu."
-            return
-        }
-        if (items.isEmpty()) session.title = text.take(48)
-        session.serverId = server?.id ?: ""
-        session.serverName = server?.name ?: ""
-        session.model = settings.model
+    // Loop agen dipisah dari send() supaya Buat ulang jawaban
+    // bisa menjalankannya lagi dari prompt user terakhir.
+    fun launchAgentLoop() {
         job = scope.launch {
             try {
-                // Upload lampiran ke AI workdir server target dulu;
-                // gagal = pesan tidak dikirim, lampiran tetap di composer.
-                val uploaded = mutableListOf<Triple<String, String, String>>()
-                if (pending.isNotEmpty()) {
-                    uploading = true
-                    try {
-                        val remote = Remote(server!!, store)
-                        remote.run("mkdir -p /home/hatch/workspace/ai-workdir")
-                        for (att in pending) {
-                            val name = aiWorkdirName(att.name)
-                            val path = "/home/hatch/workspace/ai-workdir/$name"
-                            remote.upload(att.data, path)
-                            val dataUrl = if (att.kind == "photo") {
-                                "data:${att.mime};base64," + Base64.encodeToString(
-                                    att.data, Base64.NO_WRAP)
-                            } else ""
-                            uploaded.add(Triple(name, path, dataUrl))
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        attachError = "Upload lampiran ke AI workdir " +
-                            "gagal: ${e.message}. Lampiran tetap di " +
-                            "composer, coba lagi."
-                        return@launch
-                    } finally {
-                        uploading = false
-                    }
-                    attachments.clear()
-                }
-                var display = text
-                if (uploaded.isNotEmpty()) {
-                    display += "\n\nLampiran di AI workdir:" +
-                        uploaded.joinToString("") { "\n- ${it.second}" }
-                }
-                val images = uploaded.map { it.third }.filter { it.isNotEmpty() }
-                items.add(AIItem(kind = "user", text = display,
-                    images = images))
-                if (images.isEmpty()) {
-                    session.history.add(JSONObject().put("role", "user")
-                        .put("content", display).toString())
-                } else {
-                    val parts = JSONArray()
-                    parts.put(JSONObject().put("type", "text")
-                        .put("text", display))
-                    for (url in images) {
-                        parts.put(JSONObject().put("type", "image_url")
-                            .put("image_url",
-                                JSONObject().put("url", url)))
-                    }
-                    session.history.add(JSONObject().put("role", "user")
-                        .put("content", parts).toString())
-                }
-                persist()
                 val key = settings.apiKey.trim()
                 if (key.isEmpty()) {
                     items.add(AIItem(kind = "error", text = "API Key belum " +
@@ -1550,6 +1511,126 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         }
     }
 
+
+
+    // Buat ulang jawaban AI terakhir: buang item sesudah pesan
+    // user terakhir dan potong history API sampai pesan user
+    // itu, lalu jalankan loop lagi dari prompt yang sama.
+    fun regenerate() {
+        if (running || uploading) return
+        val lastUser = items.indexOfLast { it.kind == "user" }
+        if (lastUser < 0) return
+        if (items.drop(lastUser).none { it.kind == "assistant" }) return
+        while (items.size > lastUser + 1) {
+            items.removeAt(items.size - 1)
+        }
+        val lastUserHistory = session.history.indexOfLast { raw ->
+            try {
+                JSONObject(raw).optString("role") == "user"
+            } catch (e: Exception) { false }
+        }
+        if (lastUserHistory >= 0) {
+            while (session.history.size > lastUserHistory + 1) {
+                session.history.removeAt(session.history.size - 1)
+            }
+        }
+        persist()
+        launchAgentLoop()
+    }
+
+    fun send(raw: String) {
+        val trimmed = raw.trim()
+        if ((trimmed.isEmpty() && attachments.isEmpty()) || running ||
+            uploading) return
+        val pending = attachments.toList()
+        val text = trimmed.ifEmpty { "Lihat lampiran ini." }
+        when (if (pending.isEmpty()) text.lowercase() else "") {
+            "/new" -> {
+                loadSession(AISession(serverId = server?.id ?: "",
+                    serverName = server?.name ?: "", model = settings.model))
+                return
+            }
+            "/plan" -> { planMode = !planMode; return }
+            "/model" -> { dialog = "model"; return }
+            "/skills" -> { dialog = "skills"; return }
+            "/usage" -> { dialog = "usage"; return }
+        }
+        if (pending.isNotEmpty() && server == null) {
+            attachError = "Pilih server target dulu dari chip di bawah " +
+                "composer, lampiran diupload ke AI workdir server itu."
+            return
+        }
+        if (items.isEmpty()) session.title = text.take(48)
+        session.serverId = server?.id ?: ""
+        session.serverName = server?.name ?: ""
+        session.model = settings.model
+        job = scope.launch {
+            try {
+                // Upload lampiran ke AI workdir server target dulu;
+                // gagal = pesan tidak dikirim, lampiran tetap di composer.
+                val uploaded = mutableListOf<Triple<String, String, String>>()
+                if (pending.isNotEmpty()) {
+                    uploading = true
+                    try {
+                        val remote = Remote(server!!, store)
+                        remote.run("mkdir -p /home/hatch/workspace/ai-workdir")
+                        for (att in pending) {
+                            val name = aiWorkdirName(att.name)
+                            val path = "/home/hatch/workspace/ai-workdir/$name"
+                            remote.upload(att.data, path)
+                            val dataUrl = if (att.kind == "photo") {
+                                "data:${att.mime};base64," + Base64.encodeToString(
+                                    att.data, Base64.NO_WRAP)
+                            } else ""
+                            uploaded.add(Triple(name, path, dataUrl))
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        attachError = "Upload lampiran ke AI workdir " +
+                            "gagal: ${e.message}. Lampiran tetap di " +
+                            "composer, coba lagi."
+                        return@launch
+                    } finally {
+                        uploading = false
+                    }
+                    attachments.clear()
+                }
+                var display = text
+                if (uploaded.isNotEmpty()) {
+                    display += "\n\nLampiran di AI workdir:" +
+                        uploaded.joinToString("") { "\n- ${it.second}" }
+                }
+                val images = uploaded.map { it.third }.filter { it.isNotEmpty() }
+                items.add(AIItem(kind = "user", text = display,
+                    images = images))
+                if (images.isEmpty()) {
+                    session.history.add(JSONObject().put("role", "user")
+                        .put("content", display).toString())
+                } else {
+                    val parts = JSONArray()
+                    parts.put(JSONObject().put("type", "text")
+                        .put("text", display))
+                    for (url in images) {
+                        parts.put(JSONObject().put("type", "image_url")
+                            .put("image_url",
+                                JSONObject().put("url", url)))
+                    }
+                    session.history.add(JSONObject().put("role", "user")
+                        .put("content", parts).toString())
+                }
+                persist()
+                launchAgentLoop()
+            } catch (e: CancellationException) {
+                // Upload dibatalkan user.
+            } catch (e: Exception) {
+                attachError = "Error: ${e.message}"
+            } finally {
+                uploading = false
+            }
+        }
+    }
+
     val darkTheme = isSystemInDarkTheme()
     MaterialTheme(colorScheme = if (darkTheme) darkColorScheme(
         primary = Color(0xFF6FB1F0),
@@ -1658,8 +1739,21 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                 }
             }
             items(items.size, key = { items[it].id }) { idx ->
+                val lastAssistant = items.indexOfLast {
+                    it.kind == "assistant"
+                }
                 AIItemRow(items[idx],
-                    initiallyExpanded = idx == items.size - 1)
+                    initiallyExpanded = idx == items.size - 1,
+                    onFeedback = { value ->
+                        updateItemFeedback(items[idx].id, value)
+                    },
+                    onReaction = { value ->
+                        updateItemReaction(items[idx].id, value)
+                    },
+                    onRegenerate = if (idx == lastAssistant &&
+                        !running) {
+                        { regenerate() }
+                    } else null)
             }
             if (streamingReasoning.isNotEmpty()) {
                 item(key = "streaming-reasoning") {
@@ -2104,9 +2198,15 @@ private fun AIChip(text: String, active: Boolean = false,
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AIItemRow(item: AIItem,
-                      initiallyExpanded: Boolean = false) {
+                      initiallyExpanded: Boolean = false,
+                      onFeedback: (String) -> Unit = {},
+                      onReaction: (String) -> Unit = {},
+                      onRegenerate: (() -> Unit)? = null) {
+    val rowContext = LocalContext.current
+    var userMenu by remember(item.id) { mutableStateOf(false) }
     when (item.kind) {
         "user" -> Row(Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.End) {
@@ -2115,10 +2215,14 @@ private fun AIItemRow(item: AIItem,
                 for (url in item.images) {
                     AIChatImageView(url, "Lampiran")
                 }
+                Box {
                 Surface(shape = RoundedCornerShape(20.dp),
                     color = if (isSystemInDarkTheme())
                         Color(0xFF1D3A5F) else Color(0xFFCFE4FD),
-                    shadowElevation = 3.dp) {
+                    shadowElevation = 3.dp,
+                    modifier = Modifier.combinedClickable(
+                        onClick = {},
+                        onLongClick = { userMenu = true })) {
                     val userLong = item.text.length > 900 ||
                         item.text.count { it == '\n' } >= 12
                     var userExpanded by remember(item.id) {
@@ -2149,6 +2253,41 @@ private fun AIItemRow(item: AIItem,
                         }
                     }
                 }
+                DropdownMenu(expanded = userMenu,
+                    onDismissRequest = { userMenu = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Salin") },
+                        onClick = {
+                            userMenu = false
+                            val cm = rowContext.getSystemService(
+                                Context.CLIPBOARD_SERVICE)
+                                as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText(
+                                "pesan", item.text))
+                        })
+                    for (emoji in AI_REACTION_EMOJIS) {
+                        DropdownMenuItem(
+                            text = { Text("Reaksi $emoji") },
+                            onClick = {
+                                userMenu = false
+                                onReaction(
+                                    if (item.reaction == emoji) ""
+                                    else emoji)
+                            })
+                    }
+                    if (item.reaction.isNotEmpty()) {
+                        DropdownMenuItem(
+                            text = { Text("Hapus reaksi") },
+                            onClick = {
+                                userMenu = false
+                                onReaction("")
+                            })
+                    }
+                }
+                }
+                if (item.reaction.isNotEmpty()) {
+                    AIReactionChip(item.reaction) { onReaction("") }
+                }
             }
         }
         "tool" -> AIToolCard(item, "")
@@ -2160,8 +2299,274 @@ private fun AIItemRow(item: AIItem,
             Text(item.text, color = Color(0xFFD64545),
                 modifier = Modifier.padding(11.dp))
         }
-        else -> AICollapsibleMarkdownView(item.text,
-            initiallyExpanded = initiallyExpanded)
+        else -> Column(
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            AICollapsibleMarkdownView(item.text,
+                initiallyExpanded = initiallyExpanded)
+            if (item.reaction.isNotEmpty()) {
+                AIReactionChip(item.reaction) { onReaction("") }
+            }
+            AIAssistantActionBar(item, onFeedback, onReaction,
+                onRegenerate)
+        }
+    }
+}
+
+// Reaksi emoji yang bisa dipilih dari menu titik 3 / long-press.
+val AI_REACTION_EMOJIS = listOf("👍", "❤️", "😂", "😮", "😢", "🔥")
+
+// Chip reaksi terpasang di pesan; tap = hapus reaksi.
+@Composable
+private fun AIReactionChip(emoji: String, onTap: () -> Unit) {
+    Surface(shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.surfaceVariant
+            .copy(alpha = 0.9f),
+        modifier = Modifier.clickable { onTap() }) {
+        Text(emoji, modifier = Modifier.padding(
+            horizontal = 9.dp, vertical = 3.dp))
+    }
+}
+
+// Teks jawaban dibersihkan untuk dibacakan speaker: blok kode
+// diganti sebutan, simbol markdown/link dibuang, dipotong wajar.
+fun aiSpeechText(markdown: String): String {
+    var text = markdown
+    while (true) {
+        val open = text.indexOf("```")
+        if (open < 0) break
+        val close = text.indexOf("```", open + 3)
+        text = if (close < 0) {
+            text.substring(0, open) + " blok kode. "
+        } else {
+            text.substring(0, open) + " blok kode. " +
+                text.substring(close + 3)
+        }
+        if (close < 0) break
+    }
+    text = text.replace(Regex("!\\[([^\\]]*)\\]\\([^)]*\\)"), "$1")
+    text = text.replace(Regex("\\[([^\\]]*)\\]\\([^)]*\\)"), "$1")
+    for (ch in listOf("#", "*", "_", "`", ">", "|", "~")) {
+        text = text.replace(ch, " ")
+    }
+    text = text.replace(Regex("\\s+"), " ").trim()
+    return text.take(4000)
+}
+
+// Speaker TTS bawaan; satu suara pada satu waktu, tap lagi stop.
+object AISpeaker {
+    var speakingId by mutableStateOf<String?>(null)
+    private var tts: TextToSpeech? = null
+    private var ready = false
+
+    fun toggle(context: Context, id: String, markdown: String) {
+        if (speakingId == id) {
+            tts?.stop()
+            speakingId = null
+            return
+        }
+        val speakNow = {
+            val engine = tts
+            if (engine != null && ready) {
+                // Bahasa Indonesia bila tersedia, selain itu default.
+                val idLocale = Locale("id", "ID")
+                if (engine.isLanguageAvailable(idLocale) >=
+                    TextToSpeech.LANG_AVAILABLE) {
+                    engine.language = idLocale
+                }
+                speakingId = id
+                engine.speak(aiSpeechText(markdown),
+                    TextToSpeech.QUEUE_FLUSH, null, id)
+            }
+        }
+        if (tts == null) {
+            tts = TextToSpeech(context.applicationContext) { status ->
+                ready = status == TextToSpeech.SUCCESS
+                if (ready) {
+                    tts?.setOnUtteranceProgressListener(
+                        object : UtteranceProgressListener() {
+                            override fun onStart(utteranceId: String?) {}
+                            override fun onDone(utteranceId: String?) {
+                                speakingId = null
+                            }
+                            @Deprecated("deprecated")
+                            override fun onError(utteranceId: String?) {
+                                speakingId = null
+                            }
+                        })
+                    speakNow()
+                }
+            }
+        } else {
+            tts?.stop()
+            speakNow()
+        }
+    }
+}
+
+// Bar aksi di bawah jawaban AI selesai, gaya ChatGPT: salin,
+// like/dislike, speaker, bagikan, titik 3 (reaksi emoji, buat
+// ulang, salin markdown, ekspor .md).
+@Composable
+private fun AIAssistantActionBar(
+    item: AIItem,
+    onFeedback: (String) -> Unit,
+    onReaction: (String) -> Unit,
+    onRegenerate: (() -> Unit)?
+) {
+    val context = LocalContext.current
+    var copied by remember(item.id) { mutableStateOf(false) }
+    var menuOpen by remember(item.id) { mutableStateOf(false) }
+    val gray = MaterialTheme.colorScheme.onSurfaceVariant
+    val blue = MaterialTheme.colorScheme.primary
+    fun copyText() {
+        val cm = context.getSystemService(
+            Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("jawaban", item.text))
+        copied = true
+    }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1600)
+            copied = false
+        }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = { copyText() },
+            modifier = Modifier.size(32.dp)) {
+            Icon(if (copied) Icons.Filled.Check
+                 else Icons.Filled.ContentCopy,
+                contentDescription = "Salin jawaban",
+                tint = if (copied) blue else gray,
+                modifier = Modifier.size(18.dp))
+        }
+        IconButton(
+            onClick = {
+                onFeedback(if (item.feedback == "like") "" else "like")
+            },
+            modifier = Modifier.size(32.dp)) {
+            Icon(if (item.feedback == "like") Icons.Filled.ThumbUp
+                 else Icons.Outlined.ThumbUp,
+                contentDescription = "Suka",
+                tint = if (item.feedback == "like") blue else gray,
+                modifier = Modifier.size(18.dp))
+        }
+        IconButton(
+            onClick = {
+                onFeedback(
+                    if (item.feedback == "dislike") "" else "dislike")
+            },
+            modifier = Modifier.size(32.dp)) {
+            Icon(if (item.feedback == "dislike")
+                     Icons.Filled.ThumbDown
+                 else Icons.Outlined.ThumbDown,
+                contentDescription = "Tidak suka",
+                tint = if (item.feedback == "dislike") blue else gray,
+                modifier = Modifier.size(18.dp))
+        }
+        val speaking = AISpeaker.speakingId == item.id
+        IconButton(
+            onClick = { AISpeaker.toggle(context, item.id, item.text) },
+            modifier = Modifier.size(32.dp)) {
+            Icon(if (speaking) Icons.Filled.Stop
+                 else Icons.Filled.VolumeUp,
+                contentDescription = if (speaking)
+                    "Berhenti membaca" else "Dengarkan jawaban",
+                tint = if (speaking) blue else gray,
+                modifier = Modifier.size(18.dp))
+        }
+        IconButton(
+            onClick = {
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, item.text)
+                }
+                context.startActivity(
+                    Intent.createChooser(send, "Bagikan jawaban"))
+            },
+            modifier = Modifier.size(32.dp)) {
+            Icon(Icons.Filled.Share,
+                contentDescription = "Bagikan jawaban",
+                tint = gray, modifier = Modifier.size(18.dp))
+        }
+        Box {
+            IconButton(onClick = { menuOpen = true },
+                modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Filled.MoreHoriz,
+                    contentDescription = "Menu jawaban",
+                    tint = gray, modifier = Modifier.size(18.dp))
+            }
+            DropdownMenu(expanded = menuOpen,
+                onDismissRequest = { menuOpen = false }) {
+                for (emoji in AI_REACTION_EMOJIS) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(if (item.reaction == emoji)
+                                "Reaksi $emoji ✓" else "Reaksi $emoji")
+                        },
+                        onClick = {
+                            menuOpen = false
+                            onReaction(
+                                if (item.reaction == emoji) ""
+                                else emoji)
+                        })
+                }
+                if (item.reaction.isNotEmpty()) {
+                    DropdownMenuItem(
+                        text = { Text("Hapus reaksi") },
+                        onClick = {
+                            menuOpen = false
+                            onReaction("")
+                        })
+                }
+                HorizontalDivider()
+                if (onRegenerate != null) {
+                    DropdownMenuItem(
+                        text = { Text("Buat ulang jawaban") },
+                        onClick = {
+                            menuOpen = false
+                            onRegenerate()
+                        })
+                }
+                DropdownMenuItem(
+                    text = { Text("Salin markdown") },
+                    onClick = {
+                        menuOpen = false
+                        copyText()
+                    })
+                DropdownMenuItem(
+                    text = { Text("Ekspor .md") },
+                    onClick = {
+                        menuOpen = false
+                        try {
+                            val file = File(context.cacheDir,
+                                "jawaban-ai.md")
+                            file.writeText(item.text)
+                            val uri = FileProvider.getUriForFile(
+                                context,
+                                context.packageName + ".fileprovider",
+                                file)
+                            val send = Intent(Intent.ACTION_SEND)
+                                .apply {
+                                    type = "text/markdown"
+                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                    addFlags(Intent
+                                        .FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                            context.startActivity(Intent.createChooser(
+                                send, "Ekspor jawaban .md"))
+                        } catch (e: Exception) {
+                            // FileProvider belum siap: bagikan teks.
+                            val send = Intent(Intent.ACTION_SEND)
+                                .apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, item.text)
+                                }
+                            context.startActivity(Intent.createChooser(
+                                send, "Ekspor jawaban .md"))
+                        }
+                    })
+            }
+        }
     }
 }
 
