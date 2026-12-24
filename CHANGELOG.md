@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.3.52
+
+- Fix compile iOS run #294 (APK sudah sukses), tanpa ubah perilaku bar aksi: `AIItemView` punya init kustom `init(item:initiallyExpanded:)` di badan struct yang menekan memberwise init, padahal call site bar aksi v0.3.51 mengirim `onFeedback`/`onReaction`/`onRegenerate` — tidak ada init yang cocok sehingga compiler timeout "unable to type-check this expression in reasonable time" di call `AIItemView(`. Init eksplisit sekarang memuat semua parameter bertipe jelas; body `AIItemView` dipecah jadi `userBubble`/`errorBubble`/`assistantBubble`, body `AIAssistantActionBar` dipecah per tombol (salin/like/dislike/speaker/bagikan/menu titik 3), dan baris pesan dibuat lewat `itemRow(offset:item:)` dengan closure bertipe eksplisit (ternary regenerate diganti if). Perilaku salin/like/dislike/speaker/bagikan/titik 3/reaksi emoji sama persis.
+
 ## Backend (belum rilis app)
 
 - Tambah endpoint `POST /api/exec` di `backend/server.py`: app mode Backend API selama ini memanggil endpoint ini untuk run_script/execRemote (body JSON `{"command": ...}`, header `Authorization: Bearer <token pairing>`), tapi backend belum punya route-nya sehingga balas 404 "endpoint tidak ditemukan". Sekarang perintah dijalankan `/bin/sh -c` dengan timeout default 120 detik (bisa diminta sampai 600), respons teks mentah stdout+stderr gabungan diakhiri baris `[exit N]` persis format jalur SSH (app mencari marker seperti MJR_PATCH_OK/MJR_PATHCHECK di dalamnya, jadi tidak dibungkus JSON), output dibatasi 2 MB (kepala+ekor disimpan), timeout membunuh process group dan balas `[exit 124]`. Auth sama seperti `/api/*` lain: tanpa token perangkat yang sah ditolak 401. App tidak berubah, jadi tidak ada bump versi.
