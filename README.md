@@ -1,14 +1,19 @@
+<div align="center">
+  
+  <img src="ios-native/MJRFiles/Assets.xcassets/AppIcon.appiconset/Icon-App-1024x1024@1x.png" alt="MJR Files icon" width="160">
+  
 # MJR Files
 
-<img src="ios-native/MJRFiles/Assets.xcassets/AppIcon.appiconset/Icon-App-1024x1024@1x.png" alt="MJR Files icon" width="96">
 
 **File manager, terminal, panel hosting, dan AI agent untuk server kamu — native iOS dan Android, tanpa akun perantara.**
 
-[![Latest release](https://img.shields.io/github/v/release/bangmujer/mjr-files)](https://github.com/bangmujer/mjr-files/releases)
+[![release](https://img.shields.io/github/v/release/bangmujer/mjr-files?label=release&color=orange)](https://github.com/bangmujer/mjr-files/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![iOS 17.0 or later](https://img.shields.io/badge/iOS-17.0%2B-black?logo=apple&logoColor=white)
 ![Android 8.0 or later](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white)
 [![Build](https://github.com/bangmujer/mjr-files/actions/workflows/build.yml/badge.svg)](https://github.com/bangmujer/mjr-files/actions/workflows/build.yml)
+
+</div>
 
 MJR Files adalah aplikasi native (SwiftUI di iOS, Kotlin/Compose di Android) untuk mengelola server dari HP: browse dan edit file lewat SFTP/SSH atau Backend API, terminal PTY, metrics dan container, panel hosting (cPanel, DirectAdmin, Plesk, FTP, WebDAV, S3, Cloudflare), perpustakaan script multi-server, dan AI Chat agent yang bisa menjalankan perintah di server pilihanmu dengan persetujuan per alat. Semua kredensial tersimpan di perangkat (Keychain iOS / EncryptedSharedPreferences Android) dan hanya dikirim ke server tujuanmu sendiri.
 
@@ -71,13 +76,13 @@ Unduh dari [halaman releases](https://github.com/bangmujer/mjr-files/releases):
 - **iOS** — `MJR-Files.ipa` (unsigned), pasang dengan **TrollStore** bila mendukung, atau AltStore/Sideloadly/ESign. Bukan App Store, tanpa akun developer berbayar.
 
   ```bash
-  curl -L -o MJR-Files.ipa https://github.com/bangmujer/mjr-files/releases/download/v0.3.56/MJR-Files.ipa
+  curl -L -o MJR-Files.ipa https://github.com/bangmujer/mjr-files/releases/latest/download/MJR-Files.ipa
   ```
 
 - **Android** — `MJR-Files.apk`, pasang langsung.
 
   ```bash
-  curl -L -o MJR-Files.apk https://github.com/bangmujer/mjr-files/releases/download/v0.3.56/MJR-Files.apk
+  curl -L -o MJR-Files.apk https://github.com/bangmujer/mjr-files/releases/latest/download/MJR-Files.apk
   ```
 
 Lalu tambah profil pertama: SFTP/SSH, Backend API, atau panel hosting yang kamu punya.
@@ -143,4 +148,4 @@ xcodebuild -project MJRFiles.xcodeproj -scheme MJRFiles \
 
 ## Lisensi & Kredit
 
-[MIT](LICENSE) © 2026 Bodhi. Dibangun untuk mengelola VM dan server sendiri dari HP; pakai dan fork dengan risiko masing-masing — terutama fitur yang menjalankan perintah di servermu.
+[MIT](LICENSE) © 2026 MJR. Dibangun untuk mengelola VM dan server sendiri dari HP; pakai dan fork dengan risiko masing-masing — terutama fitur yang menjalankan perintah di servermu.
