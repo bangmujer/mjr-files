@@ -2296,6 +2296,113 @@ private fun wrapPythonScript(text: String): String {
     return "python3 - <<'$delimiter'\n" + body + delimiter
 }
 
+
+// Target otomatis impor .md (komentar target + cari di server).
+// Komentar <!-- target: /path --> atau <!-- target=/path --> di awal
+// file dibaca untuk mengisi path; isi file tidak diubah.
+private fun parseMdTargetComment(text: String): String? {
+    val head = text.take(4000)
+    val match = Regex("""<!--\s*target\s*[:=]\s*"?(/[^"\n]*?)"?\s*-->""")
+        .find(head) ?: return null
+    val path = match.groupValues[1].trim()
+    if (!path.startsWith("/") || path.length <= 1 || path.contains('<')) {
+        return null
+    }
+    return path
+}
+
+private data class MdTargetCandidate(
+    val path: String,
+    val size: Long,
+    val modifiedEpoch: Long
+) {
+    val detail: String
+        get() {
+            val fmt = java.text.SimpleDateFormat(
+                "d MMM yyyy HH:mm", java.util.Locale("id", "ID")
+            )
+            return formatSize(size) + " · " +
+                fmt.format(java.util.Date(modifiedEpoch * 1000))
+        }
+}
+
+// Cari file bernama persis sama di area wajar server; batas internal
+// 18 detik + kedalaman terbatas, folder copy/backup dikecualikan.
+private fun mdTargetSearchCommand(fileName: String): String {
+    val lines = listOf(
+        "python3 - " + shellQuote(fileName) + " <<'MJRPYEOF'",
+        "import os, sys, time",
+        "name = sys.argv[1]",
+        "deadline = time.time() + 18",
+        "roots = [('/opt/hatch-private', 8), ('/home/hatch/workspace', 6), ('/opt', 8)]",
+        "skip = {'backup-erofs', 'decompress', '.git', 'node_modules'}",
+        "seen = set()",
+        "out = []",
+        "for root, max_depth in roots:",
+        "    if not os.path.isdir(root):",
+        "        continue",
+        "    for dirpath, dirnames, filenames in os.walk(root):",
+        "        if time.time() > deadline or len(out) >= 50:",
+        "            dirnames[:] = []",
+        "            break",
+        "        if dirpath == '/home/hatch/workspace':",
+        "            dirnames[:] = [d for d in dirnames if d != 'bindmount']",
+        "        dirnames[:] = [d for d in dirnames if d not in skip and not os.path.islink(os.path.join(dirpath, d))]",
+        "        rel = os.path.relpath(dirpath, root)",
+        "        depth = 0 if rel == '.' else rel.count(os.sep) + 1",
+        "        if depth >= max_depth:",
+        "            dirnames[:] = []",
+        "        if name in filenames:",
+        "            path = os.path.join(dirpath, name)",
+        "            if path in seen:",
+        "                continue",
+        "            seen.add(path)",
+        "            try:",
+        "                st = os.stat(path)",
+        "            except OSError:",
+        "                continue",
+        "            out.append((path, st.st_size, int(st.st_mtime)))",
+        "print('MJR_MDSEARCH_BEGIN')",
+        "for path, size, mtime in out:",
+        "    print(str(size) + chr(9) + str(mtime) + chr(9) + path)",
+        "print('MJR_MDSEARCH_END ' + str(len(out)))",
+        "MJRPYEOF"
+    )
+    return lines.joinToString("\n")
+}
+
+// null = output tidak dikenali (gagal), kosong = tidak ketemu.
+private fun parseMdTargetSearch(output: String): List<MdTargetCandidate>? {
+    var inside = false
+    var done = false
+    val found = mutableListOf<MdTargetCandidate>()
+    for (line in output.lines()) {
+        when {
+            line.contains("MJR_MDSEARCH_BEGIN") -> inside = true
+            line.contains("MJR_MDSEARCH_END") -> { done = true; break }
+            inside -> {
+                val parts = line.split("\t", limit = 3)
+                if (parts.size == 3 && parts[2].startsWith("/")) {
+                    found.add(
+                        MdTargetCandidate(
+                            path = parts[2],
+                            size = parts[0].toLongOrNull() ?: 0,
+                            modifiedEpoch = parts[1].toLongOrNull() ?: 0
+                        )
+                    )
+                }
+            }
+        }
+    }
+    if (!done) return null
+    return found.sortedWith(
+        compareByDescending<MdTargetCandidate> {
+            it.path == MODEL_REFUSAL_TARGET
+        }.thenBy { it.path.count { ch -> ch == '/' } }
+            .thenByDescending { it.modifiedEpoch }
+    )
+}
+
 private fun displayNameOf(context: Context, uri: Uri): String {
     val queried = try {
         context.contentResolver.query(
@@ -2311,12 +2418,17 @@ private fun displayNameOf(context: Context, uri: Uri): String {
 
 private data class ImportResult(
     val scripts: List<SavedScript>,
-    val message: String?
+    val message: String?,
+    // .md tanpa komentar target: editor langsung cari di server.
+    val autoSearchScriptId: String? = null,
+    val importNotes: Map<String, String> = emptyMap()
 )
 
 private fun importScriptFiles(context: Context, uris: List<Uri>): ImportResult {
     val imported = mutableListOf<SavedScript>()
     val failed = mutableListOf<String>()
+    val notes = mutableMapOf<String, String>()
+    var autoSearchId: String? = null
     for (uri in uris) {
         val name = displayNameOf(context, uri)
         val text = try {
@@ -2333,21 +2445,32 @@ private fun importScriptFiles(context: Context, uris: List<Uri>): ImportResult {
             continue
         }
         if (name.lowercase().endsWith(".md")) {
-            // File .md = script Timpa: target bisa diubah di editor.
-            val target = if (name.contains("model_refusal")) MODEL_REFUSAL_TARGET else ""
-            imported.add(
-                SavedScript(
-                    id = newScriptId(),
-                    name = "Timpa $name",
-                    code = "",
-                    group = "VM",
-                    fileName = name,
-                    targetPath = target,
-                    fileContent = text,
-                    isFolder = false,
-                    folderFiles = emptyList()
-                )
+            // File .md = script Timpa. Path target otomatis: komentar
+            // <!-- target: /path --> menang; tanpa itu editor mencari
+            // nama file ini di server. Tebakan model_refusal hanya
+            // cadangan bila pencarian tidak menemukan apa-apa.
+            val commentTarget = parseMdTargetComment(text)
+            val guess = if (name.contains("model_refusal")) {
+                MODEL_REFUSAL_TARGET
+            } else ""
+            val script = SavedScript(
+                id = newScriptId(),
+                name = "Timpa $name",
+                code = "",
+                group = "VM",
+                fileName = name,
+                targetPath = commentTarget ?: guess,
+                fileContent = text,
+                isFolder = false,
+                folderFiles = emptyList()
             )
+            if (commentTarget != null) {
+                notes[script.id] =
+                    "Path target dari komentar target di file .md."
+            } else if (autoSearchId == null) {
+                autoSearchId = script.id
+            }
+            imported.add(script)
         } else if (name.lowercase().endsWith(".py")) {
             // File .py = script Python: bungkus heredoc supaya
             // bisa langsung Run, masuk grup Python.
@@ -2387,7 +2510,7 @@ private fun importScriptFiles(context: Context, uris: List<Uri>): ImportResult {
         imported.isEmpty() -> "Tidak ada file terpilih."
         else -> null
     }
-    return ImportResult(imported, message)
+    return ImportResult(imported, message, autoSearchId, notes)
 }
 
 // Jalan rekursif folder SAF manual lewat DocumentsContract
@@ -2497,6 +2620,10 @@ private fun ScriptScreen(store: AppStore, onBack: () -> Unit) {
     var importMessage by remember { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf<SavedScript?>(null) }
     var addMenu by remember { mutableStateOf(false) }
+    var autoSearchScriptId by remember { mutableStateOf<String?>(null) }
+    var importNotes by remember {
+        mutableStateOf<Map<String, String>>(emptyMap())
+    }
 
     val fileLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
@@ -2508,6 +2635,8 @@ private fun ScriptScreen(store: AppStore, onBack: () -> Unit) {
                 }
                 store.scripts.addAll(result.scripts)
                 store.saveScripts()
+                autoSearchScriptId = result.autoSearchScriptId
+                importNotes = result.importNotes
                 val firstFile = result.scripts.firstOrNull { it.isFileScript }
                 if (firstFile != null) editing = firstFile
                 importMessage = result.message
@@ -2556,13 +2685,29 @@ private fun ScriptScreen(store: AppStore, onBack: () -> Unit) {
         editTarget != null -> ScriptEditorScreen(
             initial = editTarget,
             isNew = false,
-            onBack = { editing = null },
+            searchProfiles = store.profiles.filter { it.isSSH || it.isApi },
+            autoSearchTarget = autoSearchScriptId == editTarget.id,
+            importNote = importNotes[editTarget.id],
+            onTargetResolved = { resolved ->
+                // Hasil pencarian/pilihan langsung tersimpan tanpa
+                // menutup editor (konfirmasi tetap di editor).
+                val index = store.scripts.indexOfFirst {
+                    it.id == resolved.id
+                }
+                if (index >= 0) store.scripts[index] = resolved
+                store.saveScripts()
+            },
+            onBack = {
+                editing = null
+                autoSearchScriptId = null
+            },
             onSave = { saved ->
                 val index = store.scripts.indexOfFirst { it.id == saved.id }
                 if (index >= 0) store.scripts[index] = saved
                 else store.scripts.add(saved)
                 store.saveScripts()
                 editing = null
+                autoSearchScriptId = null
             }
         )
         else -> {
@@ -2873,6 +3018,10 @@ private fun ScriptRow(
 private fun ScriptEditorScreen(
     initial: SavedScript,
     isNew: Boolean,
+    searchProfiles: List<HostProfile> = emptyList(),
+    autoSearchTarget: Boolean = false,
+    importNote: String? = null,
+    onTargetResolved: (SavedScript) -> Unit = {},
     onBack: () -> Unit,
     onSave: (SavedScript) -> Unit
 ) {
@@ -2881,6 +3030,125 @@ private fun ScriptEditorScreen(
     var code by remember(initial.id) { mutableStateOf(initial.code) }
     var targetPath by remember(initial.id) { mutableStateOf(initial.targetPath) }
     var fileContent by remember(initial.id) { mutableStateOf(initial.fileContent) }
+    val editorScope = rememberCoroutineScope()
+    var searchingTarget by remember(initial.id) { mutableStateOf(false) }
+    var targetCandidates by remember(initial.id) {
+        mutableStateOf<List<MdTargetCandidate>>(emptyList())
+    }
+    var targetSearchNote by remember(initial.id) {
+        mutableStateOf(importNote)
+    }
+    var selectedSearchProfileId by remember(initial.id) {
+        mutableStateOf(searchProfiles.firstOrNull()?.id ?: "")
+    }
+    var searchGeneration by remember(initial.id) { mutableIntStateOf(0) }
+    val initialTargetPath = remember(initial.id) { initial.targetPath }
+
+    fun searchProfile(): HostProfile? =
+        searchProfiles.firstOrNull { it.id == selectedSearchProfileId }
+            ?: searchProfiles.firstOrNull()
+
+    fun pickTarget(candidate: MdTargetCandidate) {
+        targetPath = candidate.path
+        targetSearchNote = "Path target dipilih dari hasil pencarian" +
+            (searchProfile()?.let { " di ${it.name}" } ?: "") + "."
+        onTargetResolved(
+            initial.copy(
+                name = name.trim(), group = group.trim(),
+                targetPath = candidate.path, fileContent = fileContent
+            )
+        )
+    }
+
+    fun startTargetSearch() {
+        val profile = searchProfile()
+        if (profile == null) {
+            targetSearchNote = "Belum ada profile SSH/Backend API " +
+                "untuk pencarian — isi path target manual."
+            return
+        }
+        if (searchingTarget) return
+        searchGeneration += 1
+        val generation = searchGeneration
+        searchingTarget = true
+        targetCandidates = emptyList()
+        targetSearchNote = null
+        editorScope.launch {
+            try {
+                val output = Remote(profile).run(
+                    mdTargetSearchCommand(initial.fileName)
+                )
+                if (generation != searchGeneration) return@launch
+                searchingTarget = false
+                val found = parseMdTargetSearch(output)
+                if (found == null) {
+                    targetSearchNote = "Pencarian di ${profile.name} " +
+                        "gagal (output tidak dikenali) — isi path " +
+                        "target manual atau cari lagi."
+                    return@launch
+                }
+                targetCandidates = found
+                when {
+                    found.size == 1 -> {
+                        val only = found.first()
+                        val current = targetPath.trim()
+                        if (current.isEmpty() ||
+                            current == initialTargetPath
+                        ) {
+                            targetPath = only.path
+                            targetSearchNote = "Ketemu satu di " +
+                                "${profile.name}, path target diisi " +
+                                "otomatis. Cek lalu Simpan."
+                            onTargetResolved(
+                                initial.copy(
+                                    name = name.trim(),
+                                    group = group.trim(),
+                                    targetPath = only.path,
+                                    fileContent = fileContent
+                                )
+                            )
+                        } else {
+                            targetSearchNote = "Ketemu satu di " +
+                                "${profile.name}, tapi path target " +
+                                "sudah kamu ubah manual — tap hasil " +
+                                "di bawah kalau mau pakai hasil pencarian."
+                        }
+                    }
+                    found.isEmpty() -> {
+                        targetSearchNote = "Pencarian di " +
+                            "${profile.name} tidak menemukan " +
+                            "${initial.fileName} di /opt/hatch-private, " +
+                            "~/workspace, dan /opt (folder copy/backup " +
+                            "dikecualikan). " +
+                            if (targetPath.isBlank()) {
+                                "Isi path target manual."
+                            } else {
+                                "Path tebakan yang sudah terisi " +
+                                    "dipertahankan, cek sebelum Simpan."
+                            }
+                    }
+                    else -> {
+                        targetSearchNote = "Ketemu ${found.size} file " +
+                            "bernama ${initial.fileName} di " +
+                            "${profile.name}."
+                    }
+                }
+            } catch (e: Exception) {
+                if (generation != searchGeneration) return@launch
+                searchingTarget = false
+                targetSearchNote = "Pencarian di ${profile.name} " +
+                    "gagal: ${e.message ?: e.javaClass.simpleName}. " +
+                    "Isi path target manual atau cari lagi."
+            }
+        }
+    }
+
+    LaunchedEffect(initial.id) {
+        if (autoSearchTarget && initial.isFileScript && !initial.isFolder) {
+            startTargetSearch()
+        }
+    }
+
     val folderFiles = remember(initial.id) {
         mutableStateListOf<ScriptFile>().apply { addAll(initial.folderFiles) }
     }
@@ -3046,6 +3314,176 @@ private fun ScriptEditorScreen(
                             .copy(fontFamily = FontFamily.Monospace),
                         modifier = Modifier.fillMaxWidth()
                     )
+                }
+                item {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (searchingTarget) {
+                            Row(
+                                horizontalArrangement =
+                                    Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Text(
+                                    "Mencari ${initial.fileName} di " +
+                                        (searchProfile()?.name ?: "server") +
+                                        "…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = {
+                                    searchGeneration += 1
+                                    searchingTarget = false
+                                    targetSearchNote =
+                                        "Pencarian dibatalkan — isi path " +
+                                            "target manual atau cari lagi."
+                                }) { Text("Batalkan") }
+                            }
+                        }
+                        val note = targetSearchNote
+                        if (note != null) {
+                            Text(
+                                note,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme
+                                    .onSurfaceVariant
+                            )
+                        }
+                        if (targetCandidates.isNotEmpty()) {
+                            Text(
+                                if (targetCandidates.size > 1) {
+                                    "Ketemu ${targetCandidates.size} file " +
+                                        "bernama sama — pilih path targetnya:"
+                                } else "Hasil pencarian:",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            for (candidate in targetCandidates) {
+                                Card(
+                                    onClick = { pickTarget(candidate) },
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Row(
+                                        Modifier.padding(
+                                            horizontal = 12.dp,
+                                            vertical = 10.dp
+                                        ),
+                                        horizontalArrangement =
+                                            Arrangement.spacedBy(10.dp),
+                                        verticalAlignment =
+                                            Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            if (targetPath == candidate.path) {
+                                                Icons.Filled.CheckCircle
+                                            } else {
+                                                Icons.Filled
+                                                    .RadioButtonUnchecked
+                                            },
+                                            contentDescription = null,
+                                            tint = if (
+                                                targetPath == candidate.path
+                                            ) {
+                                                Color(0xFF43A047)
+                                            } else {
+                                                MaterialTheme.colorScheme
+                                                    .onSurfaceVariant
+                                            },
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                candidate.path,
+                                                fontFamily =
+                                                    FontFamily.Monospace,
+                                                style = MaterialTheme
+                                                    .typography.bodySmall
+                                            )
+                                            Text(
+                                                candidate.detail,
+                                                style = MaterialTheme
+                                                    .typography.labelSmall,
+                                                color = MaterialTheme
+                                                    .colorScheme
+                                                    .onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (searchProfiles.size > 1) {
+                            Row(
+                                Modifier.horizontalScroll(
+                                    rememberScrollState()
+                                ),
+                                horizontalArrangement =
+                                    Arrangement.spacedBy(8.dp)
+                            ) {
+                                for (profile in searchProfiles) {
+                                    val selectedProfile =
+                                        searchProfile()?.id == profile.id
+                                    Card(
+                                        onClick = {
+                                            selectedSearchProfileId =
+                                                profile.id
+                                        },
+                                        shape = RoundedCornerShape(50),
+                                        colors = CardDefaults.cardColors(
+                                            containerColor = if (
+                                                selectedProfile
+                                            ) {
+                                                MaterialTheme.colorScheme
+                                                    .primaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme
+                                                    .surfaceVariant
+                                            }
+                                        )
+                                    ) {
+                                        Text(
+                                            profile.name,
+                                            style = MaterialTheme
+                                                .typography.labelMedium,
+                                            modifier = Modifier.padding(
+                                                horizontal = 12.dp,
+                                                vertical = 7.dp
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = { startTargetSearch() },
+                            enabled = !searchingTarget &&
+                                searchProfiles.isNotEmpty()
+                        ) {
+                            Icon(
+                                Icons.Filled.Search,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (searchingTarget) "Mencari…"
+                                else "Cari path di server"
+                            )
+                        }
+                        if (searchProfiles.isEmpty()) {
+                            Text(
+                                "Belum ada profile SSH/Backend API untuk " +
+                                    "pencarian — isi path target manual.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme
+                                    .onSurfaceVariant
+                            )
+                        }
+                    }
                 }
                 item {
                     OutlinedTextField(

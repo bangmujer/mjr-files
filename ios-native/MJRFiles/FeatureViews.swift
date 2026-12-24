@@ -2068,6 +2068,126 @@ func wrapPythonScript(_ text: String) -> String {
     return "python3 - <<'\(delimiter)'\n" + body + delimiter
 }
 
+// MARK: - Target otomatis impor .md (komentar target + cari di server)
+
+// Komentar target di awal file .md, mis.
+// <!-- target: /opt/.../file.md --> atau <!-- target=/opt/... -->
+// Isi file tidak diubah; komentar hanya dibaca untuk mengisi path.
+func parseMdTargetComment(_ text: String) -> String? {
+    let head = String(text.prefix(4000))
+    let pattern = #"<!--\s*target\s*[:=]\s*"?(/[^"\n]*?)"?\s*-->"#
+    guard let regex = try? NSRegularExpression(pattern: pattern),
+          let match = regex.firstMatch(
+              in: head, range: NSRange(head.startIndex..., in: head)),
+          let range = Range(match.range(at: 1), in: head)
+    else { return nil }
+    let path = String(head[range])
+        .trimmingCharacters(in: .whitespaces)
+    guard path.hasPrefix("/"), path.count > 1,
+          !path.contains("<"), !path.contains("\n")
+    else { return nil }
+    return path
+}
+
+struct MdTargetCandidate: Identifiable {
+    let path: String
+    let size: Int64
+    let modified: Date
+    var id: String { path }
+    var detail: String {
+        let sizeText = ByteCountFormatter.string(
+            fromByteCount: size, countStyle: .file)
+        let fmt = DateFormatter()
+        fmt.dateStyle = .medium
+        fmt.timeStyle = .short
+        return sizeText + " · " + fmt.string(from: modified)
+    }
+}
+
+private func mdShellQuote(_ value: String) -> String {
+    "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+}
+
+// Cari file bernama persis sama di area wajar server. Batas waktu
+// internal 18 detik + kedalaman terbatas; folder copy/backup/cache
+// dikecualikan supaya tidak ketukar dengan file aslinya.
+func mdTargetSearchCommand(fileName: String) -> String {
+    let lines = [
+        "python3 - " + mdShellQuote(fileName) + " <<'MJRPYEOF'",
+        "import os, sys, time",
+        "name = sys.argv[1]",
+        "deadline = time.time() + 18",
+        "roots = [('/opt/hatch-private', 8),"
+            + " ('/home/hatch/workspace', 6), ('/opt', 8)]",
+        "skip = {'backup-erofs', 'decompress', '.git', 'node_modules'}",
+        "seen = set()",
+        "out = []",
+        "for root, max_depth in roots:",
+        "    if not os.path.isdir(root):",
+        "        continue",
+        "    for dirpath, dirnames, filenames in os.walk(root):",
+        "        if time.time() > deadline or len(out) >= 50:",
+        "            dirnames[:] = []",
+        "            break",
+        "        if dirpath == '/home/hatch/workspace':",
+        "            dirnames[:] = [d for d in dirnames if d != 'bindmount']",
+        "        dirnames[:] = [d for d in dirnames if d not in skip"
+            + " and not os.path.islink(os.path.join(dirpath, d))]",
+        "        rel = os.path.relpath(dirpath, root)",
+        "        depth = 0 if rel == '.' else rel.count(os.sep) + 1",
+        "        if depth >= max_depth:",
+        "            dirnames[:] = []",
+        "        if name in filenames:",
+        "            path = os.path.join(dirpath, name)",
+        "            if path in seen:",
+        "                continue",
+        "            seen.add(path)",
+        "            try:",
+        "                st = os.stat(path)",
+        "            except OSError:",
+        "                continue",
+        "            out.append((path, st.st_size, int(st.st_mtime)))",
+        "print('MJR_MDSEARCH_BEGIN')",
+        "for path, size, mtime in out:",
+        "    print(str(size) + chr(9) + str(mtime) + chr(9) + path)",
+        "print('MJR_MDSEARCH_END ' + str(len(out)))",
+        "MJRPYEOF",
+    ]
+    return lines.joined(separator: "\n")
+}
+
+// nil = output tidak dikenali (pencarian gagal), [] = tidak ketemu.
+func parseMdTargetSearch(_ output: String) -> [MdTargetCandidate]? {
+    var inside = false
+    var done = false
+    var found: [MdTargetCandidate] = []
+    for line in output.split(separator: "\n").map(String.init) {
+        if line.contains("MJR_MDSEARCH_BEGIN") { inside = true; continue }
+        if line.contains("MJR_MDSEARCH_END") { done = true; break }
+        guard inside else { continue }
+        let parts = line.split(separator: "\t", maxSplits: 2)
+            .map(String.init)
+        guard parts.count == 3, parts[2].hasPrefix("/") else { continue }
+        found.append(MdTargetCandidate(
+            path: parts[2],
+            size: Int64(parts[0]) ?? 0,
+            modified: Date(
+                timeIntervalSince1970: TimeInterval(parts[1]) ?? 0)))
+    }
+    guard done else { return nil }
+    let known = "/opt/hatch-private/prompts/hatch-safety/crates/"
+        + "hatch-safety/prompts/model_refusal_response.md"
+    return found.sorted {
+        if ($0.path == known) != ($1.path == known) {
+            return $0.path == known
+        }
+        let d0 = $0.path.split(separator: "/").count
+        let d1 = $1.path.split(separator: "/").count
+        if d0 != d1 { return d0 < d1 }
+        return $0.modified > $1.modified
+    }
+}
+
 struct ScriptLibraryView: View {
     @EnvironmentObject var store: Store
     @State var scripts: [SavedScript] = []
@@ -2078,6 +2198,10 @@ struct ScriptLibraryView: View {
     @State var running: SavedScript?
     @State var pickerPresenter = TemplatePickerPresenter()
     @State var importMessage: String?
+    // Script .md hasil impor yang editornya harus langsung mencari
+    // path target di server (tidak ada komentar target di file).
+    @State var autoSearchScriptId: String?
+    @State var importNotes: [String: String] = [:]
 
     var filtered: [SavedScript] {
         scripts.filter {
@@ -2273,11 +2397,23 @@ struct ScriptLibraryView: View {
             }
         }
         .sheet(item: $editing) { script in
-            ScriptEditor(script: script) { saved in
+            ScriptEditor(
+                script: script,
+                searchProfiles: store.profiles.filter {
+                    $0.isSSH || $0.isApi
+                },
+                autoSearchTarget: autoSearchScriptId == script.id,
+                importNote: importNotes[script.id]
+            ) { saved in
                 if let index = scripts.firstIndex(where: { $0.id == saved.id }) {
                     scripts[index] = saved
                 }
                 save()
+            }
+            .onDisappear {
+                if autoSearchScriptId == script.id {
+                    autoSearchScriptId = nil
+                }
             }
         }
         .sheet(item: $running) { script in
@@ -2356,15 +2492,25 @@ struct ScriptLibraryView: View {
             }
             if name.lowercased().hasSuffix(".md") {
                 // File .md = script Timpa: copy di
-                // ~/workspace/bindmount/<file>, target bisa diubah
-                // di editor sebelum Run.
-                let target = name.contains("model_refusal")
+                // ~/workspace/bindmount/<file>. Path target otomatis:
+                // komentar <!-- target: /path --> di file menang;
+                // tanpa itu editor mencari nama file ini di server.
+                // Tebakan model_refusal hanya cadangan bila pencarian
+                // tidak menemukan apa-apa.
+                let commentTarget = parseMdTargetComment(text)
+                let guess = name.contains("model_refusal")
                     ? "/opt/hatch-private/prompts/hatch-safety/crates/hatch-safety/prompts/model_refusal_response.md"
                     : ""
-                imported.append(SavedScript(
+                let script = SavedScript(
                     name: "Timpa \(name)", code: "", group: "VM",
-                    fileName: name, targetPath: target,
-                    fileContent: text))
+                    fileName: name,
+                    targetPath: commentTarget ?? guess,
+                    fileContent: text)
+                if commentTarget != nil {
+                    importNotes[script.id] =
+                        "Path target dari komentar target di file .md."
+                }
+                imported.append(script)
             } else if name.lowercased().hasSuffix(".py") {
                 // File .py = script Python: bungkus heredoc supaya
                 // bisa langsung Run, masuk grup Python.
@@ -2380,7 +2526,11 @@ struct ScriptLibraryView: View {
         scripts.append(contentsOf: imported)
         save()
         if let first = imported.first(where: { $0.isFileScript }) {
-            // Langsung buka editor supaya path target dicek/diisi.
+            // Langsung buka editor untuk konfirmasi path target;
+            // tanpa komentar target, editor mencari di server dulu.
+            if importNotes[first.id] == nil {
+                autoSearchScriptId = first.id
+            }
             editing = first
         }
         if !failed.isEmpty {
@@ -2525,7 +2675,199 @@ func folderStagingCommand(folder: String, files: [ScriptFile]) -> String {
 struct ScriptEditor: View {
     @Environment(\.dismiss) var dismiss
     @State var script: SavedScript
+    // Profile shell (SSH/API) untuk cari path target .md di server.
+    var searchProfiles: [HostProfile] = []
+    // true hanya untuk .md baru diimpor tanpa komentar target:
+    // pencarian jalan sendiri begitu editor kebuka.
+    var autoSearchTarget = false
+    var importNote: String? = nil
     let onSave: (SavedScript) -> Void
+
+    @State var searchingTarget = false
+    @State var targetCandidates: [MdTargetCandidate] = []
+    @State var targetSearchNote: String?
+    @State var selectedSearchProfileId = ""
+    @State var searchGeneration = 0
+    @State var didAutoSearch = false
+    @State var initialTargetPath: String?
+
+    var searchProfile: HostProfile? {
+        searchProfiles.first { $0.id == selectedSearchProfileId }
+            ?? searchProfiles.first
+    }
+
+    @ViewBuilder
+    func targetSearchView() -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if searchingTarget {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("Mencari \(script.fileName) di "
+                         + "\(searchProfile?.name ?? "server")…")
+                        .font(.caption)
+                    Spacer()
+                    Button("Batalkan") { cancelTargetSearch() }
+                        .font(.caption)
+                }
+            }
+            if let note = targetSearchNote {
+                Text(note)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if !targetCandidates.isEmpty {
+                Text(targetCandidates.count > 1
+                     ? "Ketemu \(targetCandidates.count) file bernama "
+                        + "sama — pilih path targetnya:"
+                     : "Hasil pencarian:")
+                    .font(.caption.bold())
+                ForEach(targetCandidates) { candidate in
+                    Button {
+                        pickTarget(candidate)
+                    } label: {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName:
+                                script.targetPath == candidate.path
+                                    ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(
+                                    script.targetPath == candidate.path
+                                        ? .green : .secondary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(candidate.path)
+                                    .font(.caption.monospaced())
+                                    .multilineTextAlignment(.leading)
+                                Text(candidate.detail)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            HStack(spacing: 8) {
+                if searchProfiles.count > 1 {
+                    Menu {
+                        Picker("Server pencarian",
+                               selection: $selectedSearchProfileId) {
+                            ForEach(searchProfiles) { profile in
+                                Text(profile.name).tag(profile.id)
+                            }
+                        }
+                    } label: {
+                        Label(searchProfile?.name ?? "Server",
+                              systemImage: "server.rack")
+                            .font(.caption)
+                    }
+                }
+                Button {
+                    startTargetSearch()
+                } label: {
+                    Label(searchingTarget
+                            ? "Mencari…" : "Cari path di server",
+                          systemImage: "magnifyingglass")
+                        .font(.caption)
+                }
+                .buttonStyle(.bordered)
+                .disabled(searchingTarget || searchProfiles.isEmpty)
+                Spacer()
+            }
+            if searchProfiles.isEmpty {
+                Text("Belum ada profile SSH/Backend API untuk "
+                     + "pencarian — isi path target manual.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    func cancelTargetSearch() {
+        searchGeneration += 1
+        searchingTarget = false
+        targetSearchNote = "Pencarian dibatalkan — isi path target "
+            + "manual atau cari lagi."
+    }
+
+    func pickTarget(_ candidate: MdTargetCandidate) {
+        script.targetPath = candidate.path
+        targetSearchNote = "Path target dipilih dari hasil pencarian"
+            + (searchProfile.map { " di \($0.name)" } ?? "") + "."
+        // Langsung simpan ke daftar script, editor tetap kebuka
+        // untuk konfirmasi; Batal tidak menghilangkan pilihan ini.
+        onSave(script)
+    }
+
+    func startTargetSearch() {
+        guard let profile = searchProfile, !searchingTarget else {
+            if searchProfiles.isEmpty {
+                targetSearchNote = "Belum ada profile SSH/Backend API "
+                    + "untuk pencarian — isi path target manual."
+            }
+            return
+        }
+        if initialTargetPath == nil {
+            initialTargetPath = script.targetPath
+        }
+        searchGeneration += 1
+        let generation = searchGeneration
+        searchingTarget = true
+        targetCandidates = []
+        targetSearchNote = nil
+        let fileName = script.fileName
+        Task { @MainActor in
+            do {
+                let output = try await Remote(profile: profile)
+                    .execRemote(mdTargetSearchCommand(fileName: fileName))
+                guard generation == searchGeneration else { return }
+                searchingTarget = false
+                guard let found = parseMdTargetSearch(output) else {
+                    targetSearchNote = "Pencarian di \(profile.name) "
+                        + "gagal (output tidak dikenali) — isi path "
+                        + "target manual atau cari lagi."
+                    return
+                }
+                targetCandidates = found
+                if found.count == 1, let only = found.first {
+                    let current = script.targetPath
+                        .trimmingCharacters(in: .whitespaces)
+                    if current.isEmpty
+                        || current == (initialTargetPath ?? "") {
+                        script.targetPath = only.path
+                        targetSearchNote = "Ketemu satu di "
+                            + "\(profile.name), path target diisi "
+                            + "otomatis. Cek lalu Simpan."
+                        onSave(script)
+                    } else {
+                        targetSearchNote = "Ketemu satu di "
+                            + "\(profile.name), tapi path target "
+                            + "sudah kamu ubah manual — tap hasil di "
+                            + "bawah kalau mau pakai hasil pencarian."
+                    }
+                } else if found.isEmpty {
+                    targetSearchNote = "Pencarian di \(profile.name) "
+                        + "tidak menemukan \(fileName) di "
+                        + "/opt/hatch-private, ~/workspace, dan /opt "
+                        + "(folder copy/backup dikecualikan). "
+                        + (script.targetPath.isEmpty
+                            ? "Isi path target manual."
+                            : "Path tebakan yang sudah terisi "
+                                + "dipertahankan, cek sebelum Simpan.")
+                } else {
+                    targetSearchNote = "Ketemu \(found.count) file "
+                        + "bernama \(fileName) di \(profile.name)."
+                }
+            } catch {
+                guard generation == searchGeneration else { return }
+                searchingTarget = false
+                targetSearchNote = "Pencarian di \(profile.name) "
+                    + "gagal: \(error.localizedDescription) "
+                    + "Isi path target manual atau cari lagi."
+            }
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -2573,6 +2915,7 @@ struct ScriptEditor: View {
                             .font(.callout.monospaced())
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
+                        targetSearchView()
                     }
                     Section("Isi File") {
                         TextEditor(text: $script.fileContent)
@@ -2612,6 +2955,28 @@ struct ScriptEditor: View {
                             : script.code.trimmingCharacters(
                                 in: .whitespacesAndNewlines).isEmpty))
                 }
+            }
+            .onAppear {
+                if selectedSearchProfileId.isEmpty {
+                    selectedSearchProfileId = searchProfiles.first?.id ?? ""
+                }
+                if initialTargetPath == nil {
+                    initialTargetPath = script.targetPath
+                }
+                if targetSearchNote == nil {
+                    targetSearchNote = importNote
+                }
+                if autoSearchTarget, !didAutoSearch,
+                   script.isFileScript, !script.isFolder {
+                    didAutoSearch = true
+                    startTargetSearch()
+                }
+            }
+            .onDisappear {
+                // Hasil pencarian yang datang belakangan dibuang;
+                // editor bisa ditutup kapan pun tanpa menunggu.
+                searchGeneration += 1
+                searchingTarget = false
             }
         }
     }

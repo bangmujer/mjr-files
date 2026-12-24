@@ -1,48 +1,90 @@
 # MJR Files
 
-File manager untuk iOS dan Android yang bisa melihat daftar file dan
-mengeditnya langsung. Saat masuk, pengguna memilih jalur koneksi:
+<img src="ios-native/MJRFiles/Assets.xcassets/AppIcon.appiconset/Icon-App-1024x1024@1x.png" alt="MJR Files icon" width="96">
 
-1. **Backend API** — HTTPS ke backend kecil di server, login pairing
-   sekali pakai kode dari halaman yang dilindungi Cloudflare Access
-   (One-time PIN). Token perangkat tersimpan aman di HP.
-2. **SFTP** — koneksi SSH langsung dengan password atau private key.
-   Fingerprint host key disimpan pada koneksi pertama dan dicek pada
-   koneksi berikutnya.
+**File manager, terminal, panel hosting, dan AI agent untuk server kamu — native iOS dan Android, tanpa akun perantara.**
 
-Kedua jalur memakai antarmuka file yang sama di aplikasi, jadi fitur
-browse/edit/upload/download bekerja identik.
+[![Latest release](https://img.shields.io/github/v/release/bangmujer/mjr-files)](https://github.com/bangmujer/mjr-files/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![iOS 17.0 or later](https://img.shields.io/badge/iOS-17.0%2B-black?logo=apple&logoColor=white)
+![Android 8.0 or later](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white)
+[![Build](https://github.com/bangmujer/mjr-files/actions/workflows/build.yml/badge.svg)](https://github.com/bangmujer/mjr-files/actions/workflows/build.yml)
 
-Oleh **Bodhi**.
+MJR Files adalah aplikasi native (SwiftUI di iOS, Kotlin/Compose di Android) untuk mengelola server dari HP: browse dan edit file lewat SFTP/SSH atau Backend API, terminal PTY, metrics dan container, panel hosting (cPanel, DirectAdmin, Plesk, FTP, WebDAV, S3, Cloudflare), perpustakaan script multi-server, dan AI Chat agent yang bisa menjalankan perintah di server pilihanmu dengan persetujuan per alat. Semua kredensial tersimpan di perangkat (Keychain iOS / EncryptedSharedPreferences Android) dan hanya dikirim ke server tujuanmu sendiri.
 
-## Fitur
+## Fitur Utama
 
-- Browse folder, cari nama file atau isi teks di semua file, urut
-  nama/tanggal/ukuran
-- Saklar file tersembunyi (dotfile) on/off, pilihan tersimpan di HP
-- Error simpan karena permission ditampilkan jelas (termasuk file inti
-  Muse yang dilindungi runtime), tanpa file sementara tertinggal
-- Edit file teks/kode langsung, deteksi konflik bila file berubah di server
-- Cari & ganti teks di editor, termasuk ganti semua (replace all)
-- Legenda keamanan edit berkode warna per file/folder: HIJAU aman
-  diedit, KUNING sebaiknya lewat Muse, MERAH jangan edit manual
-- Preview gambar
-- Buat file/folder, ganti nama, hapus (API: masuk trash di server;
-  SFTP: permanen), unggah, unduh/bagikan
-- Light dan dark mengikuti sistem, ikon vektor lingkaran pastel,
-  tampilan menyesuaikan platform (iOS/Android)
+### File Manager & Server
 
-Lihat [FEATURES.md](FEATURES.md) untuk daftar lengkap dan
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) untuk desain koneksi.
+- Profil satu tempat: **SFTP/SSH** (password atau private key, fingerprint host key TOFU), **Backend API** (pairing sekali pakai kode, token perangkat; di server hanya hash-nya), **VPS**, plus panel hosting di bawah. Setiap profil punya Tes Koneksi.
+- Browse folder, cari nama file dan isi teks rekursif, urut nama/ukuran, file tersembunyi on/off, bookmark global antar-akun.
+- Edit teks/kode langsung dengan deteksi konflik, cari & ganti, legenda keamanan edit per file/folder (hijau aman, kuning hati-hati, merah jangan edit manual), preview gambar.
+- Buat file/folder, rename, hapus, upload/download/bagikan, duplikat, chmod, compress (tar.gz/zip) dan decompress — hasil langsung muncul ter-highlight di folder yang sedang dibuka, tanpa back dulu. Folder read-only (EROFS) fallback ke folder backup writable dan pesannya menyebut path tujuan.
+- Private key manager: generate/import kunci, pasang public key ke server.
 
-## Struktur repo
+### Panel Hosting
 
-- `app/` — aplikasi Flutter (Android APK + iOS IPA)
-- `backend/` — backend API Python stdlib-only (tanpa dependensi)
-- `.github/workflows/build.yml` — CI: build APK + IPA, rilis berversi
-  dan rilis rolling `latest`
+- **cPanel** (UAPI token): status & kuota, File Manager `public_html`, MySQL, domain/subdomain/redirect, DNS Zone Editor, SSL/AutoSSL, email & forwarder, FTP, cron, backup, PHP, log & statistik, IP blocker, SSH keys.
+- **DirectAdmin** (login key): domain/subdomain/pointer/DNS, database, email, kuota, cron, SSL Let's Encrypt, backup, FTP.
+- **Plesk** (REST API v2): domain, server, client, service plan, database & email per domain, ekstensi, sertifikat.
+- **FTP/FTPS, WebDAV, S3-compatible** (SigV4 path-style: R2, MinIO, B2, AWS): browse, upload, download, edit teks, buat/rename/hapus.
+- **Cloudflare** (API token, sejauh izin token): zone, DNS CRUD + proxy/TTL, purge cache, Development Mode, Under Attack, SSL/keamanan/kecepatan, Page/Redirect Rules, WAF custom, IP Access, Rate Limiting, Email Routing, Workers, R2, KV, Analytics, registrar.
 
-## Menjalankan backend
+### AI Chat
+
+- Provider: **ArxPays** (default), **ChatGPT/OpenAI**, **Gemini**, **Claude** (Messages API native), dan **Custom** OpenAI-compatible. Base URL/model bisa diubah, daftar model dari API provider bila tersedia, API key terpisah per provider dan tidak pernah ditampilkan lagi. Langganan ChatGPT tidak bisa dipakai — perlu API key platform.
+- Agent tools dengan persetujuan per alat (sekali / selalu izinkan / batal): `run_script` di server target, `web_search`, `web_fetch` dan `browser_action` (WebView asli ber-JavaScript, tanpa login otomatis; captcha/OTP urusanmu, kolom password/kartu/OTP ditolak diisi), alat panel cPanel/DirectAdmin/Plesk/Cloudflare. Mode Plan hanya menyusun rencana. Stop membatalkan.
+- Lampiran file/foto/video/kamera diupload ke `~/workspace/ai-workdir/` di server target; foto dikirim sebagai vision bila model mendukung.
+- Markdown penuh (tabel geser, blok kode + Copy, gambar inline zoom/simpan), reasoning sebagai pill "Thinking" terpisah, pesan panjang dilipat "Lihat selengkapnya".
+- Bar aksi gaya ChatGPT: salin, like/dislike, speaker TTS bahasa Indonesia, bagikan, titik 3 (reaksi emoji, buat ulang, salin markdown, ekspor .md). Bubble error: **Coba lagi** + **Edit pesan**; pesanmu bisa diedit dan dikirim ulang, jawaban sesudahnya dipotong.
+- Token usage per chat dari angka resmi server saja (input/cached/output/total/request); chip composer menampilkan total chat ini, "—" bila provider tidak melaporkan. Tanpa estimasi lokal.
+- Skills per chat bisa di-toggle/ditambah, riwayat tersimpan, tema mengikuti sistem.
+
+### Script, Safety Templates & Timpa
+
+- Perpustakaan **Script / Group**: jalankan ke banyak server, log live, preflight path, variabel path (`SRC=`/`ARCHIVE=`/`TARGET=`) dengan isian + Browse VM, sumber Dari VM / Dari Files HP.
+- Template **Shell** dan **Python** (heredoc `python3` siap isi); impor `.sh`, `.py` (otomatis dibungkus heredoc, grup Python), dan `.md`.
+- Impor `.md` jadi script Timpa dengan **path target otomatis**: komentar `<!-- target: /path/absolut/file.md -->` di awal file langsung dipakai; tanpa komentar, app mencari nama file persis sama di server profile aktif (`/opt/hatch-private`, `~/workspace`, `/opt`; folder copy/backup dikecualikan) — ketemu satu langsung terisi, ketemu banyak muncul pemilih path + ukuran + tanggal, tidak ketemu isi manual. Editor tetap dibuka untuk konfirmasi.
+- Impor folder Restore/Timpa utuh; script VM bawaan (terapkan Timpa, restore VM, backup folder, cek kesehatan).
+- **Safety Templates** di tab SFTP dan Backend: impor dari Files, cache lokal, Apply/Timpa menulis copy ke `~/workspace/bindmount/` lalu bind-mount menimpa target read-only, dengan diagnostik path + ukuran.
+
+### Terminal, Metrics & Container
+
+- Terminal PTY per server, sesi aktif bisa ditutup dari daftar, quick commands.
+- Metrics server (CPU, RAM, disk, uptime) dan container Docker.
+- Opening Shell bertahap jelas, bukan spinner membisu.
+
+## Kompatibilitas Platform
+
+| Platform | OS minimum | Distribusi | Status |
+| --- | --- | --- | --- |
+| iOS / iPadOS | iOS 17.0 | IPA unsigned | Tersedia |
+| Android | Android 8.0 (API 26) | APK release | Tersedia |
+| Backend (opsional) | Python 3, stdlib saja | `backend/server.py` | Tersedia |
+
+Build oleh GitHub Actions tiap push ke `main`; rilis berversi dari build hijau.
+
+## Instalasi
+
+Unduh dari [halaman releases](https://github.com/bangmujer/mjr-files/releases):
+
+- **iOS** — `MJR-Files.ipa` (unsigned), pasang dengan **TrollStore** bila mendukung, atau AltStore/Sideloadly/ESign. Bukan App Store, tanpa akun developer berbayar.
+
+  ```bash
+  curl -L -o MJR-Files.ipa https://github.com/bangmujer/mjr-files/releases/download/v0.3.56/MJR-Files.ipa
+  ```
+
+- **Android** — `MJR-Files.apk`, pasang langsung.
+
+  ```bash
+  curl -L -o MJR-Files.apk https://github.com/bangmujer/mjr-files/releases/download/v0.3.56/MJR-Files.apk
+  ```
+
+Lalu tambah profil pertama: SFTP/SSH, Backend API, atau panel hosting yang kamu punya.
+
+### Menjalankan Backend (opsional)
+
+Satu file Python stdlib-only, bind `127.0.0.1:8791`, dimaksudkan di belakang Cloudflare Tunnel. Halaman `/pair` wajib dilindungi Cloudflare Access (One-time PIN); `/api/*` memakai token perangkat.
 
 ```bash
 MJR_FILES_ROOT=/ \
@@ -50,30 +92,55 @@ MJR_FILES_OWNER_EMAIL=email-pemilik@example.com \
 python3 backend/server.py
 ```
 
-Backend bind ke `127.0.0.1:8791` secara default dan dimaksudkan berada
-di belakang Cloudflare Tunnel. Halaman `/pair` wajib dilindungi
-Cloudflare Access; endpoint `/api/*` memakai token perangkat.
+Selain operasi file dan bind mount, backend menyediakan `POST /api/exec` untuk shell dari app mode Backend API (Bearer token perangkat; respons teks stdout+stderr diakhiri `[exit N]`, ada timeout + batas output). Detail: [backend/README.md](backend/README.md).
 
-Detail deployment ada di [backend/README.md](backend/README.md).
+## Build dari Source
 
-## Build aplikasi
+Build resmi di GitHub Actions (`.github/workflows/build.yml` + `build-ipa.yml`): APK di Ubuntu (JDK 17, Gradle 8.9), IPA di runner macOS (XcodeGen + `xcodebuild` unsigned), release menerbitkan `MJR-Files.ipa` + `MJR-Files.apk`.
 
 ```bash
-cd app
-flutter pub get
-flutter analyze --no-fatal-infos
-flutter build apk --release          # Android
-flutter build ipa --release --no-codesign   # iOS (unsigned)
+# Android
+cd android-native && gradle assembleRelease
+
+# iOS (Mac + Xcode + XcodeGen)
+cd ios-native && xcodegen generate
+xcodebuild -project MJRFiles.xcodeproj -scheme MJRFiles \
+  -configuration Release -sdk iphoneos \
+  -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
 ```
 
-## Keamanan
+## Batasan
 
-- Tidak ada password, token, atau private key di repo ini.
-- Root backend default `/` (seluruh filesystem, seperti login SSH).
-  Pemilik bisa mempersempitnya lewat `MJR_FILES_ROOT`; path di luar
-  root yang dikonfigurasi ditolak.
-- Token perangkat hanya disimpan sebagai hash SHA-256 di server.
-- Kredensial SFTP hanya tersimpan di secure storage HP pengguna.
+- IPA unsigned butuh TrollStore/sideloading; APK manual di luar Play Store.
+- Fitur panel bergantung API + izin token hosting: sebagian aksi (WordPress/Softaculous cPanel, File Manager DirectAdmin, file domain Plesk, sebagian Analytics/Registrar/R2/KV/Workers Cloudflare) bisa membalas error API/izin asli — app menampilkannya apa adanya.
+- FTP eksplisit AUTH TLS belum didukung (implicit FTPS 990 jalan). Biner besar cPanel File Manager lebih cocok FTP/SFTP; objek R2 lewat profil S3.
+- AI Chat sebaik provider/model yang dipasang: streaming/tool/vision mengikuti provider, token hanya bila server melaporkan. Browser agent tidak login otomatis, tidak menyelesaikan captcha/OTP.
+- Pencarian path `.md` hanya area + kedalaman terbatas di profile shell aktif; di luar itu isi manual. Profile panel non-shell tidak dipakai mencari.
+- Backend hanya seaman deployment-mu: jangan expose `server.py` langsung tanpa Cloudflare Access/Tunnel atau setara, karena `/api/exec` menjalankan shell sebagai user backend.
+- Green build bukan bukti; fitur terbukti sesudah tes perangkat asli.
 
-Terminal shell interaktif tersedia di dalam aplikasi lewat kedua
-jalur, dengan tombol perintah siap pakai.
+## Privasi & Keamanan
+
+- Kredensial + API key di Keychain (iOS) / EncryptedSharedPreferences (Android), tidak ditampilkan lagi, tidak masuk log.
+- Host key SSH di-pin koneksi pertama (TOFU), ditolak bila berubah; pin bisa dihapus di Settings.
+- Token Backend API acak per perangkat, server hanya menyimpan hash, request tanpa token sah ditolak.
+- Tanpa akun MJR, tanpa telemetri, tanpa perantara: app bicara langsung ke server/provider konfigurasimu. Web tool AI tidak membawa Authorization/cookie akunmu.
+- Alat AI yang mengubah sesuatu minta persetujuan per alat, kecuali kamu memilih "selalu izinkan" (bisa dicabut di Chat Settings).
+
+## Dokumentasi
+
+- [CHANGELOG.md](CHANGELOG.md) — catatan tiap versi.
+- [FEATURES.md](FEATURES.md) — daftar fitur rinci.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — desain koneksi.
+- [backend/README.md](backend/README.md) — deployment backend.
+
+## Struktur Repo
+
+- `ios-native/` — app iOS SwiftUI (XcodeGen `project.yml`).
+- `android-native/` — app Android Kotlin/Compose.
+- `backend/` — Backend API Python stdlib-only.
+- `.github/workflows/` — CI APK + IPA + rilis berversi.
+
+## Lisensi & Kredit
+
+[MIT](LICENSE) © 2026 Bodhi. Dibangun untuk mengelola VM dan server sendiri dari HP; pakai dan fork dengan risiko masing-masing — terutama fitur yang menjalankan perintah di servermu.
