@@ -3971,7 +3971,7 @@ private fun ActionSheetDialog(
                         onClick = { onDismiss(); action() },
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        val spec = when {
+                        val spec: Pair<ImageVector, Color> = when {
                             label.startsWith("Rename") ->
                                 Icons.Outlined.DriveFileRenameOutline to
                                     MJRAccent.Blue
@@ -4130,7 +4130,7 @@ private fun LocalCacheRow(
             ) {
                 MJRIconTile(
                     icon,
-                    mjrFileIconSpec(title, isDir = false).second,
+                    mjrFileIconSpec(title, isDir = false).accent,
                     size = 36
                 )
                 Text(

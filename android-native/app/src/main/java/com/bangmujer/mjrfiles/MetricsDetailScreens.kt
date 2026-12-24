@@ -256,7 +256,7 @@ private fun SectionCard(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
                     .clickable { expanded = !expanded }
-                    .padding(vertical = 4.dp)
+                    .padding(vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 MJRPlainIcon(
