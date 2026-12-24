@@ -287,6 +287,7 @@ class Handler(BaseHTTPRequestHandler):
                 ("DELETE", "/api/delete"): lambda: self.handle_delete(query),
                 ("POST", "/api/terminal/ticket"):
                     self.handle_terminal_ticket,
+                ("POST", "/api/exec"): self.handle_exec,
             }
             handler = routes.get((method, path))
             if not handler:
@@ -368,6 +369,75 @@ class Handler(BaseHTTPRequestHandler):
         save_devices(devices)
         self.send_json(200, {"token": token, "device_id": device_id,
                              "root_name": ROOT.name})
+
+
+    # -- exec ---------------------------------------------------------
+    def handle_exec(self):
+        """POST /api/exec {"command": "..."} -> teks output mentah.
+
+        Formatnya disamakan dengan jalur SSH di app: stdout+stderr
+        gabungan diakhiri baris "[exit N]". App (iOS/Android) membaca
+        respons sebagai teks biasa dan mencari marker di dalamnya
+        (MJR_PATCH_OK, MJR_PATHCHECK, RESTORE OK, dst), jadi respons
+        TIDAK dibungkus JSON. Auth: token perangkat yang sama seperti
+        /api/* lain (require_device di _dispatch sebelum routing).
+        """
+        import subprocess
+        import tempfile
+
+        data = self.read_json()
+        command = (data.get("command") or data.get("script")
+                   or data.get("cmd") or "")
+        if not isinstance(command, str) or not command.strip():
+            raise ApiError(400, "command kosong")
+        if len(command.encode("utf-8")) > 1024 * 1024:
+            raise ApiError(413, "command terlalu besar")
+        try:
+            timeout = int(data.get("timeout") or 120)
+        except (TypeError, ValueError):
+            timeout = 120
+        timeout = max(1, min(timeout, 600))
+        max_out = 2 * 1024 * 1024
+        timed_out = False
+        with tempfile.TemporaryFile() as sink:
+            proc = subprocess.Popen(
+                ["/bin/sh", "-c", command],
+                stdin=subprocess.DEVNULL, stdout=sink,
+                stderr=subprocess.STDOUT,
+                cwd=str(ROOT) if ROOT.is_dir() else "/",
+                start_new_session=True)
+            try:
+                proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    proc.kill()
+                proc.wait()
+            size = sink.tell()
+            if size <= max_out:
+                sink.seek(0)
+                raw = sink.read()
+            else:
+                # Simpan kepala + ekor: marker hasil biasanya di ekor.
+                half = max_out // 2
+                sink.seek(0)
+                head = sink.read(half)
+                sink.seek(size - half)
+                tail = sink.read(half)
+                raw = (head + b"\n...[output dipotong, total %d byte]...\n"
+                       % size + tail)
+        text = raw.decode("utf-8", errors="replace")
+        if text and not text.endswith("\n"):
+            text += "\n"
+        if timed_out:
+            text += "[timeout %ds, proses dihentikan]\n" % timeout
+            text += "[exit 124]\n"
+        else:
+            text += "[exit %d]\n" % proc.returncode
+        self.send_bytes(200, text.encode("utf-8"),
+                        "text/plain; charset=utf-8")
 
     # -- file operations ----------------------------------------------
     def handle_list(self, query):
