@@ -1626,7 +1626,7 @@ fun PanelDashboardScreen(
     LaunchedEffect(profile.id) { load() }
 
     creatingS3?.let { draft ->
-        ProfileEditorScreen(store, draft) { creatingS3 = null }
+        ProfileEditorScreen(store, draft, onDone = { creatingS3 = null })
         return
     }
     val module = openModule
@@ -2859,7 +2859,7 @@ fun CPanelFileManagerScreen(
             panelHostMatches(it.host, profile.host)
     }
     creatingFtp?.let { draft ->
-        ProfileEditorScreen(store, draft) { creatingFtp = null }
+        ProfileEditorScreen(store, draft, onDone = { creatingFtp = null })
         return
     }
     val client = remember(profile.id) { CPanelClient(profile) }
