@@ -2274,6 +2274,28 @@ private const val MODEL_REFUSAL_TARGET =
 
 private fun newScriptId(): String = UUID.randomUUID().toString()
 
+// Template script Python: code SavedScript adalah perintah shell,
+// jadi Python dibungkus heredoc python3.
+private val PYTHON_SCRIPT_TEMPLATE =
+    "python3 - <<'PYEOF'\n" +
+        "import os, platform\n" +
+        "print(\"halo dari python\")\n" +
+        "print(platform.node(), os.getcwd())\n" +
+        "# kode python kamu di sini\n" +
+        "PYEOF"
+
+// Bungkus isi file .py jadi heredoc. Sudah terbungkus = apa adanya
+// (impor ulang/edit tidak bungkus dobel). Isi yang mengandung baris
+// delimiter persis diganti delimiter lain supaya tidak putus di tengah.
+private fun wrapPythonScript(text: String): String {
+    if (text.trimStart().startsWith("python3 - <<'")) return text
+    val lines = text.lines()
+    var delimiter = "PYEOF"
+    while (lines.contains(delimiter)) delimiter = "MJR" + delimiter
+    val body = if (text.endsWith("\n")) text else text + "\n"
+    return "python3 - <<'$delimiter'\n" + body + delimiter
+}
+
 private fun displayNameOf(context: Context, uri: Uri): String {
     val queried = try {
         context.contentResolver.query(
@@ -2322,6 +2344,23 @@ private fun importScriptFiles(context: Context, uris: List<Uri>): ImportResult {
                     fileName = name,
                     targetPath = target,
                     fileContent = text,
+                    isFolder = false,
+                    folderFiles = emptyList()
+                )
+            )
+        } else if (name.lowercase().endsWith(".py")) {
+            // File .py = script Python: bungkus heredoc supaya
+            // bisa langsung Run, masuk grup Python.
+            val base = name.dropLast(3)
+            imported.add(
+                SavedScript(
+                    id = newScriptId(),
+                    name = base.ifEmpty { name },
+                    code = wrapPythonScript(text),
+                    group = "Python",
+                    fileName = "",
+                    targetPath = "",
+                    fileContent = "",
                     isFolder = false,
                     folderFiles = emptyList()
                 )
@@ -2453,7 +2492,7 @@ private fun ScriptScreen(store: AppStore, onBack: () -> Unit) {
     var tab by remember { mutableIntStateOf(0) }
     var search by remember { mutableStateOf("") }
     var editing by remember { mutableStateOf<SavedScript?>(null) }
-    var adding by remember { mutableStateOf(false) }
+    var addingTemplate by remember { mutableStateOf<String?>(null) }
     var running by remember { mutableStateOf<SavedScript?>(null) }
     var importMessage by remember { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf<SavedScript?>(null) }
@@ -2495,18 +2534,23 @@ private fun ScriptScreen(store: AppStore, onBack: () -> Unit) {
     val editTarget = editing
     when {
         runTarget != null -> ScriptRunScreen(store, runTarget) { running = null }
-        adding -> ScriptEditorScreen(
-            initial = SavedScript(
+        addingTemplate != null -> ScriptEditorScreen(
+            initial = if (addingTemplate == "python") SavedScript(
+                id = newScriptId(), name = "",
+                code = PYTHON_SCRIPT_TEMPLATE, group = "Python",
+                fileName = "", targetPath = "", fileContent = "",
+                isFolder = false, folderFiles = emptyList()
+            ) else SavedScript(
                 id = newScriptId(), name = "", code = "", group = "",
                 fileName = "", targetPath = "", fileContent = "",
                 isFolder = false, folderFiles = emptyList()
             ),
             isNew = true,
-            onBack = { adding = false },
+            onBack = { addingTemplate = null },
             onSave = { saved ->
                 store.scripts.add(saved)
                 store.saveScripts()
-                adding = false
+                addingTemplate = null
             }
         )
         editTarget != null -> ScriptEditorScreen(
@@ -2542,15 +2586,23 @@ private fun ScriptScreen(store: AppStore, onBack: () -> Unit) {
                                 onDismissRequest = { addMenu = false }
                             ) {
                                 DropdownMenuItem(
-                                    text = { Text("Add Script") },
+                                    text = { Text("Add Script Shell") },
                                     leadingIcon = { Icon(Icons.Filled.Terminal, null) },
                                     onClick = {
                                         addMenu = false
-                                        adding = true
+                                        addingTemplate = "shell"
                                     }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("Impor File (.md/.sh)") },
+                                    text = { Text("Add Script Python") },
+                                    leadingIcon = { Icon(Icons.Filled.Code, null) },
+                                    onClick = {
+                                        addMenu = false
+                                        addingTemplate = "python"
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Impor File (.md/.sh/.py)") },
                                     leadingIcon = { Icon(Icons.Filled.UploadFile, null) },
                                     onClick = {
                                         addMenu = false
@@ -2622,7 +2674,7 @@ private fun ScriptScreen(store: AppStore, onBack: () -> Unit) {
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                    Button(onClick = { adding = true }) {
+                                    Button(onClick = { addingTemplate = "shell" }) {
                                         Icon(Icons.Filled.Add, contentDescription = null)
                                         Spacer(Modifier.width(6.dp))
                                         Text("Add Script")

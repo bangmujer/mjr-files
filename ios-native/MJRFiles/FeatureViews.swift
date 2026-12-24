@@ -2046,13 +2046,35 @@ struct ScriptFile: Codable {
     var content: String
 }
 
+// Template script Python: code SavedScript adalah perintah shell,
+// jadi Python dibungkus heredoc python3.
+let pythonScriptTemplate = "python3 - <<'PYEOF'\n"
+    + "import os, platform\n"
+    + "print(\"halo dari python\")\n"
+    + "print(platform.node(), os.getcwd())\n"
+    + "# kode python kamu di sini\n"
+    + "PYEOF"
+
+// Bungkus isi file .py jadi heredoc. Sudah terbungkus = apa adanya
+// (impor ulang/edit tidak bungkus dobel). Isi yang mengandung baris
+// delimiter persis diganti delimiter lain supaya tidak putus di tengah.
+func wrapPythonScript(_ text: String) -> String {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.hasPrefix("python3 - <<'") { return text }
+    let lines = text.components(separatedBy: "\n")
+    var delimiter = "PYEOF"
+    while lines.contains(delimiter) { delimiter = "MJR" + delimiter }
+    let body = text.hasSuffix("\n") ? text : text + "\n"
+    return "python3 - <<'\(delimiter)'\n" + body + delimiter
+}
+
 struct ScriptLibraryView: View {
     @EnvironmentObject var store: Store
     @State var scripts: [SavedScript] = []
     @State var tab = 0
     @State var search = ""
     @State var editing: SavedScript?
-    @State var adding = false
+    @State var adding: SavedScript?
     @State var running: SavedScript?
     @State var pickerPresenter = TemplatePickerPresenter()
     @State var importMessage: String?
@@ -2078,7 +2100,7 @@ struct ScriptLibraryView: View {
                         Text("Save commands you run often and execute them on many servers with one tap.")
                     } actions: {
                         Button {
-                            adding = true
+                            adding = SavedScript(name: "", code: "")
                         } label: { Label("Add Script", systemImage: "plus") }
                         .buttonStyle(.borderedProminent)
                     }
@@ -2211,16 +2233,24 @@ struct ScriptLibraryView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button {
-                        adding = true
+                        adding = SavedScript(name: "", code: "")
                     } label: {
-                        Label("Add Script", systemImage: "terminal")
+                        Label("Add Script Shell", systemImage: "terminal")
+                    }
+                    Button {
+                        adding = SavedScript(
+                            name: "", code: pythonScriptTemplate,
+                            group: "Python")
+                    } label: {
+                        Label("Add Script Python",
+                              systemImage: "chevron.left.forwardslash.chevron.right")
                     }
                     Button {
                         pickerPresenter.present { urls in
                             importFiles(urls)
                         }
                     } label: {
-                        Label("Impor File (.md/.sh)",
+                        Label("Impor File (.md/.sh/.py)",
                               systemImage: "doc.badge.plus")
                     }
                     Button {
@@ -2236,8 +2266,8 @@ struct ScriptLibraryView: View {
                 }
             }
         }
-        .sheet(isPresented: $adding) {
-            ScriptEditor(script: SavedScript(name: "", code: "")) { saved in
+        .sheet(item: $adding) { script in
+            ScriptEditor(script: script) { saved in
                 scripts.append(saved)
                 save()
             }
@@ -2335,6 +2365,13 @@ struct ScriptLibraryView: View {
                     name: "Timpa \(name)", code: "", group: "VM",
                     fileName: name, targetPath: target,
                     fileContent: text))
+            } else if name.lowercased().hasSuffix(".py") {
+                // File .py = script Python: bungkus heredoc supaya
+                // bisa langsung Run, masuk grup Python.
+                let base = (name as NSString).deletingPathExtension
+                imported.append(SavedScript(
+                    name: base.isEmpty ? name : base,
+                    code: wrapPythonScript(text), group: "Python"))
             } else {
                 imported.append(SavedScript(
                     name: name, code: text, group: "VM"))
