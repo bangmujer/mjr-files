@@ -1681,6 +1681,29 @@ struct AIChatView: View {
         engine.session.items.lastIndex(where: { $0.kind == "assistant" })
     }
 
+    // Baris pesan dibuat di fungsi bertipe eksplisit supaya closure
+    // bar aksi dan ternary regenerate tidak diinferensi di dalam
+    // ekspresi ForEach raksasa (timeout type-check run #294).
+    private func itemRow(offset: Int, item: AIItem) -> AIItemView {
+        let expanded: Bool =
+            offset == engine.session.items.count - 1
+        let feedback: (String?) -> Void = { value in
+            engine.setFeedback(id: item.id, value)
+        }
+        let reaction: (String?) -> Void = { value in
+            engine.setReaction(id: item.id, value)
+        }
+        var regenerate: (() -> Void)? = nil
+        if offset == lastAssistantIndex && !engine.isRunning {
+            regenerate = { engine.regenerate(server: server) }
+        }
+        return AIItemView(item: item,
+                          initiallyExpanded: expanded,
+                          onFeedback: feedback,
+                          onReaction: reaction,
+                          onRegenerate: regenerate)
+    }
+
     private var messages: some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -1695,24 +1718,7 @@ struct AIChatView: View {
                     }
                     ForEach(Array(engine.session.items.enumerated()),
                             id: \.element.id) { pair in
-                        AIItemView(
-                            item: pair.element,
-                            initiallyExpanded:
-                                pair.offset
-                                == engine.session.items.count - 1,
-                            onFeedback: { value in
-                                engine.setFeedback(
-                                    id: pair.element.id, value)
-                            },
-                            onReaction: { value in
-                                engine.setReaction(
-                                    id: pair.element.id, value)
-                            },
-                            onRegenerate:
-                                pair.offset == lastAssistantIndex
-                                    && !engine.isRunning
-                                ? { engine.regenerate(server: server) }
-                                : nil)
+                        itemRow(offset: pair.offset, item: pair.element)
                     }
                     if let live = engine.liveTool {
                         AIToolCard(item: live,
@@ -2194,9 +2200,20 @@ struct AIItemView: View {
     var onReaction: (String?) -> Void = { _ in }
     var onRegenerate: (() -> Void)? = nil
     @State var userExpanded: Bool
-    init(item: AIItem, initiallyExpanded: Bool = false) {
+    // Init eksplisit WAJIB memuat semua parameter: init kustom di
+    // badan struct menekan memberwise init, jadi parameter bar aksi
+    // (onFeedback/onReaction/onRegenerate) yang tidak ada di sini
+    // membuat call site tidak punya init yang cocok dan compiler
+    // timeout type-check (run #294, AIChatViews.swift:1698).
+    init(item: AIItem, initiallyExpanded: Bool = false,
+         onFeedback: @escaping (String?) -> Void = { _ in },
+         onReaction: @escaping (String?) -> Void = { _ in },
+         onRegenerate: (() -> Void)? = nil) {
         self.item = item
         self.initiallyExpanded = initiallyExpanded
+        self.onFeedback = onFeedback
+        self.onReaction = onReaction
+        self.onRegenerate = onRegenerate
         _userExpanded = State(initialValue: initiallyExpanded)
     }
     private var userLong: Bool {
@@ -2206,6 +2223,21 @@ struct AIItemView: View {
     var body: some View {
         switch item.kind {
         case "user":
+            userBubble
+        case "tool":
+            AIToolCard(item: item, liveState: "")
+        case "reasoning":
+            AIReasoningView(text: item.text,
+                            duration: item.duration, live: false)
+        case "error":
+            errorBubble
+        default:
+            assistantBubble
+        }
+    }
+
+    @ViewBuilder
+    private var userBubble: some View {
             HStack {
                 Spacer(minLength: 40)
                 VStack(alignment: .trailing, spacing: 8) {
@@ -2284,12 +2316,10 @@ struct AIItemView: View {
                     }
                 }
             }
-        case "tool":
-            AIToolCard(item: item, liveState: "")
-        case "reasoning":
-            AIReasoningView(text: item.text,
-                            duration: item.duration, live: false)
-        case "error":
+    }
+
+    @ViewBuilder
+    private var errorBubble: some View {
             Text(item.text)
                 .font(.subheadline)
                 .foregroundStyle(Color.red)
@@ -2297,7 +2327,10 @@ struct AIItemView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(RoundedRectangle(cornerRadius: 14)
                     .fill(Color.red.opacity(0.12)))
-        default:
+    }
+
+    @ViewBuilder
+    private var assistantBubble: some View {
             VStack(alignment: .leading, spacing: 6) {
                 AICollapsibleMarkdownView(
                     text: item.text,
@@ -2314,7 +2347,6 @@ struct AIItemView: View {
                     onReaction: onReaction,
                     onRegenerate: onRegenerate)
             }
-        }
     }
 }
 
@@ -2446,6 +2478,21 @@ struct AIAssistantActionBar: View {
 
     var body: some View {
         HStack(spacing: 2) {
+            copyButton
+            likeButton
+            dislikeButton
+            speakerButton
+            shareButton
+            moreMenu
+            Spacer()
+        }
+        .sheet(item: $exportURL) { url in
+            AIShareSheet(url: url)
+        }
+    }
+
+    @ViewBuilder
+    private var copyButton: some View {
             iconButton(copied ? "checkmark" : "doc.on.doc",
                        label: "Salin jawaban",
                        active: copied) {
@@ -2454,12 +2501,20 @@ struct AIAssistantActionBar: View {
                 DispatchQueue.main.asyncAfter(
                     deadline: .now() + 1.6) { copied = false }
             }
+    }
+
+    @ViewBuilder
+    private var likeButton: some View {
             iconButton(item.feedback == "like"
                        ? "hand.thumbsup.fill" : "hand.thumbsup",
                        label: "Suka",
                        active: item.feedback == "like") {
                 onFeedback(item.feedback == "like" ? nil : "like")
             }
+    }
+
+    @ViewBuilder
+    private var dislikeButton: some View {
             iconButton(item.feedback == "dislike"
                        ? "hand.thumbsdown.fill" : "hand.thumbsdown",
                        label: "Tidak suka",
@@ -2467,6 +2522,10 @@ struct AIAssistantActionBar: View {
                 onFeedback(item.feedback == "dislike"
                            ? nil : "dislike")
             }
+    }
+
+    @ViewBuilder
+    private var speakerButton: some View {
             iconButton(speaking ? "stop.circle.fill"
                        : "speaker.wave.2",
                        label: speaking ? "Berhenti membaca"
@@ -2474,6 +2533,10 @@ struct AIAssistantActionBar: View {
                        active: speaking) {
                 speaker.toggle(id: item.id, markdown: item.text)
             }
+    }
+
+    @ViewBuilder
+    private var shareButton: some View {
             ShareLink(item: item.text) {
                 Image(systemName: "square.and.arrow.up")
                     .font(.subheadline)
@@ -2482,6 +2545,10 @@ struct AIAssistantActionBar: View {
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("Bagikan jawaban")
+    }
+
+    @ViewBuilder
+    private var moreMenu: some View {
             Menu {
                 Menu {
                     ForEach(aiReactionEmojis, id: \.self) { e in
@@ -2535,11 +2602,6 @@ struct AIAssistantActionBar: View {
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("Menu jawaban")
-            Spacer()
-        }
-        .sheet(item: $exportURL) { url in
-            AIShareSheet(url: url)
-        }
     }
 }
 
