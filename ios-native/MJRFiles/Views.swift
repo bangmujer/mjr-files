@@ -2575,6 +2575,12 @@ struct BrowserView: View {
     @State var archiveEntry: FileEntry?
     @State var restoreEntry: FileEntry?
     @State var restoreTarget = ""
+    // Generasi load: hanya hasil load terakhir yang boleh menulis
+    // entries. Tanpa ini hasil load lama (buka folder/pull-refresh)
+    // bisa datang belakangan dan menimpa daftar baru sesudah
+    // compress, jadi arsip hasil tidak muncul sampai back+masuk lagi.
+    @State var loadGeneration = 0
+    @State var highlightPath: String?
 
     var remote: Remote { Remote(profile: profile) }
     var scope: String { "\(profile.name)|\(profile.detail)" }
@@ -2662,6 +2668,7 @@ struct BrowserView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            ScrollViewReader { proxy in
             List {
             if selecting {
                 Section {
@@ -2700,19 +2707,20 @@ struct BrowserView: View {
                 Section("Hasil pencarian (\(searchResults.count))") {
                     ForEach(searchResults) { entry in
                         row(entry, subtitle: searchSnippets[entry.path])
+                            .id(entry.path)
                     }
                 }
             } else if gridMode {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 84))],
                           spacing: 14) {
                     ForEach(visible) { entry in
-                        gridCell(entry)
+                        gridCell(entry).id(entry.path)
                     }
                 }
                 .listRowSeparator(.hidden)
             } else {
                 ForEach(visible) { entry in
-                    row(entry)
+                    row(entry).id(entry.path)
                 }
             }
             Section {
@@ -2720,6 +2728,14 @@ struct BrowserView: View {
                     .font(.caption).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .center)
                     .listRowSeparator(.hidden)
+            }
+            }
+            .onChange(of: highlightPath) { newValue in
+                if let newValue {
+                    withAnimation {
+                        proxy.scrollTo(newValue, anchor: .center)
+                    }
+                }
             }
             }
         }
@@ -2797,8 +2813,8 @@ struct BrowserView: View {
                 } label: { Image(systemName: "ellipsis.circle") }
             }
         }
-        .refreshable { load() }
-        .task { load() }
+        .refreshable { await loadAsync() }
+        .task { await loadAsync() }
     }
 
     var withCreationAlerts: some View {
@@ -3186,7 +3202,17 @@ struct BrowserView: View {
                     .offset(x: 4, y: 4)
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(entry.name)
+                HStack(spacing: 6) {
+                    Text(entry.name)
+                    if highlightPath == entry.path {
+                        Text("Baru")
+                            .font(.caption2.bold())
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.accentColor.opacity(0.2),
+                                        in: Capsule())
+                    }
+                }
                 Text(subtitle ?? (entry.isDir ? "Folder" : ByteCountFormatter.string(
                     fromByteCount: entry.size, countStyle: .file)))
                     .font(.caption).foregroundStyle(.secondary)
@@ -3196,6 +3222,10 @@ struct BrowserView: View {
                 Image(systemName: "star.fill").foregroundStyle(.yellow)
             }
         }
+        .background(
+            highlightPath == entry.path
+                ? Color.accentColor.opacity(0.15) : Color.clear,
+            in: RoundedRectangle(cornerRadius: 8))
     }
 
     func upload(_ url: URL) {
@@ -3209,7 +3239,7 @@ struct BrowserView: View {
                     ? path + url.lastPathComponent
                     : path + "/" + url.lastPathComponent
                 try await remote.upload(data, to: target)
-                load()
+                await loadAsync()
             } catch { self.error = error.localizedDescription }
             busyMessage = nil
         }
@@ -3248,6 +3278,10 @@ struct BrowserView: View {
                 .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)
+        .background(
+            highlightPath == entry.path
+                ? Color.accentColor.opacity(0.15) : Color.clear,
+            in: RoundedRectangle(cornerRadius: 10))
         if entry.isDir {
             NavigationLink {
                 BrowserView(profile: profile, path: entry.path)
@@ -3271,17 +3305,67 @@ struct BrowserView: View {
     }
 
     func load() {
+        let generation = beginLoad()
+        Task { await performLoad(generation: generation) }
+    }
+
+    /// Versi load yang bisa di-await: operasi mutasi menunggu
+    /// refresh ini selesai sebelum indikator sibuk dimatikan.
+    func loadAsync() async {
+        await performLoad(generation: beginLoad())
+    }
+
+    private func beginLoad() -> Int {
+        loadGeneration += 1
         loading = true
-        Task {
-            do {
-                entries = try await remote.list(path)
-                bindPaths = Set((try? await remote.bindMounts()) ?? [])
-                error = nil
-            } catch {
-                self.error = error.localizedDescription
-            }
-            loading = false
+        return loadGeneration
+    }
+
+    private func performLoad(generation: Int) async {
+        let targetPath = path
+        do {
+            let listed = try await remote.list(targetPath)
+            let binds = Set((try? await remote.bindMounts()) ?? [])
+            // Hasil basi (ada load lebih baru / folder sudah pindah)
+            // dibuang, tidak boleh menimpa daftar yang lebih baru.
+            guard generation == loadGeneration,
+                  targetPath == path else { return }
+            entries = listed
+            bindPaths = binds
+            error = nil
+        } catch {
+            guard generation == loadGeneration,
+                  targetPath == path else { return }
+            self.error = error.localizedDescription
         }
+        if generation == loadGeneration { loading = false }
+    }
+
+    /// Pesan selesai: nama hasil bila di folder saat ini, path
+    /// penuh bila hasil jatuh di folder lain (fallback EROFS).
+    func resultMessage(_ verb: String, _ resultPath: String) -> String {
+        let parent = (resultPath as NSString).deletingLastPathComponent
+        let name = (resultPath as NSString).lastPathComponent
+        if parent == path || parent + "/" == path {
+            return "\(verb) selesai: \(name)"
+        }
+        return "\(verb) selesai: \(resultPath)"
+    }
+
+    /// Refresh daftar (di-await), lalu highlight + auto-scroll ke
+    /// baris hasil bila hasil ada di folder saat ini.
+    func revealResult(_ resultPath: String, message: String?) async {
+        await loadAsync()
+        let parent = (resultPath as NSString).deletingLastPathComponent
+        if parent == path || parent + "/" == path,
+           entries.contains(where: { $0.path == resultPath }) {
+            highlightPath = resultPath
+            Task {
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                if highlightPath == resultPath { highlightPath = nil }
+            }
+        }
+        if let message { bindMessage = message }
     }
 
     func create(dir: Bool) {
@@ -3291,7 +3375,7 @@ struct BrowserView: View {
             do {
                 if dir { try await remote.mkdir(target) }
                 else { try await remote.createFile(target) }
-                load()
+                await loadAsync()
             } catch { self.error = error.localizedDescription }
         }
     }
@@ -3300,7 +3384,7 @@ struct BrowserView: View {
         Task {
             do {
                 try await remote.delete(entry.path)
-                load()
+                await loadAsync()
             } catch { self.error = error.localizedDescription }
         }
     }
@@ -3330,8 +3414,9 @@ struct BrowserView: View {
         busyMessage = "Menyalin & memasang bind mount…"
         Task {
             do {
-                bindMessage = try await remote.bindMount(entry.path)
-                load()
+                let message = try await remote.bindMount(entry.path)
+                await loadAsync()
+                bindMessage = message
             } catch { self.error = error.localizedDescription }
             busyMessage = nil
         }
@@ -3342,8 +3427,8 @@ struct BrowserView: View {
         Task {
             do {
                 try await remote.unbind(entry.path)
+                await loadAsync()
                 bindMessage = "Bind mount \(entry.path) dilepas, kembali ke folder asli."
-                load()
             } catch { self.error = error.localizedDescription }
             busyMessage = nil
         }
@@ -3365,7 +3450,7 @@ struct BrowserView: View {
         Task {
             do {
                 try await remote.chmod(entry.path, mode: clean)
-                load()
+                await loadAsync()
             } catch { self.error = error.localizedDescription }
         }
     }
@@ -3379,8 +3464,8 @@ struct BrowserView: View {
             for target in targets {
                 try? await remote.delete(target)
             }
+            await loadAsync()
             busyMessage = nil
-            load()
         }
     }
 
@@ -3390,11 +3475,28 @@ struct BrowserView: View {
         selected = []
         busyMessage = "Mengompres \(targets.count) item…"
         Task {
+            var results: [String] = []
             for target in targets {
-                _ = try? await remote.compress(target, format: "tar.gz")
+                if let dest = try? await remote.compress(
+                    target, format: "tar.gz") {
+                    results.append(dest)
+                }
+            }
+            if let first = results.first {
+                let names = results.map {
+                    resultMessage("Compress", $0)
+                        .replacingOccurrences(
+                            of: "Compress selesai: ", with: "")
+                }.joined(separator: ", ")
+                await revealResult(
+                    first,
+                    message: "\(results.count)/\(targets.count) "
+                        + "terkompres: \(names)")
+            } else {
+                await loadAsync()
+                error = "Compress gagal untuk semua item terpilih."
             }
             busyMessage = nil
-            load()
         }
     }
 
@@ -3406,7 +3508,7 @@ struct BrowserView: View {
         Task {
             do {
                 try await remote.rename(entry.path, dest)
-                load()
+                await loadAsync()
             } catch { self.error = error.localizedDescription }
         }
     }
@@ -3415,8 +3517,10 @@ struct BrowserView: View {
         busyMessage = "Mengompres \(entry.name)…"
         Task {
             do {
-                _ = try await remote.compress(entry.path, format: format)
-                load()
+                let dest = try await remote.compress(
+                    entry.path, format: format)
+                await revealResult(
+                    dest, message: resultMessage("Compress", dest))
             } catch { self.error = error.localizedDescription }
             busyMessage = nil
         }
@@ -3426,7 +3530,7 @@ struct BrowserView: View {
         Task {
             do {
                 try await remote.duplicate(entry.path)
-                load()
+                await loadAsync()
             } catch { self.error = error.localizedDescription }
         }
     }
@@ -3436,8 +3540,8 @@ struct BrowserView: View {
         Task {
             do {
                 let dest = try await remote.extract(entry.path)
-                bindMessage = "Decompress selesai: \(entry.name) -> \(dest)"
-                load()
+                await revealResult(
+                    dest, message: resultMessage("Decompress", dest))
             } catch { self.error = error.localizedDescription }
             busyMessage = nil
         }
@@ -3453,9 +3557,11 @@ struct BrowserView: View {
         busyMessage = "Decompress \(archives.count) arsip…"
         Task {
             var lines: [String] = []
+            var dests: [String] = []
             for entry in archives {
                 do {
                     let dest = try await remote.extract(entry.path)
+                    dests.append(dest)
                     lines.append("OK \(entry.name) -> \(dest)")
                 } catch {
                     lines.append("GAGAL \(entry.name): \(error.localizedDescription)")
@@ -3464,9 +3570,14 @@ struct BrowserView: View {
             if skipped > 0 {
                 lines.append("Dilewati \(skipped) item bukan arsip.")
             }
+            if let first = dests.first {
+                await revealResult(
+                    first, message: lines.joined(separator: "\n"))
+            } else {
+                await loadAsync()
+                bindMessage = lines.joined(separator: "\n")
+            }
             busyMessage = nil
-            bindMessage = lines.joined(separator: "\n")
-            load()
         }
     }
 
@@ -3483,8 +3594,8 @@ struct BrowserView: View {
         Task {
             do {
                 let log = try await remote.restoreArchive(entry.path, to: target)
+                await loadAsync()
                 bindMessage = log
-                load()
             } catch { self.error = error.localizedDescription }
             busyMessage = nil
         }
@@ -3506,7 +3617,7 @@ struct BrowserView: View {
         Task {
             do {
                 try await remote.moveCopy(entry.path, to: dest, move: move)
-                load()
+                await loadAsync()
             } catch { self.error = error.localizedDescription }
             busyMessage = nil
         }
@@ -3551,7 +3662,7 @@ struct BrowserView: View {
                     .appendingPathComponent((archive as NSString).lastPathComponent)
                 try data.write(to: url)
                 shareURL = url
-                load()
+                await revealResult(archive, message: nil)
             } catch { self.error = error.localizedDescription }
             busyMessage = nil
         }

@@ -1250,6 +1250,10 @@ struct CPanelFileManagerView: View {
     @State var editing: CPFileEntry?
     @State var editText = ""
     @State var editLoading = false
+    // Generasi load: hasil load lama tidak boleh menimpa daftar baru
+    // (mis. arsip hasil Kompres ZIP hilang sampai folder dibuka ulang).
+    @State var loadGeneration = 0
+    @State var highlightName: String?
 
     var client: CPanelClient { CPanelClient(profile: profile) }
 
@@ -1267,10 +1271,11 @@ struct CPanelFileManagerView: View {
                         systemImage: "folder.badge.questionmark",
                         description: Text(error))
                 } else {
+                    ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(spacing: 8) {
                             ForEach(entries) { entry in
-                                fileRow(entry)
+                                fileRow(entry).id(entry.name)
                             }
                             if entries.isEmpty {
                                 Text("Folder kosong.")
@@ -1279,6 +1284,14 @@ struct CPanelFileManagerView: View {
                             }
                         }
                         .padding(.horizontal, 16)
+                    }
+                    .onChange(of: highlightName) { newValue in
+                        if let newValue {
+                            withAnimation {
+                                proxy.scrollTo(newValue, anchor: .center)
+                            }
+                        }
+                    }
                     }
                     footerBar
                 }
@@ -1459,6 +1472,11 @@ struct CPanelFileManagerView: View {
         }
         .padding(10)
         .cpGlass(radius: 16)
+        .overlay(
+            RoundedRectangle(cornerRadius: 16)
+                .stroke(highlightName == entry.name
+                        ? Color.accentColor : Color.clear,
+                        lineWidth: 2))
         .contentShape(Rectangle())
         .onTapGesture {
             if entry.isDir {
@@ -1484,12 +1502,17 @@ struct CPanelFileManagerView: View {
     }
 
     func load() async {
+        loadGeneration += 1
+        let generation = loadGeneration
+        let targetDir = dir
         loading = true
         error = nil
         do {
             let data = try await client.call(
                 "Fileman", "list_files",
-                ["dir": dir, "show_hidden": "1"])
+                ["dir": targetDir, "show_hidden": "1"])
+            guard generation == loadGeneration,
+                  targetDir == dir else { return }
             entries = cpRows(data).compactMap { row in
                 guard let name = cpString(row["file"]),
                       name != ".", name != ".." else { return nil }
@@ -1509,10 +1532,21 @@ struct CPanelFileManagerView: View {
                 return $0.name.lowercased() < $1.name.lowercased()
             }
         } catch {
+            guard generation == loadGeneration,
+                  targetDir == dir else { return }
             self.error = error.localizedDescription
             entries = []
         }
-        loading = false
+        if generation == loadGeneration { loading = false }
+    }
+
+    func markHighlight(_ name: String) {
+        guard entries.contains(where: { $0.name == name }) else { return }
+        highlightName = name
+        Task {
+            try? await Task.sleep(nanoseconds: 10_000_000_000)
+            if highlightName == name { highlightName = nil }
+        }
     }
 
     func upload(_ urls: [URL]) async {
@@ -1646,8 +1680,9 @@ struct CPanelFileManagerView: View {
             try await client.fileOp(
                 "compress", source: dir + "/" + entry.name,
                 dest: dir + "/" + entry.name + ".zip")
-            message = "\(entry.name).zip dibuat."
             await load()
+            markHighlight(entry.name + ".zip")
+            message = "Compress selesai: \(entry.name).zip"
         } catch {
             message = "Kompres gagal: " + error.localizedDescription
         }
@@ -1657,8 +1692,16 @@ struct CPanelFileManagerView: View {
         do {
             try await client.fileOp(
                 "extract", source: dir + "/" + entry.name, dest: dir)
-            message = "\(entry.name) diekstrak di \(dir)."
             await load()
+            var stem = entry.name
+            for ext in [".tar.gz", ".tgz", ".zip"] {
+                if stem.lowercased().hasSuffix(ext) {
+                    stem = String(stem.dropLast(ext.count))
+                    break
+                }
+            }
+            markHighlight(stem)
+            message = "Decompress selesai: \(stem) di \(dir)."
         } catch {
             message = "Ekstrak gagal: " + error.localizedDescription
         }
