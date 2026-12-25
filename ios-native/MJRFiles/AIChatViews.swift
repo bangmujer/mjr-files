@@ -4423,6 +4423,37 @@ struct AIChatView: View {
         }
     }
 
+    // Teks banner berjalan dihitung di luar closure ViewBuilder:
+    // rantai ternary + konkatenasi string panjang di dalam
+    // Text(...) closure HStack memicu error type-checker
+    // "'self' used in closure in a non-escaping context before
+    // 'self' is available" (CI run #342, baris 4433).
+    private var runningBannerText: String {
+        var text = ""
+        if !engine.activeRoleLabel.isEmpty {
+            text += engine.activeRoleLabel + " · "
+        }
+        if engine.backgroundExpired {
+            text += "Waktu background iOS habis; checkpoint "
+                + "tersimpan, hasil tool tidak hilang."
+        } else if keepAlive.isActive {
+            text += "Berjalan di background (audio senyap) "
+                + "— aman keluar app. Checkpoint tetap "
+                + "tersimpan tiap langkah."
+        } else if keepAlive.failed {
+            text += "Keep-alive audio senyap gagal; memakai "
+                + "batas background iOS (±30 detik–3 "
+                + "menit). Checkpoint tersimpan tiap "
+                + "langkah."
+        } else {
+            text += "Berjalan di background — aman pindah "
+                + "layar/tab. iOS memberi waktu terbatas "
+                + "(±30 detik–3 menit); checkpoint "
+                + "tersimpan tiap langkah."
+        }
+        return text
+    }
+
     // Status checkpoint: berjalan (aman pindah layar, batas
     // background iOS disebut jujur) atau terputus + Lanjutkan.
     @ViewBuilder
@@ -4430,25 +4461,7 @@ struct AIChatView: View {
         if engine.isRunning {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text((engine.activeRoleLabel.isEmpty
-                        ? ""
-                        : engine.activeRoleLabel + " · ")
-                    + (engine.backgroundExpired
-                    ? "Waktu background iOS habis; checkpoint "
-                        + "tersimpan, hasil tool tidak hilang."
-                    : keepAlive.isActive
-                    ? "Berjalan di background (audio senyap) "
-                        + "— aman keluar app. Checkpoint tetap "
-                        + "tersimpan tiap langkah."
-                    : keepAlive.failed
-                    ? "Keep-alive audio senyap gagal; memakai "
-                        + "batas background iOS (±30 detik–3 "
-                        + "menit). Checkpoint tersimpan tiap "
-                        + "langkah."
-                    : "Berjalan di background — aman pindah "
-                        + "layar/tab. iOS memberi waktu terbatas "
-                        + "(±30 detik–3 menit); checkpoint "
-                        + "tersimpan tiap langkah."))
+                Text(runningBannerText)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 0)
