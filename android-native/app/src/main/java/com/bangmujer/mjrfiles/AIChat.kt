@@ -5031,14 +5031,11 @@ leadingIcon = { MJRPlainIcon(Icons.AutoMirrored.Outlined.Send, MJRAccent.Teal) }
                     DropdownMenuItem(
 leadingIcon = { MJRPlainIcon(Icons.Outlined.Groups, if (multiOnUi) MJRAccent.Purple else MJRAccent.Gray) },
                         text = {
-                            Column {
-                                Text("Multi Agent: " +
-                                    if (multiOnUi) "Aktif"
-                                    else "Nonaktif")
-                                Text(multiSummary,
-                                    style = MaterialTheme.typography.bodySmall)
-                            }
+                            Text("Multi Agent: " +
+                                if (multiOnUi) "Aktif"
+                                else "Nonaktif")
                         },
+                        supportingText = { Text(multiSummary) },
                         onClick = {
                             menuOpen = false
                             setMultiAgent(!multiOnUi)
