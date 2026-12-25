@@ -10,10 +10,21 @@ android {
         applicationId = "com.bangmujer.mjr_files"
         minSdk = 26
         targetSdk = 35
-        versionCode = 104
-        versionName = "0.3.69"
+        versionCode = 106
+        versionName = "0.3.71"
     }
     buildFeatures { compose = true }
+    packaging {
+        jniLibs {
+            // libproot.so + libproot-loader.so adalah executable
+            // proot/loader yang dibuild CI dari source termux/proot
+            // dan ditaruh di jniLibs/arm64-v8a. Legacy packaging
+            // wajib supaya installer mengekstraknya ke
+            // nativeLibraryDir yang boleh dieksekusi; tanpa ini
+            // W^X Android 10+ menolak exec loader dari folder data.
+            useLegacyPackaging = true
+        }
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
