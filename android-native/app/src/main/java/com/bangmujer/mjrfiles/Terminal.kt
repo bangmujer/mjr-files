@@ -1467,13 +1467,14 @@ private fun handleTerminalKey(
 // jujur di UI. Mode Normal tanpa apt/pkg; mode Termux di
 // TermuxBridge.kt menjalankan perintah di app Termux resmi.
 
-// Local Terminal Android dua mode: Normal (/system/bin/sh
-// existing) dan Termux (integrasi resmi app Termux F-Droid/
-// GitHub lewat RUN_COMMAND, lihat TermuxBridge.kt).
+// Local Terminal Android tiga mode: Normal (/system/bin/sh),
+// Termux Tertanam (bootstrap resmi + proot, EmbeddedTermux.kt),
+// dan Termux F-Droid (integrasi app resmi lewat RUN_COMMAND,
+// lihat TermuxBridge.kt).
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LocalShellScreen(onBack: () -> Unit) {
-    var termuxMode by remember { mutableStateOf(false) }
+    var localMode by remember { mutableStateOf(0) } // 0 Normal, 1 Tertanam, 2 F-Droid
     Scaffold(
         topBar = {
             TopAppBar(
@@ -1506,9 +1507,12 @@ fun LocalShellScreen(onBack: () -> Unit) {
                     .padding(4.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                listOf(false to "Normal", true to "Termux")
-                    .forEach { (isTermux, label) ->
-                        val selected = termuxMode == isTermux
+                listOf(
+                    0 to "Normal",
+                    1 to "Tertanam",
+                    2 to "F-Droid"
+                ).forEach { (mode, label) ->
+                        val selected = localMode == mode
                         Box(
                             Modifier
                                 .weight(1f)
@@ -1521,7 +1525,7 @@ fun LocalShellScreen(onBack: () -> Unit) {
                                         Color.Transparent
                                     }
                                 )
-                                .clickable { termuxMode = isTermux }
+                                .clickable { localMode = mode }
                                 .padding(vertical = 8.dp),
                             contentAlignment = Alignment.Center
                         ) {
@@ -1541,10 +1545,10 @@ fun LocalShellScreen(onBack: () -> Unit) {
                     }
             }
             Box(Modifier.fillMaxSize()) {
-                if (termuxMode) {
-                    TermuxPanel()
-                } else {
-                    NormalLocalShellPanel()
+                when (localMode) {
+                    1 -> EmbeddedTermuxPanel()
+                    2 -> TermuxPanel()
+                    else -> NormalLocalShellPanel()
                 }
             }
         }

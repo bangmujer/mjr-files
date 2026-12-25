@@ -114,6 +114,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -200,7 +202,13 @@ data class AIItem(
     val exitCode: Int? = null,
     // Waktu mulai eksekusi tool (epoch ms, 0 = tidak tahu);
     // chip running menampilkan elapsed dari sini.
-    val startedAt: Long = 0L
+    val startedAt: Long = 0L,
+    // Environment run_script kartu ini: "" = server target
+    // (termasuk sesi lama tanpa field ini), "normal" =
+    // Local Normal, "embedded" = Termux Tertanam,
+    // "fdroid" = Termux F-Droid. Retry memakai environment
+    // asal kartu ini, bukan target chat saat ini.
+    val environment: String = ""
 )
 
 // Tool yang diminta model tapi hasilnya belum masuk history.
@@ -211,18 +219,26 @@ data class AIPendingTool(
     val detail: String,
     val argsJson: String,
     var state: String = "pending",
-    val mutating: Boolean = true
+    val mutating: Boolean = true,
+    // Environment run_script saat tool diminta ("" = server,
+    // normal|embedded|fdroid lokal). Checkpoint lama tanpa
+    // field ini = server, persis perilaku dulu. Lanjutkan
+    // menjalankan pending di environment asalnya walau chip
+    // target sudah diganti user.
+    val environment: String = ""
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("callId", callId).put("tool", tool)
         .put("detail", detail).put("argsJson", argsJson)
         .put("state", state).put("mutating", mutating)
+        .put("environment", environment)
     companion object {
         fun fromJson(o: JSONObject) = AIPendingTool(
             o.optString("callId"), o.optString("tool"),
             o.optString("detail"), o.optString("argsJson", "{}"),
             o.optString("state", "pending"),
-            o.optBoolean("mutating", true))
+            o.optBoolean("mutating", true),
+            o.optString("environment"))
     }
 }
 
@@ -293,7 +309,14 @@ data class AISession(
     // Kemarin / Lebih lama + label waktu, dan pin.
     // Sesi lama tanpa field = 0 / false.
     var updatedAt: Long = System.currentTimeMillis(),
-    var pinned: Boolean = false
+    var pinned: Boolean = false,
+    // Target run_script chat ini, persisten per chat:
+    // "" = server target (serverId/serverName), "normal" =
+    // Local Normal, "embedded" = Termux Tertanam,
+    // "fdroid" = Termux F-Droid. Sesi lama JSON tanpa field
+    // ini = "" (server, persis dulu). Pilih profil server
+    // di picker mengosongkan field ini kembali.
+    var localTarget: String = ""
 )
 
 // Usage resmi server satu peran pada satu provider+model:
@@ -335,6 +358,93 @@ fun aiRoleName(roleId: String): String = when (roleId) {
 // Label segmen di atas jawaban peran: "Perencana · model".
 fun aiRoleLabel(roleId: String, model: String): String =
     aiRoleName(roleId) + " · " + model.ifBlank { "model belum diisi" }
+
+// --- Target lokal run_script (v0.3.70) ---
+// Kode target: "" = server, normal|embedded|fdroid lokal.
+fun aiLocalTargetName(target: String): String = when (target) {
+    "normal" -> "Local Normal"
+    "embedded" -> "Termux Tertanam"
+    "fdroid" -> "Termux F-Droid"
+    else -> ""
+}
+
+// Nama target tampil (header/chip/approval/kartu): lokal
+// memakai nama environment-nya, server memakai nama profil.
+fun aiTargetDisplayName(
+    localTarget: String, serverName: String?
+): String = aiLocalTargetName(localTarget).ifEmpty {
+    serverName?.ifBlank { "Server" } ?: "Belum ada server"
+}
+
+// Environment aktif + batasnya untuk system prompt dan
+// planner prompt: model wajib menulis perintah yang cocok
+// dengan environment ini, bukan mengarang pkg di Normal
+// atau menganggap lokal itu server.
+fun aiEnvironmentPrompt(
+    localTarget: String, serverName: String?,
+    serverDetail: String?
+): String = when (localTarget) {
+    "normal" ->
+        "Environment aktif run_script: Local Normal di HP " +
+            "user, BUKAN server. Shell-nya /system/bin/sh " +
+            "(mksh Android) sebagai user app, cwd folder app " +
+            "filesDir/MJR Files, tool sistem Android/toybox " +
+            "terbatas, tanpa root. TIDAK ada pkg/apt dan " +
+            "tidak ada bash/python kecuali binary sistem " +
+            "Android memang menyediakannya; jangan pakai " +
+            "pkg install, apt, atau bash-ism. Tiap " +
+            "run_script proses one-shot baru: cd/export/" +
+            "variabel tidak persisten antar panggilan, file " +
+            "di folder app persisten. Perintah harus " +
+            "non-interaktif dan selesai sendiri."
+    "embedded" ->
+        "Environment aktif run_script: Termux Tertanam di " +
+            "dalam MJR Files di HP user, BUKAN server. " +
+            "bash + pkg dari bootstrap Termux resmi jalan " +
+            "lewat proot dengan prefix " +
+            "/data/data/com.termux/files/usr dan home " +
+            "/data/data/com.termux/files/home (bind ke " +
+            "folder app; ~/MJRFiles folder bersama bila " +
+            "ter-bind). proot lebih lambat dari Termux asli " +
+            "dan sebagian syscall dibatasi Android, jadi " +
+            "perintah berat/pkg install bisa lama: pakai " +
+            "pkg install -y, batasi output, timeout " +
+            "run_script 300 detik lalu proses dibunuh. " +
+            "Bootstrap harus sudah terinstall dulu; bila " +
+            "hasil tool bilang bootstrap belum terinstall, " +
+            "sampaikan langkah Local Terminal > Tertanam > " +
+            "Install Bootstrap ke user, jangan anggap " +
+            "sudah jalan dan jangan pindah target sendiri. " +
+            "Tiap run_script one-shot bash -lc baru: cd/" +
+            "export tidak persisten antar panggilan, file " +
+            "di home/prefix persisten. Non-interaktif."
+    "fdroid" ->
+        "Environment aktif run_script: Termux F-Droid " +
+            "(app Termux resmi di HP user) lewat " +
+            "RUN_COMMAND background, BUKAN server dan bukan " +
+            "bootstrap di dalam MJR. Perintah jalan sh -lc " +
+            "di home Termux; bash/pkg/python tersedia " +
+            "sesuai paket Termux user. Batas keras: MJR " +
+            "menunggu hasil maks 180 detik (sesudah timeout " +
+            "perintah bisa saja masih jalan di Termux dan " +
+            "tidak bisa dibunuh dari MJR, hasil telat " +
+            "diabaikan) dan output dipotong Termux sekitar " +
+            "100KB, jadi batasi output head/tail/grep dan " +
+            "hindari perintah >180 detik. Wajib " +
+            "allow-external-apps=true di " +
+            "~/.termux/termux.properties + izin RUN_COMMAND " +
+            "untuk MJR Files; bila hasil tool error setup, " +
+            "sampaikan langkah itu ke user, jangan pindah " +
+            "target sendiri. Tiap run_script one-shot: cd/" +
+            "export tidak persisten antar panggilan, file " +
+            "di home Termux persisten. Non-interaktif, " +
+            "pkg install pakai -y."
+    else ->
+        "Environment aktif run_script: server target " +
+            (serverName ?: "-") + " (" +
+            (serverDetail ?: "-") + "). Perintah shell jalan " +
+            "di server itu, bukan di HP."
+}
 
 // Heuristik nama model yang dikenal BUKAN model chat tool
 // calling (embedding/tts/gambar/base/instruct lama dsb).
@@ -791,7 +901,8 @@ class AISettings(
                         if (it.has("exitCode") &&
                             !it.isNull("exitCode")
                         ) it.optInt("exitCode") else null,
-                        it.optLong("startedAt")))
+                        it.optLong("startedAt"),
+                        it.optString("environment")))
                 }
                 val history = o.optJSONArray("history") ?: JSONArray()
                 for (j in 0 until history.length()) {
@@ -845,6 +956,11 @@ class AISettings(
                 session.cpLoopNote = o.optString("cpLoopNote")
                 session.updatedAt = o.optLong("updatedAt")
                 session.pinned = o.optBoolean("pinned", false)
+                // Sesi lama tanpa field = server ("").
+                session.localTarget = o.optString("localTarget")
+                    .takeIf {
+                        it in listOf("normal", "embedded", "fdroid")
+                    } ?: ""
                 val pendingArr = o.optJSONArray("cpPending")
                 if (pendingArr != null) {
                     for (j in 0 until pendingArr.length()) {
@@ -888,6 +1004,7 @@ class AISettings(
                     .put("savedScriptId", it.savedScriptId)
                     .put("roleLabel", it.roleLabel)
                     .put("startedAt", it.startedAt)
+                    .put("environment", it.environment)
                 it.exitCode?.let { code ->
                     obj.put("exitCode", code)
                 }
@@ -912,6 +1029,7 @@ class AISettings(
             }
             sessionObj.put("updatedAt", s.updatedAt)
                 .put("pinned", s.pinned)
+                .put("localTarget", s.localTarget)
                 .put("multiAgent", s.multiAgent)
                 .put("maPlannerOn", s.maPlannerOn)
                 .put("maReviewerOn", s.maReviewerOn)
@@ -1568,6 +1686,27 @@ fun aiSizeText(bytes: Int): String = when {
 }
 
 
+// Permintaan approval tool: nama tool + detail + label
+// environment/target tempat tool akan jalan (server profil
+// / Local Normal / Termux Tertanam / Termux F-Droid /
+// Browser / Files) supaya user menyetujui dengan tahu
+// persis perintahnya jalan di mana.
+// Hasil run_script lokal: output gabung + exit code asli
+// (null = timeout/tidak diketahui). Marker [exit N]
+// ditambah lewat CapturedOutput.displayText supaya format
+// ke model sama dengan server.
+data class AILocalRunResult(
+    val output: String, val exitCode: Int?,
+    val timedOut: Boolean = false
+)
+
+data class AIApprovalRequest(
+    val toolName: String,
+    val detail: String,
+    val environmentLabel: String,
+    val deferred: CompletableDeferred<Boolean>
+)
+
 // Runtime AI Chat bersama, TIDAK terikat lifecycle composable:
 // scope + state hidup di object ini, jadi pindah tab/layar atau
 // app background tidak membatalkan loop model/tool yang jalan.
@@ -1579,6 +1718,9 @@ object AIChatRuntime {
     val sessionState = mutableStateOf(AISession())
     val items = mutableStateListOf<AIItem>()
     val serverIdState = mutableStateOf("")
+    // Target lokal chat aktif ("" = server); cermin
+    // session.localTarget supaya header/chip recompose.
+    val localTargetState = mutableStateOf("")
     val thinkingState = mutableStateOf(false)
     val streamingTextState = mutableStateOf("")
     val streamingReasoningState = mutableStateOf("")
@@ -1591,10 +1733,11 @@ object AIChatRuntime {
     val modelNameState = mutableStateOf("")
     val usageState = mutableStateOf(LongArray(7))
     val allUsageState = mutableStateOf(LongArray(7))
-    val approvalState = mutableStateOf<Triple<String, String,
-        CompletableDeferred<Boolean>>?>(null)
-    // Konfirmasi rerun tool mutasi unknown: Pair(detail, deferred)
-    val rerunState = mutableStateOf<Pair<String,
+    val approvalState =
+        mutableStateOf<AIApprovalRequest?>(null)
+    // Konfirmasi rerun tool mutasi unknown:
+    // Triple(detail, label environment asal, deferred)
+    val rerunState = mutableStateOf<Triple<String, String,
         CompletableDeferred<Boolean>>?>(null)
     val jobState = mutableStateOf<Job?>(null)
     val loopActiveState = mutableStateOf(false)
@@ -1749,6 +1892,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         AIChatRuntime.items.clear()
         AIChatRuntime.items.addAll(first.items)
         AIChatRuntime.serverIdState.value = first.serverId
+        AIChatRuntime.localTargetState.value = first.localTarget
         AIChatRuntime.modelNameState.value = rtSettings.model
         AIChatRuntime.usageState.value =
             first.usage?.copyOf() ?: LongArray(7)
@@ -1791,7 +1935,8 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                             "Lanjutkan untuk konfirmasi dulu.",
                         state = "failed", callId = pt.callId,
                         argsJson = pt.argsJson,
-                        failureKind = "network"))
+                        failureKind = "network",
+                        environment = pt.environment))
                 }
             }
             first.items.clear()
@@ -1814,6 +1959,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
     var session by AIChatRuntime.sessionState
     val items = AIChatRuntime.items
     var serverId by AIChatRuntime.serverIdState
+    var localTarget by AIChatRuntime.localTargetState
     var input by remember { mutableStateOf("") }
     var thinking by AIChatRuntime.thinkingState
     var streamingText by AIChatRuntime.streamingTextState
@@ -1859,6 +2005,48 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
     var rerunConfirm by AIChatRuntime.rerunState
     var job by AIChatRuntime.jobState
     val listState = rememberLazyListState()
+    // Tombol lompat ke bawah + auto-scroll sopan: hanya
+    // auto-scroll bila user memang sedang di bawah
+    // (stickToBottom). User membaca riwayat di atas =
+    // pesan baru tidak memaksa scroll, tombol melayang
+    // muncul dengan badge jumlah pesan baru.
+    val stickToBottomState = remember { mutableStateOf(true) }
+    val newSinceBottomState = remember { mutableStateOf(0) }
+    val prevItemCountState = remember { mutableStateOf(0) }
+    val jumpingToBottomState = remember { mutableStateOf(false) }
+    val isAtBottom by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val total = info.totalItemsCount
+            val last = info.visibleItemsInfo.lastOrNull()
+            total == 0 || (last != null &&
+                last.index >= total - 1 &&
+                last.offset + last.size <=
+                    info.viewportEndOffset + 8)
+        }
+    }
+    // Muncul hanya bila jarak ke bawah berarti: minimal
+    // 2 item dari terbawah, atau sisa scroll > 300px.
+    val showJumpButton by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val total = info.totalItemsCount
+            val last = info.visibleItemsInfo.lastOrNull()
+            if (total == 0 || last == null || isAtBottom) {
+                false
+            } else {
+                val remainingPx =
+                    if (last.index >= total - 1) {
+                        (last.offset + last.size) -
+                            info.viewportEndOffset
+                    } else {
+                        Int.MAX_VALUE
+                    }
+                total - 1 - last.index >= 2 ||
+                    remainingPx > 300
+            }
+        }
+    }
     val browser = AIChatRuntime.browser!!
     val attachments = AIChatRuntime.attachments
     var attachError by remember { mutableStateOf("") }
@@ -2012,6 +2200,10 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         session = picked
         items.clear(); items.addAll(picked.items)
         serverId = picked.serverId
+        localTarget = picked.localTarget
+        stickToBottomState.value = true
+        newSinceBottomState.value = 0
+        prevItemCountState.value = picked.items.size
         usage = picked.usage?.copyOf() ?: LongArray(7)
         if (picked.cpStatus == "running") {
             picked.cpStatus = "interrupted"
@@ -2021,8 +2213,85 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
             persist()
         }
     }
-    LaunchedEffect(items.size, thinking) {
-        if (items.isNotEmpty()) listState.animateScrollToItem(items.size + 1)
+    // Indeks item terbawah LazyColumn termasuk streaming /
+    // live tool / thinking / spacer bawah.
+    fun bottomItemIndex(): Int {
+        var total = items.size + 1 // spacer bawah
+        if (items.isEmpty() && !running) total += 1
+        if (streamingLabel.isNotEmpty() &&
+            (streamingText.isNotEmpty() ||
+                streamingReasoning.isNotEmpty())) total += 1
+        if (streamingReasoning.isNotEmpty()) total += 1
+        if (streamingText.isNotEmpty()) total += 1
+        if (liveTool != null) total += 1
+        if (thinking && streamingText.isEmpty() &&
+            streamingReasoning.isEmpty()) total += 1
+        // Hanya hitungan struktur saat ini: layoutInfo bisa
+        // basi lebih besar sesudah item dibuang (regenerate/
+        // edit) dan indeks di luar item count tidak aman.
+        return maxOf(total - 1, 0)
+    }
+
+    // Lompat ke chat paling bawah. Animator duration scale
+    // 0 (animasi dimatikan) = lompat langsung tanpa animasi.
+    suspend fun scrollToBottom() {
+        val target = bottomItemIndex()
+        jumpingToBottomState.value = true
+        try {
+            val animatorScale = try {
+                android.provider.Settings.Global.getFloat(
+                    context.contentResolver,
+                    android.provider.Settings.Global
+                        .ANIMATOR_DURATION_SCALE, 1f)
+            } catch (e: Exception) {
+                1f
+            }
+            if (animatorScale == 0f) {
+                listState.scrollToItem(target)
+            } else {
+                listState.animateScrollToItem(target)
+            }
+        } finally {
+            jumpingToBottomState.value = false
+        }
+        stickToBottomState.value = true
+        newSinceBottomState.value = 0
+    }
+
+    // User scroll manual: sampai bawah = stick + badge
+    // reset; menjauh dari bawah saat scroll = lepas stick
+    // (pesan baru berikutnya tidak memaksa scroll).
+    // Transisi layout karena item baru / lompat programatik
+    // tidak melepas stick.
+    LaunchedEffect(listState) {
+        snapshotFlow { isAtBottom }.collect { atBottom ->
+            if (atBottom) {
+                stickToBottomState.value = true
+                newSinceBottomState.value = 0
+            } else if (listState.isScrollInProgress &&
+                !jumpingToBottomState.value) {
+                stickToBottomState.value = false
+            }
+        }
+    }
+
+    // Pesan/tool/streaming baru: auto-scroll HANYA bila
+    // user sedang di bawah; bila membaca riwayat, hitung
+    // badge pesan baru sejak meninggalkan bawah.
+    LaunchedEffect(
+        session.id, items.size, thinking,
+        streamingText.isNotEmpty(), liveTool != null
+    ) {
+        val added = items.size - prevItemCountState.value
+        prevItemCountState.value = items.size
+        if (stickToBottomState.value) {
+            if (items.isNotEmpty() || thinking ||
+                liveTool != null) {
+                scrollToBottom()
+            }
+        } else if (added > 0) {
+            newSinceBottomState.value += added
+        }
     }
 
     // --- Multi Agent: konfigurasi per chat ---
@@ -2034,9 +2303,36 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
             serverId = server?.id ?: "",
             serverName = server?.name ?: "",
             model = settings.model)
+        // Chat baru mengikuti target aktif saat ini (server
+        // atau lokal), sama seperti serverId di atas.
+        created.localTarget = localTarget
         settings.applyMultiDefaults(created)
         return created
     }
+
+    // Ganti target run_script chat ini + persisten per chat.
+    // Pilih lokal: serverId profil tetap disimpan (panel
+    // action/lampiran + kembali ke server tidak hilang).
+    // Pilih server: localTarget dikosongkan, run_script
+    // kembali ke server itu.
+    fun setLocalTarget(target: String) {
+        localTarget = target
+        session.localTarget = target
+        persist()
+    }
+
+    fun setServerTarget(profile: HostProfile) {
+        serverId = profile.id
+        session.serverId = profile.id
+        session.serverName = profile.name
+        localTarget = ""
+        session.localTarget = ""
+        persist()
+    }
+
+    // Nama target aktif untuk header/chip/placeholder.
+    fun targetName(): String =
+        aiTargetDisplayName(localTarget, server?.name)
 
     // Toggle on/off tengah chat: hanya field sesi + default
     // chat baru yang berubah. Checkpoint, history, rencana,
@@ -2119,9 +2415,12 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
     }
 
     fun systemPrompt(): String {
-        var text = "Kamu asisten server di aplikasi MJR Files. Target server: " +
-            "${server?.name ?: "-"} (${server?.detail ?: "-"}). Kamu punya alat " +
-            "run_script untuk menjalankan perintah shell di server itu, " +
+        var text = "Kamu asisten di aplikasi MJR Files. " +
+            aiEnvironmentPrompt(
+                localTarget, server?.name, server?.detail) +
+            " Kamu punya alat " +
+            "run_script untuk menjalankan perintah shell di " +
+            "environment aktif itu, " +
             "save_file untuk menulis file teks langsung ke Files di HP " +
             "(Documents/MJR Files/AI), save_script untuk menyimpan " +
             "script ke menu Script app (kind shell/python/timpa, tidak " +
@@ -2135,7 +2434,9 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
             "Batas browser: tidak ada login otomatis, captcha/OTP harus " +
             "diselesaikan user sendiri, dan jangan pernah memasukkan " +
             "kredensial, password, atau kode OTP ke halaman web. " +
-            "Bila target profil cPanel pakai cpanel_action " +
+            "Panel action tetap memakai profil server yang " +
+            "terpilih (bukan environment lokal): bila target " +
+            "profil cPanel pakai cpanel_action " +
             "(module+function UAPI+params), DirectAdmin pakai " +
             "directadmin_action (command CMD_API_*+params), Plesk " +
             "pakai plesk_action (method+path /api/v2), Cloudflare " +
@@ -2145,9 +2446,22 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
             "dokumentasi, atau halaman web. Pakai alat-alat itu untuk " +
             "memeriksa dan mengerjakan permintaan user, jangan " +
             "mengarang isi file atau hasil perintah. Perintah harus " +
-            "non-interaktif dan selesai sendiri. Lampiran user ada di " +
-            "/home/hatch/workspace/ai-workdir/ (AI workdir), baca lewat " +
-            "run_script bila perlu. Jawab dalam bahasa yang dipakai user, " +
+            "non-interaktif dan selesai sendiri. " +
+            (if (localTarget.isEmpty()) {
+                "Lampiran user ada di " +
+                    "/home/hatch/workspace/ai-workdir/ (AI " +
+                    "workdir server), baca lewat run_script " +
+                    "bila perlu. "
+            } else {
+                "Lampiran user TIDAK otomatis terbaca " +
+                    "run_script lokal (lampiran file diupload " +
+                    "ke AI workdir server / folder internal " +
+                    "app, foto dikirim sebagai gambar ke " +
+                    "model); jangan mengarang isi lampiran " +
+                    "yang tidak terbaca dari environment " +
+                    "lokal ini. "
+            }) +
+            "Jawab dalam bahasa yang dipakai user, " +
             "ringkas dan jelas. Jangan menulis reasoning, monolog " +
             "internal, atau rencana berpikir (\"The user says...\", " +
             "\"Let me check...\") di jawaban akhir; langsung " +
@@ -2527,14 +2841,18 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
 
     fun plannerSystemPrompt(): String {
         var text = "Kamu Perencana dalam mode Multi Agent di " +
-            "aplikasi MJR Files. Target server: " +
-            (server?.name ?: "-") + " (" +
-            (server?.detail ?: "-") + "). Tugasmu hanya " +
+            "aplikasi MJR Files. " +
+            aiEnvironmentPrompt(
+                localTarget, server?.name, server?.detail) +
+            " Tugasmu hanya " +
             "menyusun rencana, kamu TIDAK punya tool dan " +
             "tidak menjalankan apa pun. Eksekutor sesudahmu " +
-            "punya tool run_script, save_file, save_script, " +
+            "punya tool run_script (di environment aktif di " +
+            "atas, rencanakan perintah yang cocok dengan " +
+            "batas environment itu), save_file, save_script, " +
             "web_search, web_fetch, browser_action, dan " +
-            "panel action. Jawab dalam bahasa user, hemat " +
+            "panel action (profil server). Jawab dalam " +
+            "bahasa user, hemat " +
             "token. Jangan menulis reasoning internal."
         val active = activeSkills()
         if (active.isNotEmpty()) {
@@ -2721,19 +3039,195 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
             .put("content", content))
     }
 
+    // Local Normal one-shot: /system/bin/sh -c script, cwd
+    // filesDir/MJR Files (sama panel Normal di Terminal.kt),
+    // stdout+stderr gabung streaming, exit asli. Stop user
+    // (cancellation) membunuh prosesnya.
+    suspend fun runNormalLocalScript(
+        script: String
+    ): AILocalRunResult {
+        val home = File(context.filesDir, "MJR Files")
+        home.mkdirs()
+        val builder = ProcessBuilder(
+            "/system/bin/sh", "-c", script)
+            .directory(home)
+            .redirectErrorStream(true)
+        builder.environment()["HOME"] = home.absolutePath
+        builder.environment()["PWD"] = home.absolutePath
+        builder.environment()["TERM"] = "xterm-256color"
+        val process = try {
+            withContext(Dispatchers.IO) { builder.start() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw IllegalStateException(
+                "Gagal spawn /system/bin/sh Local Normal: " +
+                    "${e.javaClass.simpleName}: ${e.message}",
+                e)
+        }
+        val captured = StringBuilder()
+        var truncated = false
+        val reader = Thread {
+            try {
+                val input = process.inputStream.bufferedReader()
+                val buffer = CharArray(4096)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    synchronized(captured) {
+                        if (captured.length < 8_000_000) {
+                            captured.append(buffer, 0, count)
+                        } else {
+                            truncated = true
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                // Proses dibunuh / stream ditutup.
+            }
+        }
+        reader.isDaemon = true
+        reader.start()
+        try {
+            while (process.isAlive) delay(100)
+        } catch (e: CancellationException) {
+            try {
+                process.destroy()
+                if (process.isAlive) process.destroyForcibly()
+            } catch (ignored: Exception) {
+            }
+            throw e
+        }
+        withContext(Dispatchers.IO) { reader.join(2_000L) }
+        var output = synchronized(captured) { captured.toString() }
+        val wasTruncated = synchronized(captured) { truncated }
+        if (wasTruncated) {
+            output += (if (output.endsWith("\n") ||
+                output.isEmpty()) "" else "\n") +
+                "[output dipotong di 8.000.000 karakter " +
+                "oleh MJR; persempit dengan head/tail/grep]\n"
+        }
+        val exitCode = try {
+            process.exitValue()
+        } catch (e: Exception) {
+            null
+        }
+        return AILocalRunResult(output, exitCode)
+    }
+
+    // Termux F-Droid one-shot lewat RUN_COMMAND background
+    // (runTermuxCommand, sh -lc di home Termux, timeout
+    // tunggu 180 detik, output dipotong Termux ~100KB).
+    // Setup belum siap = error jujur dengan langkahnya,
+    // target tidak dipindah diam-diam.
+    suspend fun runFdroidScript(
+        script: String
+    ): AILocalRunResult {
+        val status = termuxStatus(context)
+        if (!status.installed) {
+            throw IllegalStateException(
+                "Termux belum terpasang di HP ini. Install " +
+                    "Termux dari F-Droid/GitHub releases " +
+                    "(bukan Play Store lama), buka sekali " +
+                    "sampai bootstrap selesai, lalu setup di " +
+                    "Local Terminal > F-Droid. Target tetap " +
+                    "Termux F-Droid, tidak dipindah ke server."
+            )
+        }
+        if (!status.permissionGranted) {
+            throw IllegalStateException(
+                "Izin RUN_COMMAND belum diberikan ke MJR " +
+                    "Files. Buka Local Terminal > F-Droid > " +
+                    "Minta Izin (atau Settings > Apps > MJR " +
+                    "Files > Permissions > Additional " +
+                    "permissions > Run commands in Termux " +
+                    "environment), pastikan juga " +
+                    "allow-external-apps=true di " +
+                    "~/.termux/termux.properties lalu restart " +
+                    "Termux. Target tetap Termux F-Droid."
+            )
+        }
+        val result = runTermuxCommand(
+            context, script, TERMUX_HOME)
+        if (result.timedOut) {
+            return AILocalRunResult(
+                "[timeout menunggu hasil 180 detik dari " +
+                    "Termux F-Droid — perintah bisa saja " +
+                    "masih jalan di Termux dan tidak bisa " +
+                    "dibunuh dari MJR; hasil telat diabaikan. " +
+                    "Cek allow-external-apps=true + izin " +
+                    "RUN_COMMAND + Termux sudah direstart " +
+                    "sesudah setup bila ini perintah ringan.]\n",
+                null, timedOut = true)
+        }
+        if (result.err != null && result.err != -1) {
+            // err -1 = Activity.RESULT_OK, bukan error.
+            throw IllegalStateException(
+                "Termux F-Droid menolak/gagal menjalankan " +
+                    "perintah (err=${result.err}): " +
+                    result.errmsg.ifEmpty { "tanpa errmsg" } +
+                    ". Cek allow-external-apps=true di " +
+                    "~/.termux/termux.properties, izin " +
+                    "RUN_COMMAND untuk MJR Files, dan restart " +
+                    "Termux sesudah setup (panduan: Local " +
+                    "Terminal > F-Droid). Target tetap " +
+                    "Termux F-Droid."
+            )
+        }
+        var output = result.stdout
+        if (result.stderr.isNotEmpty()) {
+            if (output.isNotEmpty() &&
+                !output.endsWith("\n")) output += "\n"
+            output += result.stderr
+        }
+        val truncated =
+            (result.stdoutOriginalLength ?: 0) >
+                result.stdout.length ||
+                (result.stderrOriginalLength ?: 0) >
+                result.stderr.length
+        if (truncated) {
+            if (output.isNotEmpty() &&
+                !output.endsWith("\n")) output += "\n"
+            output += "[output dipotong Termux sekitar " +
+                "100KB; panjang asli stdout=" +
+                "${result.stdoutOriginalLength} stderr=" +
+                "${result.stderrOriginalLength} karakter. " +
+                "Persempit dengan head/tail/grep.]\n"
+        }
+        if (output.isEmpty() && result.exitCode == null) {
+            output = "[hasil kosong tanpa exit code dari " +
+                "Termux F-Droid — cek allow-external-apps=" +
+                "true, izin RUN_COMMAND, restart Termux " +
+                "sesudah setup; panduan Local Terminal > " +
+                "F-Droid]\n"
+        }
+        return AILocalRunResult(output, result.exitCode)
+    }
+
     // Eksekusi satu tool (approval kecuali bypass). Kartu hasil
     // menggantikan kartu unknown ber-callId sama bila ada.
+    // environmentOverride: environment asal kartu/pending
+    // untuk Retry/checkpoint ("" = server eksplisit); null =
+    // target chat saat ini. Hanya berlaku run_script.
     suspend fun executeTool(
         toolName: String, detail: String, args: JSONObject,
         callId: String, argsJson: String,
         bypassApproval: Boolean,
-        existing: AIItem? = null
+        existing: AIItem? = null,
+        environmentOverride: String? = null
     ): AIItem {
+        val effectiveEnvironment =
+            if (toolName == "run_script") {
+                environmentOverride ?: localTarget
+            } else {
+                existing?.environment ?: ""
+            }
         var item = (existing ?: AIItem(
             kind = "tool", tool = toolName, script = detail,
             callId = callId, argsJson = argsJson
         )).copy(script = detail, callId = callId,
-            argsJson = argsJson)
+            argsJson = argsJson,
+            environment = effectiveEnvironment)
         liveTool = item
         var approved = true
         if (!bypassApproval && settings.approvalMode != "auto" &&
@@ -2741,7 +3235,19 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         ) {
             liveState = "waiting"
             val deferred = CompletableDeferred<Boolean>()
-            approval = Triple(toolName, detail, deferred)
+            val environmentLabel = when {
+                toolName == "run_script" ->
+                    aiTargetDisplayName(
+                        effectiveEnvironment, server?.name)
+                toolName.startsWith("web_") ||
+                    toolName == "browser_action" ->
+                    "Browser (dari HP)"
+                toolName == "save_file" -> "Files (di HP)"
+                toolName == "save_script" -> "Menu Script"
+                else -> server?.name ?: "Belum ada server"
+            }
+            approval = AIApprovalRequest(
+                toolName, detail, environmentLabel, deferred)
             approved = deferred.await()
             approval = null
         }
@@ -2807,16 +3313,56 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                             savedScriptId = saved.id)
                     }
                     else -> {
-                        val target = server
-                            ?: throw RemoteException(
-                                "Belum ada server target. " +
-                                    "Pilih server dari chip di " +
-                                    "bawah composer (profil " +
-                                    "SFTP/Backend).")
-                        val captured = Remote(target, store)
-                            .runCaptured(detail)
+                        // run_script: routing per environment
+                        // efektif kartu ini. Lokal tidak pernah
+                        // diam-diam jatuh ke server; setup
+                        // lokal belum siap = error jujur dari
+                        // runner-nya.
+                        val localResult = when (
+                            effectiveEnvironment
+                        ) {
+                            "normal" ->
+                                runNormalLocalScript(detail)
+                            "embedded" -> {
+                                val embedded =
+                                    runEmbeddedTermuxScript(
+                                        context, detail)
+                                AILocalRunResult(
+                                    embedded.output,
+                                    embedded.exitCode,
+                                    embedded.timedOut)
+                            }
+                            "fdroid" -> runFdroidScript(detail)
+                            else -> null
+                        }
+                        val captured = if (localResult != null) {
+                            // displayText menambah marker
+                            // [exit N] persis format server.
+                            CapturedOutput(
+                                localResult.output,
+                                localResult.exitCode)
+                        } else {
+                            val target = server
+                                ?: throw RemoteException(
+                                    "Belum ada server target. " +
+                                        "Pilih server atau " +
+                                        "target lokal (Local " +
+                                        "Normal / Termux " +
+                                        "Tertanam / Termux " +
+                                        "F-Droid) dari chip " +
+                                        "target di bawah " +
+                                        "composer.")
+                            Remote(target, store)
+                                .runCaptured(detail)
+                        }
                         val code = captured.exitCode
-                        if (code != null && code != 0) {
+                        if (localResult?.timedOut == true) {
+                            item.copy(
+                                output = captured.output,
+                                state = "failed",
+                                failureKind = "network",
+                                exitCode = null)
+                        } else if (code != null && code != 0) {
                             // Perintah selesai jalan, shell
                             // yang gagal: state tetap failed
                             // supaya Retry + alur checkpoint
@@ -2888,7 +3434,15 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                 catch (e: Exception) { JSONObject() }
             if (pending.state == "unknown" && pending.mutating) {
                 val deferred = CompletableDeferred<Boolean>()
-                rerunConfirm = pending.detail to deferred
+                rerunConfirm = Triple(
+                    pending.detail,
+                    if (pending.tool == "run_script") {
+                        aiTargetDisplayName(
+                            pending.environment, server?.name)
+                    } else {
+                        ""
+                    },
+                    deferred)
                 val ok = deferred.await()
                 rerunConfirm = null
                 if (!ok) {
@@ -2914,7 +3468,13 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
             val item = executeTool(
                 pending.tool, pending.detail, args,
                 pending.callId, pending.argsJson,
-                bypassApproval = pending.state != "pending")
+                bypassApproval = pending.state != "pending",
+                environmentOverride =
+                    if (pending.tool == "run_script") {
+                        pending.environment
+                    } else {
+                        null
+                    })
             if (!currentCoroutineContext().isActive) {
                 // Stop di tengah tool: pending unknown, history
                 // belum ditulis, Lanjutkan minta konfirmasi.
@@ -2938,8 +3498,8 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
     }
 
     fun stopAgent() {
-        approval?.third?.complete(false)
-        rerunConfirm?.second?.complete(false)
+        approval?.deferred?.complete(false)
+        rerunConfirm?.third?.complete(false)
         browser.cancel()
         updateCheckpoint {
             if (it.cpStatus.isNotEmpty()) {
@@ -3085,8 +3645,10 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                     }
                     toolsArray = JSONArray()
                         .put(toolDef("run_script",
-                            "Jalankan perintah shell di server " +
-                                "target dan kembalikan outputnya.",
+                            "Jalankan perintah shell di " +
+                                targetName() +
+                                " (environment aktif chat ini) " +
+                                "dan kembalikan outputnya.",
                             "script",
                             "Perintah shell non-interaktif"))
                         .put(toolDefProps("save_file",
@@ -3361,7 +3923,13 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                         callId = callId, tool = toolName,
                         detail = toolDetail(toolName, args),
                         argsJson = argsText, state = "pending",
-                        mutating = toolIsMutating(toolName, args)))
+                        mutating = toolIsMutating(toolName, args),
+                        environment =
+                            if (toolName == "run_script") {
+                                localTarget
+                            } else {
+                                ""
+                            }))
                 }
                 updateCheckpoint {
                     it.cpPhase = "tool"
@@ -3815,6 +4383,8 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
     // tool belum selesai, history tidak dipotong.
     fun resumeAgent() {
         if (running || session.cpStatus.isEmpty()) return
+        stickToBottomState.value = true
+        newSinceBottomState.value = 0
         if (items.lastOrNull()?.kind == "error") {
             items.removeAt(items.size - 1)
         }
@@ -3863,7 +4433,15 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                 val result = executeTool(
                     old.tool, detail, args, callId,
                     old.argsJson, bypassApproval = true,
-                    existing = item)
+                    existing = item,
+                    // Retry di environment asal kartu, bukan
+                    // target chat saat ini ("" = server).
+                    environmentOverride =
+                        if (old.tool == "run_script") {
+                            old.environment
+                        } else {
+                            null
+                        })
                 val i = items.indexOfFirst { it.id == itemId }
                 if (i >= 0) items[i] = result
                 upsertToolHistory(callId,
@@ -3922,6 +4500,8 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
     // itu, lalu jalankan loop lagi dari prompt yang sama.
     fun regenerate() {
         if (running || uploading) return
+        stickToBottomState.value = true
+        newSinceBottomState.value = 0
         val lastUser = items.indexOfLast { it.kind == "user" }
         if (lastUser < 0) return
         if (items.drop(lastUser).none { it.kind == "assistant" }) return
@@ -3967,6 +4547,8 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
     // dipotong sampai entri user itu. editedText mengganti teks
     // item + content history (bagian gambar lampiran dipertahankan).
     fun truncateToUser(userIndex: Int, editedText: String?) {
+        stickToBottomState.value = true
+        newSinceBottomState.value = 0
         session.cpStatus = ""
         session.cpPending.clear()
         session.cpError = ""
@@ -4107,21 +4689,68 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
             "/skills" -> { dialog = "skills"; return }
             "/usage" -> { dialog = "usage"; return }
         }
-        if (pending.isNotEmpty() && server == null) {
+        if (pending.isNotEmpty() && server == null &&
+            localTarget.isEmpty()) {
             attachError = "Pilih server target dulu dari chip di bawah " +
                 "composer, lampiran diupload ke AI workdir server itu."
             return
         }
+        // Kirim pesan sendiri: kembali stick ke bawah.
+        stickToBottomState.value = true
+        newSinceBottomState.value = 0
         if (items.isEmpty()) session.title = text.take(48)
         session.serverId = server?.id ?: ""
         session.serverName = server?.name ?: ""
+        session.localTarget = localTarget
         session.model = settings.model
         job = scope.launch {
             try {
                 // Upload lampiran ke AI workdir server target dulu;
                 // gagal = pesan tidak dikirim, lampiran tetap di composer.
                 val uploaded = mutableListOf<Triple<String, String, String>>()
-                if (pending.isNotEmpty()) {
+                if (pending.isNotEmpty() && localTarget.isNotEmpty() &&
+                    server == null) {
+                    // Target lokal tanpa profil server: foto
+                    // tetap ke model sebagai gambar, file
+                    // disimpan di folder internal app
+                    // (terbaca Local Normal dari cwd-nya;
+                    // Tertanam/F-Droid mungkin tidak bisa
+                    // membaca path internal ini).
+                    uploading = true
+                    try {
+                        val dir = File(
+                            File(context.filesDir, "MJR Files"),
+                            "ai-attachments")
+                        val saved = withContext(Dispatchers.IO) {
+                            dir.mkdirs()
+                            pending.map { att ->
+                                val name = aiWorkdirName(att.name)
+                                val file = File(dir, name)
+                                file.writeBytes(att.data)
+                                val dataUrl =
+                                    if (att.kind == "photo") {
+                                        "data:${att.mime};base64," +
+                                            Base64.encodeToString(
+                                                att.data,
+                                                Base64.NO_WRAP)
+                                    } else ""
+                                Triple(name, file.absolutePath,
+                                    dataUrl)
+                            }
+                        }
+                        uploaded.addAll(saved)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        attachError = "Simpan lampiran lokal " +
+                            "gagal: ${e.message}. Lampiran " +
+                            "tetap di composer, coba lagi."
+                        return@launch
+                    } finally {
+                        uploading = false
+                    }
+                    attachments.clear()
+                } else if (pending.isNotEmpty()) {
                     uploading = true
                     try {
                         val remote = Remote(server!!, store)
@@ -4150,8 +4779,17 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                 }
                 var display = text
                 if (uploaded.isNotEmpty()) {
-                    display += "\n\nLampiran di AI workdir:" +
-                        uploaded.joinToString("") { "\n- ${it.second}" }
+                    display += if (localTarget.isNotEmpty() &&
+                        server == null) {
+                        "\n\nLampiran lokal (path internal " +
+                            "app; Local Normal membacanya dari " +
+                            "ai-attachments/, Tertanam/F-Droid " +
+                            "mungkin tidak bisa):"
+                    } else {
+                        "\n\nLampiran di AI workdir:"
+                    } + uploaded.joinToString("") {
+                        "\n- ${it.second}"
+                    }
                 }
                 val images = uploaded.map { it.third }.filter { it.isNotEmpty() }
                 items.add(AIItem(kind = "user", text = display,
@@ -4317,7 +4955,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                     Box(Modifier.size(7.dp).background(Color(0xFF43A047),
                         CircleShape))
                     Spacer(Modifier.width(5.dp))
-                    Text(server?.name ?: "Belum ada server",
+                    Text(targetName(),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -4393,11 +5031,14 @@ leadingIcon = { MJRPlainIcon(Icons.AutoMirrored.Outlined.Send, MJRAccent.Teal) }
                     DropdownMenuItem(
 leadingIcon = { MJRPlainIcon(Icons.Outlined.Groups, if (multiOnUi) MJRAccent.Purple else MJRAccent.Gray) },
                         text = {
-                            Text("Multi Agent: " +
-                                if (multiOnUi) "Aktif"
-                                else "Nonaktif")
+                            Column {
+                                Text("Multi Agent: " +
+                                    if (multiOnUi) "Aktif"
+                                    else "Nonaktif")
+                                Text(multiSummary,
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
                         },
-                        supportingText = { Text(multiSummary) },
                         onClick = {
                             menuOpen = false
                             setMultiAgent(!multiOnUi)
@@ -4421,9 +5062,10 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.BarChart, MJRAccent.Purple) },
             }
         }
         Spacer(Modifier.height(4.dp))
+        Box(Modifier.weight(1f).fillMaxWidth()) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.weight(1f).fillMaxWidth()
+            modifier = Modifier.fillMaxSize()
                 .dismissKeyboardOnTap(),
             contentPadding = PaddingValues(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -4435,9 +5077,15 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.BarChart, MJRAccent.Purple) },
                         Icons.Outlined.AutoAwesome,
                         MJRAccent.Purple,
                         "Tanya apa saja tentang " +
-                            "${server?.name ?: "server"} — AI bisa " +
-                            "menjalankan perintah lewat SFTP/Backend " +
-                            "dengan persetujuanmu."
+                            targetName() + " — AI bisa " +
+                            (if (localTarget.isEmpty()) {
+                                "menjalankan perintah lewat " +
+                                    "SFTP/Backend dengan " +
+                                    "persetujuanmu."
+                            } else {
+                                "menjalankan perintah lokal di " +
+                                    "HP ini dengan persetujuanmu."
+                            })
                     )
                 }
             }
@@ -4548,6 +5196,66 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.BarChart, MJRAccent.Purple) },
                 }
             }
             item(key = "bottom") { Spacer(Modifier.height(1.dp)) }
+        }
+        // Tombol melayang lompat ke pesan terbawah: hanya
+        // saat scroll tidak di bawah (jarak berarti), di
+        // atas composer jadi tidak menutup chip Hemat
+        // Token / tombol kirim. Badge = pesan baru sejak
+        // user meninggalkan bawah; klik lompat + reset.
+        if (showJumpButton) {
+            Box(
+                Modifier.align(Alignment.BottomEnd)
+                    .padding(end = 14.dp, bottom = 12.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surface,
+                    shadowElevation = 6.dp,
+                    border = androidx.compose.foundation
+                        .BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.onSurface
+                                .copy(alpha = 0.14f)),
+                    modifier = Modifier.size(44.dp)
+                        .clickable {
+                            scope.launch { scrollToBottom() }
+                        }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Outlined.KeyboardArrowDown,
+                            contentDescription =
+                                "Ke pesan terbawah",
+                            tint = MaterialTheme.colorScheme
+                                .onSurface,
+                            modifier = Modifier.size(24.dp))
+                    }
+                }
+                if (newSinceBottomState.value > 0) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                    ) {
+                        Text(
+                            if (newSinceBottomState.value > 99) {
+                                "99+"
+                            } else {
+                                newSinceBottomState.value
+                                    .toString()
+                            },
+                            color = MaterialTheme.colorScheme
+                                .onPrimary,
+                            style = MaterialTheme.typography
+                                .labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(
+                                horizontal = 5.dp, vertical = 1.dp))
+                    }
+                }
+            }
+        }
         }
         // Perkiraan request berikutnya (perkiraan lokal,
         // bukan angka server) + banner chat panjang.
@@ -4738,7 +5446,7 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.BarChart, MJRAccent.Purple) },
                 OutlinedTextField(
                     value = input, onValueChange = { input = it },
                     placeholder = {
-                        Text("Ask about ${server?.name ?: "server"}...")
+                        Text("Ask about ${targetName()}...")
                     },
                     leadingIcon = {
                         MJRPlainIcon(
@@ -4838,10 +5546,15 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.BarChart, MJRAccent.Purple) },
                                     Arrangement.spacedBy(5.dp)
                             ) {
                                 MJRPlainIcon(
-                                    Icons.Outlined.Dns, MJRAccent.Teal,
+                                    if (localTarget.isEmpty()) {
+                                        Icons.Outlined.Dns
+                                    } else {
+                                        Icons.Outlined.Terminal
+                                    },
+                                    MJRAccent.Teal,
                                     size = 16
                                 )
-                                Text(server?.name ?: "Pilih server",
+                                Text(targetName(),
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1)
                                 Icon(Icons.Outlined.KeyboardArrowDown,
@@ -4851,6 +5564,30 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.BarChart, MJRAccent.Purple) },
                         }
                         DropdownMenu(expanded = serverOpen,
                             onDismissRequest = { serverOpen = false }) {
+                            // Target lokal di HP ini.
+                            for ((code, label) in listOf(
+                                "normal" to "Local Normal",
+                                "embedded" to "Termux Tertanam",
+                                "fdroid" to "Termux F-Droid"
+                            )) {
+                                DropdownMenuItem(
+                                    text = { Text(label) },
+                                    leadingIcon = {
+                                        if (localTarget == code) {
+                                            Icon(Icons.Outlined.Check,
+                                                contentDescription = null)
+                                        } else {
+                                            MJRPlainIcon(
+                                                Icons.Outlined.Terminal,
+                                                MJRAccent.Teal)
+                                        }
+                                    },
+                                    onClick = {
+                                        setLocalTarget(code)
+                                        serverOpen = false
+                                    })
+                            }
+                            HorizontalDivider()
                             if (store.profiles.isEmpty()) {
                                 DropdownMenuItem(
 leadingIcon = { MJRPlainIcon(Icons.Outlined.Dns, MJRAccent.Teal) },
@@ -4861,7 +5598,8 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.Dns, MJRAccent.Teal) },
                                 DropdownMenuItem(
                                     text = { Text(profile.name) },
                                     leadingIcon = {
-                                        if (profile.id == server?.id) {
+                                        if (localTarget.isEmpty() &&
+                                            profile.id == server?.id) {
                                             Icon(Icons.Outlined.Check,
                                                 contentDescription = null)
                                         } else {
@@ -4876,7 +5614,9 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.Dns, MJRAccent.Teal) },
                                         }
                                     },
                                     onClick = {
-                                        serverId = profile.id
+                                        // Pilih server: kembali
+                                        // ke server, lokal lepas.
+                                        setServerTarget(profile)
                                         serverOpen = false
                                     })
                             }
@@ -4937,7 +5677,10 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.Dns, MJRAccent.Teal) },
         }
     }
 
-    approval?.let { (toolName, script, deferred) ->
+    approval?.let { request ->
+        val toolName = request.toolName
+        val script = request.detail
+        val deferred = request.deferred
         AlertDialog(
             onDismissRequest = { deferred.complete(false) },
             title = {
@@ -4970,26 +5713,25 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.Dns, MJRAccent.Teal) },
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         MJRPlainIcon(
-                            if (toolName.startsWith("web_") ||
-                                toolName == "browser_action"
-                            ) {
-                                Icons.Outlined.Language
-                            } else {
-                                Icons.Outlined.Dns
+                            when {
+                                toolName.startsWith("web_") ||
+                                    toolName == "browser_action" ->
+                                    Icons.Outlined.Language
+                                toolName == "run_script" &&
+                                    request.environmentLabel in
+                                    listOf(
+                                        "Local Normal",
+                                        "Termux Tertanam",
+                                        "Termux F-Droid") ->
+                                    Icons.Outlined.Terminal
+                                else -> Icons.Outlined.Dns
                             },
                             MJRAccent.Teal,
                             size = 15
                         )
-                        Text(when {
-                                toolName.startsWith("web_") ||
-                                    toolName == "browser_action" ->
-                                    "Browser (dari HP)"
-                                toolName == "save_file" ->
-                                    "Files (di HP)"
-                                toolName == "save_script" ->
-                                    "Menu Script"
-                                else -> server?.name ?: "-"
-                            },
+                        // Nama target/environment persis
+                        // tempat tool ini akan jalan.
+                        Text(request.environmentLabel,
                             fontWeight = FontWeight.Bold)
                     }
                     Spacer(Modifier.height(8.dp))
@@ -5052,7 +5794,7 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.Dns, MJRAccent.Teal) },
         )
     }
 
-    rerunConfirm?.let { (detail, deferred) ->
+    rerunConfirm?.let { (detail, environmentLabel, deferred) ->
         AlertDialog(
             onDismissRequest = { deferred.complete(false) },
             title = { Text("Jalankan ulang tool yang terputus?") },
@@ -5060,7 +5802,12 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.Dns, MJRAccent.Teal) },
                 Text(
                     "Tool ini terputus di tengah, hasilnya " +
                         "tidak diketahui dan bisa mengubah " +
-                        "server.\n\n" + detail,
+                        "targetnya" +
+                        (if (environmentLabel.isNotEmpty()) {
+                            " (" + environmentLabel + ")"
+                        } else {
+                            ""
+                        }) + ".\n\n" + detail,
                     fontFamily = FontFamily.Monospace,
                     style = MaterialTheme.typography.bodySmall)
             },
@@ -5141,10 +5888,11 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.Dns, MJRAccent.Teal) },
     }
 
     when (dialog) {
-        "model" -> AIModelPopup(settings, modelName, server?.name ?: "-",
-            store.profiles, { picked ->
+        "model" -> AIModelPopup(settings, modelName, targetName(),
+            localTarget, server?.id ?: "", store.profiles, { picked ->
                 settings.model = picked; modelName = picked; dialog = ""
-            }, { profile -> serverId = profile.id },
+            }, { profile -> setServerTarget(profile) },
+            { code -> setLocalTarget(code) },
             { dialog = "modelSettings" }, { dialog = "" })
         "sent" -> AISentDialog(sessions, { picked ->
             input = picked; dialog = ""
@@ -6124,6 +6872,41 @@ private fun AIToolCard(
                     fontWeight = FontWeight.SemiBold, maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false))
+                // Label environment run_script: lokal tampil
+                // namanya; server/sesi lama (environment "")
+                // tidak menambah chip (judul sudah Run script).
+                val environmentLabel =
+                    aiLocalTargetName(item.environment)
+                if (item.tool == "run_script" &&
+                    environmentLabel.isNotEmpty()) {
+                    Spacer(Modifier.width(6.dp))
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = Color(0xFF2E7CD6)
+                            .copy(alpha = 0.22f)
+                    ) {
+                        Row(
+                            Modifier.padding(
+                                horizontal = 7.dp, vertical = 3.dp),
+                            verticalAlignment =
+                                Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Outlined.Terminal,
+                                contentDescription = null,
+                                tint = Color(0xFF8FC3F5),
+                                modifier = Modifier.size(11.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                environmentLabel,
+                                color = Color(0xFF8FC3F5),
+                                maxLines = 1,
+                                style = MaterialTheme.typography
+                                    .labelSmall,
+                                fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
                 Spacer(Modifier.weight(1f))
                 Surface(shape = RoundedCornerShape(50),
                     color = statusColor.copy(alpha = 0.16f)) {
@@ -6410,9 +7193,12 @@ private fun AIToolCard(
 
 @Composable
 private fun AIModelPopup(
-    settings: AISettings, current: String, serverName: String,
+    settings: AISettings, current: String, targetName: String,
+    localTarget: String, currentServerId: String,
     profiles: List<HostProfile>, onPick: (String) -> Unit,
-    onServer: (HostProfile) -> Unit, onSettings: () -> Unit,
+    onServer: (HostProfile) -> Unit,
+    onLocalTarget: (String) -> Unit,
+    onSettings: () -> Unit,
     onDismiss: () -> Unit
 ) {
     AlertDialog(
@@ -6455,21 +7241,69 @@ private fun AIModelPopup(
                 Box {
                     var open by remember { mutableStateOf(false) }
                     TextButton(onClick = { open = true }) {
-                        MJRPlainIcon(Icons.Outlined.Dns, MJRAccent.Teal)
+                        MJRPlainIcon(
+                            if (localTarget.isEmpty()) {
+                                Icons.Outlined.Dns
+                            } else {
+                                Icons.Outlined.Terminal
+                            },
+                            MJRAccent.Teal)
                         Spacer(Modifier.width(6.dp))
-                        Text("Target Server: $serverName")
+                        Text("Target: $targetName")
                     }
                     DropdownMenu(expanded = open,
                         onDismissRequest = { open = false }) {
-                        for (profile in profiles) {
+                        for ((code, label) in listOf(
+                            "normal" to "Local Normal",
+                            "embedded" to "Termux Tertanam",
+                            "fdroid" to "Termux F-Droid"
+                        )) {
+                            DropdownMenuItem(
+                                leadingIcon = {
+                                    if (localTarget == code) {
+                                        Icon(Icons.Outlined.Check,
+                                            contentDescription = null)
+                                    } else {
+                                        MJRPlainIcon(
+                                            Icons.Outlined.Terminal,
+                                            MJRAccent.Teal)
+                                    }
+                                },
+                                text = { Text(label) },
+                                onClick = {
+                                    onLocalTarget(code)
+                                    open = false
+                                })
+                        }
+                        HorizontalDivider()
+                        if (profiles.isEmpty()) {
                             DropdownMenuItem(
                                 leadingIcon = {
                                     MJRPlainIcon(
-                                        mjrProfileIconSpec(profile.type)
-                                            .first,
-                                        mjrProfileIconSpec(profile.type)
-                                            .second
-                                    )
+                                        Icons.Outlined.Dns,
+                                        MJRAccent.Teal)
+                                },
+                                text = {
+                                    Text("Belum ada profil server")
+                                },
+                                onClick = { open = false })
+                        }
+                        for (profile in profiles) {
+                            DropdownMenuItem(
+                                leadingIcon = {
+                                    if (localTarget.isEmpty() &&
+                                        profile.id ==
+                                            currentServerId) {
+                                        Icon(Icons.Outlined.Check,
+                                            contentDescription = null)
+                                    } else {
+                                        MJRPlainIcon(
+                                            mjrProfileIconSpec(profile.type)
+                                                .first,
+                                            mjrProfileIconSpec(profile.type)
+                                                .second
+                                        )
+                                    }
                                 },
                                 text = { Text(profile.name) },
                                 onClick = { onServer(profile); open = false })

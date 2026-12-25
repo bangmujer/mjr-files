@@ -2693,7 +2693,7 @@ private fun LocalTerminalRow(onClick: () -> Unit) {
                     style = MaterialTheme.typography.titleSmall
                 )
                 Text(
-                    "Normal /system/bin/sh · Termux F-Droid",
+                    "Normal /system/bin/sh · Tertanam · F-Droid",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -4160,11 +4160,19 @@ private fun AboutScreen(onBack: () -> Unit) {
             }
             item {
                 Text(
-                    "Local Terminal mode Termux menjalankan perintah " +
-                        "di app Termux resmi (com.termux) lewat " +
-                        "RUN_COMMAND intent; bootstrap Termux tidak " +
-                        "ditanam di MJR Files. Termux adalah proyek " +
-                        "open-source berlisensi GPLv3. Install Termux " +
+                    "Local Terminal mode Tertanam menjalankan " +
+                        "lingkungan Termux di dalam MJR Files lewat " +
+                        "proot (termux/proot v5.1.107.105, GPL-2.0, " +
+                        "dengan talloc 2.4.2 LGPLv3+); bootstrap " +
+                        "resmi Termux aarch64 tidak dibundel di APK, " +
+                        "diunduh sekali oleh user dari rilis resmi " +
+                        "termux-packages dan SHA-256-nya " +
+                        "diverifikasi. Mode F-Droid menjalankan " +
+                        "perintah di app Termux resmi (com.termux) " +
+                        "lewat RUN_COMMAND intent. Termux adalah " +
+                        "proyek open-source berlisensi GPLv3; " +
+                        "atribusi lengkap di THIRD_PARTY_NOTICES.md " +
+                        "repo MJR Files. Install Termux mode F-Droid " +
                         "dari F-Droid/GitHub, bukan Play Store lama " +
                         "yang tidak kompatibel plugin/paketnya.",
                     style = MaterialTheme.typography.bodyMedium
@@ -4193,6 +4201,34 @@ private fun AboutScreen(onBack: () -> Unit) {
                             openExternalUrl(
                                 context,
                                 "https://github.com/termux/termux-app"
+                            )
+                        }
+                    )
+                }
+            }
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Source proot (GPL-2.0)",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.clickable {
+                            openExternalUrl(
+                                context,
+                                "https://github.com/termux/proot"
+                            )
+                        }
+                    )
+                    Text(
+                        "Bootstrap Termux",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.clickable {
+                            openExternalUrl(
+                                context,
+                                "https://github.com/termux/termux-packages"
                             )
                         }
                     )

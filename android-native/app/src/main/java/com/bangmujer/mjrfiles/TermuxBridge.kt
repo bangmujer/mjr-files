@@ -399,7 +399,7 @@ fun openAppPermissionSettings(context: Context) {
     runCatching { context.startActivity(intent) }
 }
 
-private fun shellQuote(value: String): String =
+private fun termuxShellQuote(value: String): String =
     "'" + value.replace("'", "'\\''") + "'"
 
 private val TERMUX_BG = Color(0xFF080A0E)
@@ -908,7 +908,7 @@ fun TermuxPanel() {
             )
             OutlinedButton(
                 onClick = {
-                    submit("sh " + shellQuote(scriptPath.trim()))
+                    submit("sh " + termuxShellQuote(scriptPath.trim()))
                 },
                 enabled = !running && scriptPath.isNotBlank()
             ) { Text("Jalankan Script") }
