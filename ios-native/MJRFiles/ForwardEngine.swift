@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import Darwin
 import Citadel
 import NIOSSH
 import NIOCore
@@ -553,30 +554,42 @@ final class ForwardEngine: @unchecked Sendable {
                               message: "Meminta listen "
                                   + "\(rule.listenAddress) di server… "
                                   + route)
-                    // Suspend sampai dibatalkan (Stop) atau SSH
-                    // putus; server wajib AllowTcpForwarding, dan
+                    // Citadel 0.12: buat forward dulu, lalu tahan
+                    // sampai dibatalkan (Stop) atau SSH putus;
+                    // server wajib AllowTcpForwarding, dan
                     // GatewayPorts untuk bind non-loopback.
-                    try await client.withRemotePortForward(
-                        host: rule.bindHost, port: rule.bindPort,
-                        onOpen: { [weak self] _ in
-                            self?.setStatus(
-                                state: .running,
-                                message: "Listen di server "
-                                    + "\(self?.rule.listenAddress ?? "")"
-                                    + " → lokal "
-                                    + "\(self?.rule.targetHost ?? "")"
-                                    + ":\(self?.rule.targetPort ?? 0). "
-                                    + route)
-                        },
-                        handleChannel: { [weak self] channel, _ in
+                    let forward = try await client
+                        .createRemotePortForward(
+                            host: rule.bindHost, port: rule.bindPort
+                        ) { [weak self] channel, _ in
                             guard let self else {
                                 return channel.eventLoop
                                     .makeSucceededVoidFuture()
                             }
                             return self.acceptRemoteChannel(channel)
-                        })
-                    throw RemoteError.network(
-                        "Remote forward berakhir (SSH terputus?)")
+                        }
+                    setStatus(
+                        state: .running,
+                        message: "Listen di server "
+                            + "\(rule.listenAddress) → lokal "
+                            + "\(rule.targetHost):\(rule.targetPort). "
+                            + route)
+                    do {
+                        while isCurrent(gen), client.isConnected {
+                            try await Task.sleep(
+                                nanoseconds: 2_000_000_000)
+                        }
+                    } catch {
+                        try? await client
+                            .cancelRemotePortForward(forward)
+                        throw error
+                    }
+                    try? await client.cancelRemotePortForward(forward)
+                    if isCurrent(gen) {
+                        throw RemoteError.network(
+                            "Remote forward berakhir (SSH terputus?)")
+                    }
+                    return
                 } else {
                     setStatus(state: .running,
                               message: "Listen \(rule.listenAddress). "

@@ -2021,7 +2021,7 @@ struct OSLogoView: View {
 
     var logoSymbol: String {
         switch osId {
-        case "debian": return "swirl.circle"
+        case "debian": return "swirl.circle.righthalf.filled"
         case "arch", "archlinux": return "triangle"
         case "fedora": return "f.circle"
         case "alpine": return "mountain.2"
@@ -3133,7 +3133,7 @@ struct VpsView: View {
             } header: {
                 MJRSectionHeader(
                     title: "Container \(profile.containerTypeLabel)",
-                    systemImage: "cube",
+                    systemName: "cube",
                     accent: MJRAccent.indigo)
             }
         }
@@ -3953,6 +3953,156 @@ struct ScriptLibraryView: View {
         Array(Set(scripts.map(\.group).filter { !$0.isEmpty })).sorted()
     }
 
+    private func scriptLibraryRow(_ script: SavedScript) -> some View {
+        HStack(spacing: 12) {
+            MJRIconTile(
+                systemName: mjrScriptIconSpec(
+                    name: script.name,
+                    code: script.code,
+                    group: script.group,
+                    isFolder: script.isFolder,
+                    isFileScript:
+                        script.isFileScript,
+                    fileName: script.fileName
+                ).symbol,
+                accent: mjrScriptIconSpec(
+                    name: script.name,
+                    code: script.code,
+                    group: script.group,
+                    isFolder: script.isFolder,
+                    isFileScript:
+                        script.isFileScript,
+                    fileName: script.fileName
+                ).accent,
+                size: 42)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(script.name).font(.headline)
+                Text(script.isFileScript
+                     ? "\(script.fileName) → \(script.targetPath)"
+                     : script.code)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                if !script.group.isEmpty {
+                    HStack(spacing: 3) {
+                        MJRPlainIcon(
+                            systemName:
+                                "square.stack.3d.up",
+                            accent: MJRAccent.indigo,
+                            size: 10)
+                        Text(script.group)
+                            .font(.caption2)
+                            .foregroundStyle(
+                                .secondary)
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(
+                        Color.primary.opacity(0.06),
+                        in: Capsule())
+                }
+            }
+            Spacer()
+            Button {
+                editing = script
+            } label: {
+                Image(systemName: "pencil.circle")
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            Button {
+                running = script
+            } label: {
+                Image(systemName: "play.circle")
+                    .font(.title2)
+                    .foregroundStyle(Color.primary)
+            }
+            .buttonStyle(.plain)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { running = script }
+        .contextMenu {
+            Button {
+                running = script
+            } label: {
+                Label("Set Path & Run",
+                      systemImage: "play.circle")
+            }
+            Button {
+                editing = script
+            } label: {
+                Label("Edit Script",
+                      systemImage: "pencil")
+            }
+        }
+    }
+
+    private func groupedScriptLibraryRow(_ script: SavedScript) -> some View {
+        HStack(spacing: 10) {
+            MJRIconTile(
+                systemName: mjrScriptIconSpec(
+                    name: script.name,
+                    code: script.code,
+                    group: script.group,
+                    isFolder: script.isFolder,
+                    isFileScript:
+                        script.isFileScript,
+                    fileName: script.fileName
+                ).symbol,
+                accent: mjrScriptIconSpec(
+                    name: script.name,
+                    code: script.code,
+                    group: script.group,
+                    isFolder: script.isFolder,
+                    isFileScript:
+                        script.isFileScript,
+                    fileName: script.fileName
+                ).accent,
+                size: 36)
+            VStack(alignment: .leading,
+                   spacing: 2) {
+                Text(script.name)
+                Text(script.isFileScript
+                     ? "\(script.fileName) → \(script.targetPath)"
+                     : script.code)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer()
+            Button {
+                editing = script
+            } label: {
+                Image(systemName: "pencil.circle")
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            Button {
+                running = script
+            } label: {
+                Image(systemName: "play.circle")
+                    .foregroundStyle(Color.primary)
+            }
+            .buttonStyle(.plain)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { running = script }
+        .contextMenu {
+            Button {
+                running = script
+            } label: {
+                Label("Set Path & Run",
+                      systemImage: "play.circle")
+            }
+            Button {
+                editing = script
+            } label: {
+                Label("Edit Script",
+                      systemImage: "pencil")
+            }
+        }
+    }
+
     var body: some View {
         Group {
             if tab == 0 {
@@ -3977,87 +4127,7 @@ struct ScriptLibraryView: View {
                 } else {
                     List {
                         ForEach(filtered) { script in
-                            HStack(spacing: 12) {
-                                MJRIconTile(
-                                    systemName: mjrScriptIconSpec(
-                                        name: script.name,
-                                        code: script.code,
-                                        group: script.group,
-                                        isFolder: script.isFolder,
-                                        isFileScript:
-                                            script.isFileScript,
-                                        fileName: script.fileName
-                                    ).symbol,
-                                    accent: mjrScriptIconSpec(
-                                        name: script.name,
-                                        code: script.code,
-                                        group: script.group,
-                                        isFolder: script.isFolder,
-                                        isFileScript:
-                                            script.isFileScript,
-                                        fileName: script.fileName
-                                    ).accent,
-                                    size: 42)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(script.name).font(.headline)
-                                    Text(script.isFileScript
-                                         ? "\(script.fileName) → \(script.targetPath)"
-                                         : script.code)
-                                        .font(.caption.monospaced())
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                    if !script.group.isEmpty {
-                                        HStack(spacing: 3) {
-                                            MJRPlainIcon(
-                                                systemName:
-                                                    "square.stack.3d.up",
-                                                accent: MJRAccent.indigo,
-                                                size: 10)
-                                            Text(script.group)
-                                                .font(.caption2)
-                                                .foregroundStyle(
-                                                    .secondary)
-                                        }
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(
-                                            Color.primary.opacity(0.06),
-                                            in: Capsule())
-                                    }
-                                }
-                                Spacer()
-                                Button {
-                                    editing = script
-                                } label: {
-                                    Image(systemName: "pencil.circle")
-                                        .foregroundStyle(.secondary)
-                                }
-                                .buttonStyle(.plain)
-                                Button {
-                                    running = script
-                                } label: {
-                                    Image(systemName: "play.circle")
-                                        .font(.title2)
-                                        .foregroundStyle(Color.primary)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            .contentShape(Rectangle())
-                            .onTapGesture { running = script }
-                            .contextMenu {
-                                Button {
-                                    running = script
-                                } label: {
-                                    Label("Set Path & Run",
-                                          systemImage: "play.circle")
-                                }
-                                Button {
-                                    editing = script
-                                } label: {
-                                    Label("Edit Script",
-                                          systemImage: "pencil")
-                                }
-                            }
+                            scriptLibraryRow(script)
                         }
                         .onDelete { offsets in
                             let targets = offsets.map { filtered[$0].id }
@@ -4078,69 +4148,7 @@ struct ScriptLibraryView: View {
                     ForEach(groups, id: \.self) { group in
                         Section(header: MJRSectionHeader(title: group, systemName: "square.stack.3d.up", accent: MJRAccent.indigo)) {
                             ForEach(scripts.filter { $0.group == group }) { script in
-                                HStack(spacing: 10) {
-                                    MJRIconTile(
-                                        systemName: mjrScriptIconSpec(
-                                            name: script.name,
-                                            code: script.code,
-                                            group: script.group,
-                                            isFolder: script.isFolder,
-                                            isFileScript:
-                                                script.isFileScript,
-                                            fileName: script.fileName
-                                        ).symbol,
-                                        accent: mjrScriptIconSpec(
-                                            name: script.name,
-                                            code: script.code,
-                                            group: script.group,
-                                            isFolder: script.isFolder,
-                                            isFileScript:
-                                                script.isFileScript,
-                                            fileName: script.fileName
-                                        ).accent,
-                                        size: 36)
-                                    VStack(alignment: .leading,
-                                           spacing: 2) {
-                                        Text(script.name)
-                                        Text(script.isFileScript
-                                             ? "\(script.fileName) → \(script.targetPath)"
-                                             : script.code)
-                                            .font(.caption.monospaced())
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
-                                    }
-                                    Spacer()
-                                    Button {
-                                        editing = script
-                                    } label: {
-                                        Image(systemName: "pencil.circle")
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    .buttonStyle(.plain)
-                                    Button {
-                                        running = script
-                                    } label: {
-                                        Image(systemName: "play.circle")
-                                            .foregroundStyle(Color.primary)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                                .contentShape(Rectangle())
-                                .onTapGesture { running = script }
-                                .contextMenu {
-                                    Button {
-                                        running = script
-                                    } label: {
-                                        Label("Set Path & Run",
-                                              systemImage: "play.circle")
-                                    }
-                                    Button {
-                                        editing = script
-                                    } label: {
-                                        Label("Edit Script",
-                                              systemImage: "pencil")
-                                    }
-                                }
+                                groupedScriptLibraryRow(script)
                             }
                         }
                     }
@@ -5547,6 +5555,107 @@ struct ScriptRunView: View {
         hpMessage = nil
     }
 
+    private var scriptRunServerSection: some View {
+        Section(header: MJRSectionHeader(title: "Jalankan di server", systemName: "play.circle", accent: MJRAccent.green)) {
+            if servers.isEmpty {
+                MJREmptyState(
+                    title: "Belum ada akun",
+                    systemName: "server.rack",
+                    accent: MJRAccent.teal,
+                    message: "Belum ada akun SFTP/VPS. "
+                        + "Tambah akun di tab SFTP dulu.")
+            }
+            Button {
+                if selected.count == servers.count {
+                    selected = []
+                } else {
+                    selected = Set(servers.map(\.id))
+                }
+            } label: {
+                HStack {
+                    Image(systemName: selected.count == servers.count
+                          && !servers.isEmpty
+                          ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(
+                            selected.count == servers.count
+                                && !servers.isEmpty
+                                ? .green : .secondary)
+                    MJRPlainIcon(
+                        systemName: "square.grid.2x2",
+                        accent: MJRAccent.gray, size: 15)
+                    Text("Pilih Semua VM").foregroundStyle(.primary)
+                    Spacer()
+                    Text("\(selected.count)/\(servers.count)")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            ForEach(servers) { profile in
+                Button {
+                    if selected.contains(profile.id) {
+                        selected.remove(profile.id)
+                    } else {
+                        selected.insert(profile.id)
+                    }
+                } label: {
+                    HStack {
+                        Image(systemName: selected.contains(profile.id)
+                              ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(
+                                selected.contains(profile.id)
+                                    ? .green : .secondary)
+                        OSLogoView(
+                            osId: UserDefaults.standard
+                                .string(
+                                    forKey: "osid_\(profile.id)")
+                                ?? "")
+                        Text(profile.name).foregroundStyle(.primary)
+                        if activeNames.contains(profile.name) {
+                            ProgressView().controlSize(.small)
+                        }
+                        Spacer()
+                        Text(profile.detail)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var scriptRunOutputSections: some View {
+        if !log.isEmpty {
+            Section(header: MJRSectionHeader(title: "Log", systemName: "list.bullet.rectangle", accent: MJRAccent.gray)) {
+                Text(log)
+                    .font(.caption.monospaced())
+                    .textSelection(.enabled)
+                Button {
+                    UIPasteboard.general.string = log
+                } label: {
+                    Label("Salin Log", systemImage: "doc.on.doc")
+                }
+            }
+        }
+        if !results.isEmpty {
+            Section(header: MJRSectionHeader(title: "Hasil", systemName: "checkmark.circle", accent: MJRAccent.green)) {
+                ForEach(Array(results.enumerated()), id: \.offset) { _, result in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label(result.name,
+                              systemImage: result.ok
+                                  ? "checkmark.circle"
+                                  : "xmark.circle")
+                            .foregroundStyle(result.ok ? .green : .red)
+                            .font(.headline)
+                        Text(result.output)
+                            .font(.caption.monospaced())
+                            .textSelection(.enabled)
+                    }
+                }
+            }
+        }
+    }
+
     var body: some View {
         NavigationStack {
             List {
@@ -5615,100 +5724,8 @@ struct ScriptRunView: View {
                         }
                     }
                 }
-                Section(header: MJRSectionHeader(title: "Jalankan di server", systemName: "play.circle", accent: MJRAccent.green)) {
-                    if servers.isEmpty {
-                        MJREmptyState(
-                            title: "Belum ada akun",
-                            systemName: "server.rack",
-                            accent: MJRAccent.teal,
-                            message: "Belum ada akun SFTP/VPS. "
-                                + "Tambah akun di tab SFTP dulu.")
-                    }
-                    Button {
-                        if selected.count == servers.count {
-                            selected = []
-                        } else {
-                            selected = Set(servers.map(\.id))
-                        }
-                    } label: {
-                        HStack {
-                            Image(systemName: selected.count == servers.count
-                                  && !servers.isEmpty
-                                  ? "checkmark.circle.fill" : "circle")
-                                .foregroundStyle(
-                                    selected.count == servers.count
-                                        && !servers.isEmpty
-                                        ? .green : .secondary)
-                            MJRPlainIcon(
-                                systemName: "square.grid.2x2",
-                                accent: MJRAccent.gray, size: 15)
-                            Text("Pilih Semua VM").foregroundStyle(.primary)
-                            Spacer()
-                            Text("\(selected.count)/\(servers.count)")
-                                .font(.caption.monospaced())
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    ForEach(servers) { profile in
-                        Button {
-                            if selected.contains(profile.id) {
-                                selected.remove(profile.id)
-                            } else {
-                                selected.insert(profile.id)
-                            }
-                        } label: {
-                            HStack {
-                                Image(systemName: selected.contains(profile.id)
-                                      ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(
-                                        selected.contains(profile.id)
-                                            ? .green : .secondary)
-                                OSLogoView(
-                                    osId: UserDefaults.standard
-                                        .string(
-                                            forKey: "osid_\(profile.id)")
-                                        ?? "")
-                                Text(profile.name).foregroundStyle(.primary)
-                                if activeNames.contains(profile.name) {
-                                    ProgressView().controlSize(.small)
-                                }
-                                Spacer()
-                                Text(profile.detail)
-                                    .font(.caption.monospaced())
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-                if !log.isEmpty {
-                    Section(header: MJRSectionHeader(title: "Log", systemName: "list.bullet.rectangle", accent: MJRAccent.gray)) {
-                        Text(log)
-                            .font(.caption.monospaced())
-                            .textSelection(.enabled)
-                        Button {
-                            UIPasteboard.general.string = log
-                        } label: {
-                            Label("Salin Log", systemImage: "doc.on.doc")
-                        }
-                    }
-                }
-                if !results.isEmpty {
-                    Section(header: MJRSectionHeader(title: "Hasil", systemName: "checkmark.circle", accent: MJRAccent.green)) {
-                        ForEach(Array(results.enumerated()), id: \.offset) { _, result in
-                            VStack(alignment: .leading, spacing: 4) {
-                                Label(result.name,
-                                      systemImage: result.ok
-                                          ? "checkmark.circle"
-                                          : "xmark.circle")
-                                    .foregroundStyle(result.ok ? .green : .red)
-                                    .font(.headline)
-                                Text(result.output)
-                                    .font(.caption.monospaced())
-                                    .textSelection(.enabled)
-                            }
-                        }
-                    }
-                }
+                scriptRunServerSection
+                scriptRunOutputSections
             }
             .navigationTitle(script.name)
             .toolbar {

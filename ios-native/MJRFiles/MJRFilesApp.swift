@@ -806,7 +806,8 @@ struct ProxyConfig {
 }
 
 final class ProxyHandshakeHandler: ChannelInboundHandler,
-    ChannelOutboundHandler, @unchecked Sendable {
+    ChannelOutboundHandler, RemovableChannelHandler,
+    @unchecked Sendable {
     typealias InboundIn = ByteBuffer
     typealias InboundOut = ByteBuffer
     typealias OutboundIn = ByteBuffer
@@ -1690,7 +1691,7 @@ final class Remote {
         try await sftp.withFile(
             filePath: path, flags: [.write, .create, .truncate]
         ) { file in
-            try await file.write(ByteBuffer(string: content))
+            try await file.write(ByteBuffer(string: content), at: 0)
         }
         try? await sftp.close()
     }
@@ -2049,7 +2050,8 @@ final class Remote {
         try await sftp.withFile(
             filePath: path, flags: [.write, .create, .truncate]
         ) { file in
-            try await file.write(ByteBuffer(bytes: [UInt8](data)))
+            try await file.write(
+                ByteBuffer(bytes: [UInt8](data)), at: 0)
         }
         try? await sftp.close()
     }
