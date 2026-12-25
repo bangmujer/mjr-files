@@ -11,7 +11,14 @@
          (More > Pembaruan); user tetap harus mengizinkan install
          dari app ini di pengaturan Android. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- allowBackup=false: SharedPreferences terenkripsi berisi
+         password/token; file backup tanpa master key Keystore
+         tidak bisa didekripsi di perangkat lain dan kredensial
+         tidak ikut ter-backup. supportsRtl: ikon AutoMirrored
+         dan layout Compose mencerminkan diri di locale RTL. -->
     <application android:label="MJR Files"
+        android:allowBackup="false"
+        android:supportsRtl="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:theme="@android:style/Theme.Material.NoActionBar">
@@ -27,7 +34,7 @@
             android:foregroundServiceType="dataSync" />
         <provider
             android:name="androidx.core.content.FileProvider"
-            android:authorities="com.bangmujer.mjr_files.fileprovider"
+            android:authorities="${applicationId}.fileprovider"
             android:exported="false"
             android:grantUriPermissions="true">
             <meta-data
