@@ -1944,6 +1944,15 @@ final class Remote {
     }
 
     func downloadData(_ path: String) async throws -> Data {
+        // Unduh file yang user mulai: jaga background audio
+        // senyap selama transfer berjalan.
+        let holder = "transfer-" + UUID().uuidString
+        await BackgroundKeepAlive.shared.acquire(holder)
+        defer {
+            Task { @MainActor in
+                BackgroundKeepAlive.shared.release(holder)
+            }
+        }
         if profile.isApi {
             let encoded = queryValue(path)
             return try await api("GET", "/api/download?path=\(encoded)")
@@ -2061,6 +2070,20 @@ final class Remote {
     }
 
     func upload(_ data: Data, to path: String) async throws {
+        // Upload besar saja yang menjaga background; simpan
+        // editor kecil tidak menyalakan audio senyap.
+        let holder = data.count >= 1_000_000
+            ? "transfer-" + UUID().uuidString : nil
+        if let holder {
+            await BackgroundKeepAlive.shared.acquire(holder)
+        }
+        defer {
+            if let holder {
+                Task { @MainActor in
+                    BackgroundKeepAlive.shared.release(holder)
+                }
+            }
+        }
         if profile.isApi {
             let encoded = queryValue(path)
             _ = try await api("PUT", "/api/upload?path=\(encoded)", body: data)

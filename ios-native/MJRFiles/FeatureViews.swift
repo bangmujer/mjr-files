@@ -3362,6 +3362,9 @@ struct SettingsView: View {
                                "Fingerprint SSH")
                 }
             }
+            Section(header: MJRSectionHeader(title: "Background", systemName: "speaker.wave.2", accent: MJRAccent.blue)) {
+                BackgroundKeepAliveToggleView()
+            }
             Section(header: MJRSectionHeader(title: "App", systemName: "info.circle", accent: MJRAccent.gray)) {
                 NavigationLink {
                     Form {
@@ -3436,7 +3439,7 @@ struct SettingsView: View {
                              + "dan AI Chat dalam satu app.")
                             .multilineTextAlignment(.center)
                             .foregroundStyle(.secondary)
-                        Text("Versi 0.3.62")
+                        Text("Versi 0.3.63")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Spacer()

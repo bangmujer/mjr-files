@@ -1152,6 +1152,7 @@ final class AIChatEngine: ObservableObject {
             session.checkpoint = cp
             persist()
         }
+        BackgroundKeepAlive.shared.release("ai")
         endBackgroundAssertion()
     }
 
@@ -1182,6 +1183,14 @@ final class AIChatEngine: ObservableObject {
     }
 
     private func backgroundAssertionExpired() {
+        // Audio senyap keep-alive aktif: app tidak di-suspend
+        // walau assertion habis, generasi lanjut terus dan
+        // checkpoint tetap ditulis tiap langkah. Cukup lepas
+        // assertion-nya, jangan tandai terputus.
+        if BackgroundKeepAlive.shared.isActive {
+            endBackgroundAssertion()
+            return
+        }
         backgroundExpired = true
         if var cp = session.checkpoint, cp.status == "running" {
             cp.status = "interrupted"
@@ -1205,10 +1214,14 @@ final class AIChatEngine: ObservableObject {
         guard !isRunning, task == nil else { return }
         thinking = true
         beginBackgroundAssertion()
+        // Audio senyap selama generasi + tool loop berjalan
+        // (toggle Jaga Background; OFF = assertion saja).
+        BackgroundKeepAlive.shared.acquire("ai")
         task = Task { [weak self] in
             guard let self else { return }
             await self.runLoop(server: server)
             self.task = nil
+            BackgroundKeepAlive.shared.release("ai")
             self.endBackgroundAssertion()
         }
     }
@@ -2676,6 +2689,7 @@ struct AIChatView: View {
     // Engine bersama: keluar layar/tab/background tidak
     // membatalkan generasi yang jalan.
     @ObservedObject var engine = AIChatEngine.shared
+    @ObservedObject var keepAlive = BackgroundKeepAlive.shared
     @Environment(\.scenePhase) var scenePhase
     @State var serverId: String = ""
     @State var input: String = ""
@@ -3166,6 +3180,15 @@ struct AIChatView: View {
                 Text(engine.backgroundExpired
                     ? "Waktu background iOS habis; checkpoint "
                         + "tersimpan, hasil tool tidak hilang."
+                    : keepAlive.isActive
+                    ? "Berjalan di background (audio senyap) "
+                        + "— aman keluar app. Checkpoint tetap "
+                        + "tersimpan tiap langkah."
+                    : keepAlive.failed
+                    ? "Keep-alive audio senyap gagal; memakai "
+                        + "batas background iOS (±30 detik–3 "
+                        + "menit). Checkpoint tersimpan tiap "
+                        + "langkah."
                     : "Berjalan di background — aman pindah "
                         + "layar/tab. iOS memberi waktu terbatas "
                         + "(±30 detik–3 menit); checkpoint "
@@ -5156,6 +5179,9 @@ struct AIChatSettingsView: View {
                         + "panjang.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+                }
+                Section(header: MJRSectionHeader(title: "Background", systemName: "speaker.wave.2", accent: MJRAccent.blue)) {
+                    BackgroundKeepAliveToggleView()
                 }
                 Section {
                     Button(role: .destructive) {

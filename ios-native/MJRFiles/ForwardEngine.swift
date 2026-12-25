@@ -974,6 +974,10 @@ final class ForwardManager: ObservableObject {
             return
         }
         desiredIds.insert(rule.id)
+        // Tunnel diinginkan jalan = jaga background audio
+        // senyap (toggle Jaga Background) supaya iOS tidak
+        // men-suspend tunnel saat app keluar.
+        BackgroundKeepAlive.shared.acquire("forward-\(rule.id)")
         let engine = engines[rule.id] ?? ForwardEngine(rule: rule)
         engines[rule.id] = engine
         engine.onStatusChange = { [weak self] status in
@@ -986,6 +990,7 @@ final class ForwardManager: ObservableObject {
 
     func stop(_ rule: ForwardRule) {
         desiredIds.remove(rule.id)
+        BackgroundKeepAlive.shared.release("forward-\(rule.id)")
         engines[rule.id]?.stop()
         statuses[rule.id] = engines[rule.id]?.snapshot()
             ?? ForwardStatus()
@@ -1018,6 +1023,7 @@ final class ForwardManager: ObservableObject {
 
     func delete(_ rule: ForwardRule) {
         desiredIds.remove(rule.id)
+        BackgroundKeepAlive.shared.release("forward-\(rule.id)")
         engines[rule.id]?.stop()
         engines.removeValue(forKey: rule.id)
         rules.removeAll { $0.id == rule.id }

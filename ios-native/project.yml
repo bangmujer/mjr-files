@@ -27,6 +27,15 @@ targets:
     type: application
     platform: iOS
     sources: [MJRFiles]
+    # UIBackgroundModes audio: keep-alive audio senyap selama
+    # AI/Forward/transfer yang user mulai berjalan (toggle
+    # "Jaga Background (audio senyap)", default ON). XcodeGen
+    # menulis Info.plist ini saat generate; INFOPLIST_KEY_*
+    # di settings bawah tetap digabung Xcode ke plist yang sama.
+    info:
+      path: Info.plist
+      properties:
+        UIBackgroundModes: [audio]
     dependencies:
       - package: Citadel
       - package: Crypto
@@ -41,8 +50,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.bangmujer.mjrFiles
-        MARKETING_VERSION: "0.3.62"
-        CURRENT_PROJECT_VERSION: "95"
+        MARKETING_VERSION: "0.3.63"
+        CURRENT_PROJECT_VERSION: "96"
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "1,2"
         GENERATE_INFOPLIST_FILE: YES
