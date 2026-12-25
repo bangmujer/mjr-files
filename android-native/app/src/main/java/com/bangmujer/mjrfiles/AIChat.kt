@@ -18,6 +18,11 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -43,6 +48,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -68,6 +74,10 @@ import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Menu
+import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.MoreHoriz
@@ -85,7 +95,11 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -109,6 +123,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -175,7 +190,17 @@ data class AIItem(
     val savedScriptId: String = "",
     // Multi Agent: label segmen "Perencana · model" dsb.
     // "" = chat satu model / sesi lama, tampil seperti dulu.
-    val roleLabel: String = ""
+    val roleLabel: String = "",
+    // Exit code asli run_script (null = tidak diketahui /
+    // bukan perintah shell / sesi lama). Nonzero = perintah
+    // selesai jalan tapi gagal di shell: chip amber
+    // "selesai · exit N", bukan merah. Sesi lama tanpa
+    // field ini tetap terbaca (null, chip menebak dari
+    // marker [exit N] di output bila ada).
+    val exitCode: Int? = null,
+    // Waktu mulai eksekusi tool (epoch ms, 0 = tidak tahu);
+    // chip running menampilkan elapsed dari sini.
+    val startedAt: Long = 0L
 )
 
 // Tool yang diminta model tapi hasilnya belum masuk history.
@@ -252,7 +277,23 @@ data class AISession(
     var cpTask: String = "",
     var cpPlan: String = "",
     var cpReviewNote: String = "",
-    var cpExecutorAnswer: String = ""
+    var cpExecutorAnswer: String = "",
+    // Jawaban Eksekutor yang terakhir dinilai Reviewer:
+    // mendeteksi putaran identik (catatan + jawaban sama
+    // persis) supaya Eksekutor diberi catatan sistem
+    // untuk mengubah pendekatan, bukan hard stop.
+    var cpLastReviewedAnswer: String = "",
+    // Catatan sistem untuk Eksekutor saat putaran review
+    // identik tanpa perubahan ("" = tidak ada). Disuntik
+    // terpisah dari catatan Reviewer supaya tidak terpotong
+    // hemat token; bukan hard stop.
+    var cpLoopNote: String = "",
+    // Drawer riwayat: waktu aktivitas terakhir (epoch ms,
+    // 0 = sesi lama tidak tahu) untuk grup Hari ini /
+    // Kemarin / Lebih lama + label waktu, dan pin.
+    // Sesi lama tanpa field = 0 / false.
+    var updatedAt: Long = System.currentTimeMillis(),
+    var pinned: Boolean = false
 )
 
 // Usage resmi server satu peran pada satu provider+model:
@@ -610,6 +651,17 @@ class AISettings(
         get() = store.aiGet("history_limit")?.toIntOrNull()
             ?.takeIf { it in listOf(0, 10, 20, 40) } ?: 20
         set(v) = store.aiPut("history_limit", v.toString())
+    // Batas langkah tool satu loop model (chat satu model
+    // + Eksekutor Multi Agent). 0 = Tanpa batas (default,
+    // termasuk user lama yang belum pernah mengatur):
+    // loop jalan sampai model selesai / user Stop.
+    // 25/50/100 = berhenti di batas itu + banner
+    // Lanjutkan. Mode tanpa batas juga melepas batas
+    // 2 putaran Reviewer Multi Agent.
+    var toolStepLimit: Int
+        get() = store.aiGet("tool_step_limit")?.toIntOrNull()
+            ?.takeIf { it in listOf(0, 25, 50, 100) } ?: 0
+        set(v) = store.aiPut("tool_step_limit", v.toString())
     // Tool "Selalu izinkan tool ini": tool itu saja tidak ditanya
     // lagi selamanya; tool lain tetap tanya setiap kali (default).
     var alwaysAllowedTools: List<String>
@@ -735,7 +787,11 @@ class AISettings(
                         it.optString("failureKind"),
                         it.optString("savedPath"),
                         it.optString("savedScriptId"),
-                        it.optString("roleLabel")))
+                        it.optString("roleLabel"),
+                        if (it.has("exitCode") &&
+                            !it.isNull("exitCode")
+                        ) it.optInt("exitCode") else null,
+                        it.optLong("startedAt")))
                 }
                 val history = o.optJSONArray("history") ?: JSONArray()
                 for (j in 0 until history.length()) {
@@ -784,6 +840,11 @@ class AISettings(
                 session.cpReviewNote = o.optString("cpReviewNote")
                 session.cpExecutorAnswer =
                     o.optString("cpExecutorAnswer")
+                session.cpLastReviewedAnswer =
+                    o.optString("cpLastReviewedAnswer")
+                session.cpLoopNote = o.optString("cpLoopNote")
+                session.updatedAt = o.optLong("updatedAt")
+                session.pinned = o.optBoolean("pinned", false)
                 val pendingArr = o.optJSONArray("cpPending")
                 if (pendingArr != null) {
                     for (j in 0 until pendingArr.length()) {
@@ -826,6 +887,10 @@ class AISettings(
                     .put("savedPath", it.savedPath)
                     .put("savedScriptId", it.savedScriptId)
                     .put("roleLabel", it.roleLabel)
+                    .put("startedAt", it.startedAt)
+                it.exitCode?.let { code ->
+                    obj.put("exitCode", code)
+                }
                 if (it.images.isNotEmpty()) {
                     val imgs = JSONArray()
                     for (img in it.images) imgs.put(img)
@@ -845,7 +910,9 @@ class AISettings(
                 for (v in u) usageArr.put(v)
                 sessionObj.put("usage", usageArr)
             }
-            sessionObj.put("multiAgent", s.multiAgent)
+            sessionObj.put("updatedAt", s.updatedAt)
+                .put("pinned", s.pinned)
+                .put("multiAgent", s.multiAgent)
                 .put("maPlannerOn", s.maPlannerOn)
                 .put("maReviewerOn", s.maReviewerOn)
                 .put("maPlannerProvider", s.maPlannerProvider)
@@ -873,6 +940,9 @@ class AISettings(
                     .put("cpPlan", s.cpPlan)
                     .put("cpReviewNote", s.cpReviewNote)
                     .put("cpExecutorAnswer", s.cpExecutorAnswer)
+                    .put("cpLastReviewedAnswer",
+                        s.cpLastReviewedAnswer)
+                    .put("cpLoopNote", s.cpLoopNote)
             }
             s.skillIds?.let { ids ->
                 val skillArr = JSONArray()
@@ -1661,6 +1731,7 @@ fun aiSaveFileToDocuments(
         (folderParts + target.name).joinToString("/")
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
     val context = LocalContext.current
@@ -1767,6 +1838,18 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
     var usage by AIChatRuntime.usageState
     var allUsage by AIChatRuntime.allUsageState
     var dialog by remember { mutableStateOf("") }
+    // Drawer riwayat kiri gaya macOS (ModalNavigationDrawer:
+    // scrim + gestur tepi). State di sini, isi drawer di
+    // AIHistoryDrawer; buka/tutup lewat scope UI lokal
+    // (bukan scope runtime loop).
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val uiScope = rememberCoroutineScope()
+    fun openHistoryDrawer() {
+        uiScope.launch { drawerState.open() }
+    }
+    fun closeHistoryDrawer() {
+        uiScope.launch { drawerState.close() }
+    }
     // Banner chat panjang ditutup per sesi, tidak memaksa.
     var longBannerDismissedFor by remember { mutableStateOf("") }
     // Naik sesudah Chat Settings ditutup supaya perkiraan
@@ -1902,6 +1985,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
     val running = thinking || liveTool != null
 
     fun persist() {
+        session.updatedAt = System.currentTimeMillis()
         session.items.clear(); session.items.addAll(items)
         val idx = sessions.indexOfFirst { it.id == session.id }
         if (idx >= 0) sessions[idx] = session else sessions.add(0, session)
@@ -2026,6 +2110,8 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         session.cpPlan = ""
         session.cpReviewNote = ""
         session.cpExecutorAnswer = ""
+        session.cpLastReviewedAnswer = ""
+        session.cpLoopNote = ""
         session.cpReviewRound = 0
         session.cpRole = if (!session.multiAgent) ""
             else if (session.maPlannerOn) "planner"
@@ -2533,7 +2619,8 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
     // dan tanpa catatan = kosong, tugas sudah di history.
     fun executorEphemeralContext(): String {
         if (session.cpPlan.isBlank() &&
-            session.cpReviewNote.isBlank()
+            session.cpReviewNote.isBlank() &&
+            session.cpLoopNote.isBlank()
         ) return ""
         var text = "[Konteks Multi Agent — bukan pesan " +
             "user baru]\nTugas user:\n" +
@@ -2541,6 +2628,9 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         if (session.cpPlan.isNotBlank()) {
             text += "\n\nRencana Perencana:\n" +
                 aiHeadTailTruncate(session.cpPlan, 4000)
+        }
+        if (session.cpLoopNote.isNotBlank()) {
+            text += "\n\n" + session.cpLoopNote
         }
         if (session.cpReviewNote.isNotBlank()) {
             text += "\n\nCatatan Reviewer (perlu " +
@@ -2659,10 +2749,14 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
             item = item.copy(
                 output = "Dibatalkan user. Jangan ulangi yang " +
                     "sama; tanya atau usulkan cara lain.",
-                state = "cancelled", failureKind = "")
+                state = "cancelled", failureKind = "",
+                exitCode = null)
         } else {
             liveState = "running"
             val startMs = System.currentTimeMillis()
+            item = item.copy(startedAt = startMs,
+                exitCode = null)
+            liveTool = item
             item = try {
                 when (toolName) {
                     "web_search" -> item.copy(
@@ -2723,14 +2817,23 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                             .runCaptured(detail)
                         val code = captured.exitCode
                         if (code != null && code != 0) {
+                            // Perintah selesai jalan, shell
+                            // yang gagal: state tetap failed
+                            // supaya Retry + alur checkpoint
+                            // sama, tapi chip amber
+                            // "selesai · exit N" (bukan
+                            // merah). Output + [exit N] ke
+                            // model tidak berubah.
                             item.copy(
                                 output = captured.displayText,
                                 state = "failed",
-                                failureKind = "exit")
+                                failureKind = "exit",
+                                exitCode = code)
                         } else {
                             item.copy(
                                 output = captured.displayText,
-                                state = "done", failureKind = "")
+                                state = "done", failureKind = "",
+                                exitCode = code)
                         }
                     }
                 }
@@ -2738,11 +2841,13 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                 item.copy(
                     output = "Terputus di tengah jalan. Hasil " +
                         "tool tidak diketahui.",
-                    state = "failed", failureKind = "network")
+                    state = "failed", failureKind = "network",
+                    exitCode = null)
             } catch (e: Exception) {
                 item.copy(output = "GAGAL: ${e.message}",
                     state = "failed",
-                    failureKind = failureKindOf(e))
+                    failureKind = failureKindOf(e),
+                    exitCode = null)
             }
             item = item.copy(duration =
                 (System.currentTimeMillis() - startMs) / 1000.0)
@@ -2883,7 +2988,20 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                 runPendingTools()
             }
             var steps = 0
-            while (steps < 25) {
+            // Batas langkah tool (Chat Settings): 0 = Tanpa
+            // batas (default) — loop hanya berhenti saat
+            // model selesai, error/checkpoint, atau user
+            // Stop. Dibaca ulang tiap langkah: ganti setting
+            // di tengah loop berlaku langkah berikutnya.
+            // Checkpoint tetap ditulis tiap langkah dan
+            // loop tetap di scope runtime + FGS, jadi
+            // background/Stop tidak berubah.
+            while (true) {
+                val stepLimit = settings.toolStepLimit
+                if (stepLimit > 0 && steps >= stepLimit) break
+                if (!currentCoroutineContext().isActive) {
+                    throw CancellationException()
+                }
                 steps++
                 thinking = true
                 streamingLabel = label
@@ -3150,6 +3268,8 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                                 it.cpPlan = ""
                                 it.cpReviewNote = ""
                                 it.cpExecutorAnswer = ""
+                                it.cpLastReviewedAnswer = ""
+                                it.cpLoopNote = ""
                                 it.cpReviewRound = 0
                             }
                         } else {
@@ -3258,9 +3378,12 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                     " saja dari langkah terakhir; rencana " +
                     "dan hasil tool tersimpan."
             }
-            val text = errorPrefix + "Berhenti: batas 25 " +
-                "langkah alat tercapai. Hasil tool " +
-                "tersimpan; ketuk Lanjutkan untuk " + lanjut
+            // Hanya tercapai di mode finite (25/50/100);
+            // Tanpa batas tidak pernah sampai sini.
+            val text = errorPrefix + "Berhenti: batas " +
+                "${settings.toolStepLimit} langkah alat " +
+                "tercapai. Hasil tool tersimpan; ketuk " +
+                "Lanjutkan untuk " + lanjut
             updateCheckpoint {
                 it.cpStatus = "interrupted"
                 it.cpPhase = "model"
@@ -3278,9 +3401,12 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
     // tool, bila on) -> Eksekutor (loop tool yang ada,
     // konteks tugas+rencana hemat token) -> Reviewer (satu
     // request tanpa tool, bila on; baris pertama LOLOS /
-    // PERLU PERBAIKAN). PERLU PERBAIKAN kembali ke
-    // Eksekutor, maks 2 putaran review, lalu berhenti dan
-    // melaporkan apa adanya. Checkpoint peran ditulis
+    // PERLU PERBAIKAN). PERLU PERBAIKAN kembali ke Eksekutor:
+    // mode Tanpa batas = tanpa batas putaran sampai LOLOS
+    // / vonis final / user Stop (putaran identik tanpa
+    // perubahan diberi catatan sistem ke Eksekutor, bukan
+    // hard stop); mode finite (25/50/100) = maks 2
+    // putaran review seperti dulu. Checkpoint peran ditulis
     // sebelum tiap peran (putaran sesudah review selesai),
     // jadi Stop/error/app mati
     // -> Lanjutkan meneruskan peran itu saja. Konfigurasi
@@ -3304,6 +3430,8 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                 it.cpPlan = ""
                 it.cpReviewNote = ""
                 it.cpExecutorAnswer = ""
+                it.cpLastReviewedAnswer = ""
+                it.cpLoopNote = ""
                 it.cpReviewRound = 0
             }
         }
@@ -3356,6 +3484,8 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                     session.cpPlan = ""
                     session.cpReviewNote = ""
                     session.cpExecutorAnswer = ""
+                    session.cpLastReviewedAnswer = ""
+                    session.cpLoopNote = ""
                     session.cpReviewRound = 0
                 }
                 session.cpRole = if (midToolWork ||
@@ -3439,7 +3569,29 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                         when {
                             firstLine.startsWith(
                                 "PERLU PERBAIKAN") -> {
-                                if (round >= 2) {
+                                // Putaran identik tanpa
+                                // perubahan: catatan Reviewer
+                                // + jawaban Eksekutor sama
+                                // persis dengan putaran lalu.
+                                val identicalLoop =
+                                    session.cpReviewNote
+                                        .isNotBlank() &&
+                                        review.trim() ==
+                                        session.cpReviewNote
+                                            .trim() &&
+                                        session
+                                            .cpLastReviewedAnswer
+                                            .isNotBlank() &&
+                                        session.cpExecutorAnswer
+                                            .trim() ==
+                                        session
+                                            .cpLastReviewedAnswer
+                                            .trim()
+                                session.cpLastReviewedAnswer =
+                                    session.cpExecutorAnswer
+                                if (settings.toolStepLimit >
+                                        0 && round >= 2
+                                ) {
                                     items.add(AIItem(
                                         kind = "assistant",
                                         text = "Sudah 2 " +
@@ -3460,10 +3612,37 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                                     return
                                 }
                                 session.cpReviewNote = review
+                                session.cpLoopNote =
+                                    if (identicalLoop) {
+                                        "[Catatan sistem — " +
+                                            "putaran identik] " +
+                                            "Catatan Reviewer " +
+                                            "dan jawabanmu sama " +
+                                            "persis dengan " +
+                                            "putaran sebelumnya; " +
+                                            "mengulang langkah " +
+                                            "yang sama tidak " +
+                                            "akan mengubah " +
+                                            "vonis. Ubah " +
+                                            "pendekatan: " +
+                                            "verifikasi bukti " +
+                                            "yang diminta " +
+                                            "Reviewer dengan " +
+                                            "tool, perbaiki akar " +
+                                            "masalahnya, atau " +
+                                            "bila benar-benar " +
+                                            "terhalang jelaskan " +
+                                            "penghalang konkret " +
+                                            "+ bukti pengecekanmu " +
+                                            "supaya Reviewer bisa " +
+                                            "menilai final."
+                                    } else ""
                                 session.cpRole = "executor"
                                 persist()
                             }
                             firstLine.startsWith("LOLOS") -> {
+                                session.cpLastReviewedAnswer =
+                                    session.cpExecutorAnswer
                                 finishMultiCheckpoint()
                                 return
                             }
@@ -4022,6 +4201,62 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         onSurface = Color(0xFF14181D),
         onSurfaceVariant = Color(0xFF5B6672)
     )) {
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        // Gestur tepi kiri membuka drawer; scrim bawaan
+        // menutup saat diketuk.
+        gesturesEnabled = true,
+        drawerContent = {
+            // Responsif: 86% lebar layar, maks ~340dp
+            // (tablet tidak melebar tanpa batas).
+            val drawerWidth = minOf(
+                340,
+                (LocalConfiguration.current.screenWidthDp *
+                    0.86f).toInt()).dp
+            ModalDrawerSheet(
+                modifier = Modifier.width(drawerWidth),
+                drawerShape = RoundedCornerShape(
+                    topEnd = 20.dp, bottomEnd = 20.dp),
+                drawerContainerColor = MaterialTheme
+                    .colorScheme.surface.copy(alpha = 0.96f)
+            ) {
+                AIHistoryDrawer(
+                    sessions = sessions,
+                    currentId = session.id,
+                    onPick = { picked ->
+                        loadSession(picked)
+                        closeHistoryDrawer()
+                    },
+                    onNewChat = {
+                        loadSession(newSession())
+                        closeHistoryDrawer()
+                    },
+                    onRename = { target, title ->
+                        target.title = title
+                        settings.saveSessions(sessions)
+                    },
+                    onTogglePin = { target ->
+                        target.pinned = !target.pinned
+                        settings.saveSessions(sessions)
+                    },
+                    onDelete = { target ->
+                        val wasCurrent =
+                            target.id == session.id
+                        sessions.removeAll {
+                            it.id == target.id
+                        }
+                        settings.saveSessions(sessions)
+                        if (wasCurrent && !running) {
+                            loadSession(
+                                sessions.firstOrNull()
+                                    ?: newSession())
+                        }
+                    },
+                    onClose = { closeHistoryDrawer() }
+                )
+            }
+        }
+    ) {
     Column(Modifier.fillMaxSize().background(
         Brush.verticalGradient(
             if (darkTheme) listOf(Color(0xFF0B0F14), Color(0xFF101823))
@@ -4053,7 +4288,12 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                     executor.second + " · R: " + reviewerText
             }
         }
-        // Header kapsul kaca terang gaya Liquid Glass
+        // Header: kembali, sidebar/riwayat, model satu
+        // baris + titik hijau target, tombol Multi Agent
+        // lingkaran ikon-saja, chat baru, menu. Tanpa ikon
+        // provider/petir oranye dan tanpa baris pill Multi
+        // terpisah; ringkasan peran ada di menu + Chat
+        // Settings.
         Row(
             Modifier.fillMaxWidth()
                 .padding(horizontal = 10.dp, vertical = 6.dp)
@@ -4065,31 +4305,61 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
             IconButton(onClick = onBack) {
                 Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Kembali")
             }
-            IconButton(onClick = { dialog = "history" }) {
-                Icon(Icons.Outlined.History, contentDescription = "Riwayat")
+            IconButton(onClick = { openHistoryDrawer() }) {
+                Icon(Icons.Outlined.Menu,
+                    contentDescription = "Riwayat chat")
             }
-            MJRProviderTile(
-                settings.provider, aiPreset(settings).name, size = 36
-            )
-            Spacer(Modifier.width(8.dp))
             Column(
                 Modifier.weight(1f).clickable { dialog = "model" }
             ) {
                 Text(modelName, fontWeight = FontWeight.Bold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    MJRPlainIcon(
-                        Icons.Outlined.Dns, MJRAccent.Teal, size = 13
-                    )
-                    Spacer(Modifier.width(4.dp))
                     Box(Modifier.size(7.dp).background(Color(0xFF43A047),
                         CircleShape))
-                    Spacer(Modifier.width(4.dp))
+                    Spacer(Modifier.width(5.dp))
                     Text(server?.name ?: "Belum ada server",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1)
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis)
                 }
+            }
+            // Multi Agent: lingkaran ikon Groups saja.
+            // Ungu = aktif, abu = nonaktif. Ketuk =
+            // on/off (berlaku loop berikutnya), tahan =
+            // Chat Settings (konfigurasi peran).
+            Box(
+                Modifier.size(40.dp)
+                    .background(
+                        if (multiOnUi) {
+                            MJRAccent.Purple.copy(alpha = 0.18f)
+                        } else {
+                            MaterialTheme.colorScheme
+                                .surfaceVariant
+                        },
+                        CircleShape)
+                    .combinedClickable(
+                        onClick = { setMultiAgent(!multiOnUi) },
+                        onLongClick = {
+                            dialog = "chatSettings"
+                        }),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Outlined.Groups,
+                    contentDescription = if (multiOnUi) {
+                        "Multi Agent aktif. Ketuk untuk " +
+                            "mematikan, tahan untuk " +
+                            "pengaturan peran"
+                    } else {
+                        "Multi Agent nonaktif. Ketuk untuk " +
+                            "mengaktifkan, tahan untuk " +
+                            "pengaturan peran"
+                    },
+                    tint = if (multiOnUi) MJRAccent.Purple
+                        else MJRAccent.Gray,
+                    modifier = Modifier.size(21.dp))
             }
             IconButton(onClick = {
                 loadSession(newSession())
@@ -4112,15 +4382,27 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.ChatBubbleOutline, MJRAccent.Purple)
                         loadSession(newSession())
                     })
                     DropdownMenuItem(
-leadingIcon = { MJRPlainIcon(Icons.Outlined.OpenInNew, MJRAccent.Blue) },text = { Text("Open Chats") },
-                        onClick = { menuOpen = false; dialog = "history" })
-                    DropdownMenuItem(
-leadingIcon = { MJRPlainIcon(Icons.Outlined.History, MJRAccent.Purple) },text = { Text("Chat History") },
-                        onClick = { menuOpen = false; dialog = "history" })
+leadingIcon = { MJRPlainIcon(Icons.Outlined.Menu, MJRAccent.Blue) },text = { Text("Riwayat Chat") },
+                        onClick = {
+                            menuOpen = false
+                            openHistoryDrawer()
+                        })
                     DropdownMenuItem(
 leadingIcon = { MJRPlainIcon(Icons.AutoMirrored.Outlined.Send, MJRAccent.Teal) },text = { Text("Sent Messages") },
                         onClick = { menuOpen = false; dialog = "sent" })
                     HorizontalDivider()
+                    DropdownMenuItem(
+leadingIcon = { MJRPlainIcon(Icons.Outlined.Groups, if (multiOnUi) MJRAccent.Purple else MJRAccent.Gray) },
+                        text = {
+                            Text("Multi Agent: " +
+                                if (multiOnUi) "Aktif"
+                                else "Nonaktif")
+                        },
+                        supportingText = { Text(multiSummary) },
+                        onClick = {
+                            menuOpen = false
+                            setMultiAgent(!multiOnUi)
+                        })
                     DropdownMenuItem(
 leadingIcon = { MJRPlainIcon(Icons.Outlined.Settings, MJRAccent.Gray) },text = { Text("Model Settings") },
                         onClick = { menuOpen = false; dialog = "modelSettings" })
@@ -4138,49 +4420,6 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.BarChart, MJRAccent.Purple) },
                         onClick = { menuOpen = false; dialog = "usage" })
                 }
             }
-        }
-        // Toggle Multi Agent per chat (juga di Chat
-        // Settings). On/off di tengah chat berlaku loop
-        // berikutnya; checkpoint + history utuh. Ketuk
-        // ringkasan peran untuk picker provider/model peran.
-        Row(
-            Modifier.fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 2.dp)
-                .background(
-                    MaterialTheme.colorScheme.surface
-                        .copy(alpha = 0.82f),
-                    RoundedCornerShape(22.dp))
-                .padding(horizontal = 12.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            MJRPlainIcon(
-                Icons.Outlined.Groups, MJRAccent.Purple,
-                size = 18
-            )
-            Spacer(Modifier.width(8.dp))
-            Column(
-                Modifier.weight(1f)
-                    .clickable { dialog = "chatSettings" }
-            ) {
-                Text("Multi Agent",
-                    fontWeight = FontWeight.Bold,
-                    style = MaterialTheme.typography.bodyMedium)
-                Text(multiSummary,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme
-                        .onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis)
-            }
-            if (multiOnUi) {
-                Text(aiUsageChipText(usage),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme
-                        .onSurfaceVariant)
-                Spacer(Modifier.width(6.dp))
-            }
-            Switch(checked = multiOnUi,
-                onCheckedChange = { setMultiAgent(it) })
         }
         Spacer(Modifier.height(4.dp))
         LazyColumn(
@@ -4645,8 +4884,7 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.Dns, MJRAccent.Teal) },
                         }
                     }
                     AIChip(
-                        (if (multiOnUi) "Multi · " else "") +
-                            aiUsageChipText(usage),
+                        aiUsageChipText(usage),
                         icon = Icons.Outlined.BarChart,
                         accent = MJRAccent.Purple) { dialog = "usage" }
                     }
@@ -4909,12 +5147,6 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.Dns, MJRAccent.Teal) },
                 settings.model = picked; modelName = picked; dialog = ""
             }, { profile -> serverId = profile.id },
             { dialog = "modelSettings" }, { dialog = "" })
-        "history" -> AIHistoryDialog(sessions,
-            { picked -> loadSession(picked); dialog = "" },
-            { picked ->
-                sessions.removeAll { it.id == picked.id }
-                settings.saveSessions(sessions)
-            }, { dialog = "" })
         "sent" -> AISentDialog(sessions, { picked ->
             input = picked; dialog = ""
         }) { dialog = "" }
@@ -5037,6 +5269,7 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.Dns, MJRAccent.Teal) },
                 TextButton(onClick = { attachError = "" }) { Text("OK") }
             }
         )
+    }
     }
     }
 }
@@ -5709,6 +5942,18 @@ private fun AIReasoningView(text: String, duration: Double,
 // footer Tool output + Copy. Tap header/footer: expand penuh
 // (script + output lengkap), tap lagi lipat ke mini. Mode gelap:
 // kartu sedikit lebih terang dari latar chat + tepi lebih terang.
+// Exit code kartu tool: field tersimpan dulu; sesi lama
+// tanpa field dibaca dari marker [exit N] di akhir output.
+private fun aiToolExitCode(item: AIItem): Int? =
+    item.exitCode ?: Regex("""\[exit (-?\d+)\]\s*$""")
+        .find(item.output.trimEnd())
+        ?.groupValues?.getOrNull(1)?.toIntOrNull()
+
+private fun aiElapsedText(totalSeconds: Long): String =
+    if (totalSeconds < 60) "${totalSeconds}s"
+    else "${totalSeconds / 60}m " +
+        "${(totalSeconds % 60).toString().padStart(2, '0')}s"
+
 @Composable
 private fun AIToolCard(
     item: AIItem, liveState: String,
@@ -5725,14 +5970,73 @@ private fun AIToolCard(
     }
     val context = LocalContext.current
     val dark = isSystemInDarkTheme()
+    // Chip running: elapsed hidup dari startedAt (kalau
+    // ada) + denyut halus titik/teks chip saja. Skala
+    // animator sistem 0 (animasi dimatikan / reduce
+    // motion) = statis penuh; skala lain menyesuaikan
+    // durasi denyut.
+    var nowMs by remember(item.id) {
+        mutableStateOf(System.currentTimeMillis())
+    }
+    LaunchedEffect(liveState, item.startedAt) {
+        while (liveState == "running") {
+            nowMs = System.currentTimeMillis()
+            delay(500)
+        }
+    }
+    val animatorScale = remember(context) {
+        try {
+            android.provider.Settings.Global.getFloat(
+                context.contentResolver,
+                android.provider.Settings.Global
+                    .ANIMATOR_DURATION_SCALE, 1f)
+        } catch (e: Exception) { 1f }
+    }
+    val pulseTransition = rememberInfiniteTransition(
+        label = "tool-chip-pulse")
+    val pulseAlpha by pulseTransition.animateFloat(
+        initialValue = 0.35f, targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(
+                durationMillis = (900f /
+                    animatorScale.coerceAtLeast(0.1f))
+                    .toInt().coerceIn(150, 3000)),
+            repeatMode = RepeatMode.Reverse),
+        label = "tool-chip-pulse-alpha")
+    val chipPulse = if (liveState == "running" &&
+        animatorScale > 0f
+    ) pulseAlpha else 1f
+    // Perintah selesai jalan tapi exit nonzero: amber
+    // peringatan, bukan merah. Merah hanya transport /
+    // timeout / tool tidak jalan (failureKind network /
+    // error); cancelled tetap abu.
+    val exitCode = aiToolExitCode(item)
+    val exitNonzero = liveState.isEmpty() &&
+        item.state == "failed" &&
+        item.failureKind == "exit"
     val status = when {
         liveState == "waiting" -> "waiting"
-        liveState == "running" -> "running"
+        liveState == "running" -> {
+            val elapsed = if (item.startedAt > 0L) {
+                " · " + aiElapsedText(
+                    ((nowMs - item.startedAt) / 1000L)
+                        .coerceAtLeast(0L))
+            } else ""
+            "running" + elapsed
+        }
         item.state == "cancelled" -> "cancelled"
+        exitNonzero -> {
+            var text = "selesai · exit " +
+                (exitCode?.toString() ?: "nonzero") +
+                String.format(" · %.1fs", item.duration)
+            if (item.retryCount > 0) {
+                text += " · retry ${item.retryCount}"
+            }
+            text
+        }
         item.state == "failed" -> {
             val kind = when (item.failureKind) {
                 "network" -> "terputus"
-                "exit" -> "exit gagal"
                 else -> "gagal"
             }
             var text = String.format(
@@ -5750,6 +6054,7 @@ private fun AIToolCard(
     val statusColor = when {
         liveState == "waiting" -> Color(0xFFFB8C00)
         liveState == "running" -> Color(0xFF64B5F6)
+        exitNonzero -> Color(0xFFFFB300)
         item.state == "done" -> Color(0xFF66BB6A)
         item.state == "cancelled" -> Color(0xFF9AA7B5)
         else -> Color(0xFFEF5350)
@@ -5827,16 +6132,38 @@ private fun AIToolCard(
                         Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(when {
-                            liveState == "waiting" -> Icons.Outlined.Schedule
-                            liveState == "running" -> Icons.Outlined.Terminal
-                            item.state == "done" -> Icons.Outlined.Check
-                            else -> Icons.Outlined.Close
-                        }, contentDescription = null, tint = statusColor,
-                            modifier = Modifier.size(12.dp))
+                        if (liveState == "running") {
+                            // Titik berdenyut halus; hanya
+                            // chip ini yang beranimasi.
+                            Box(Modifier.size(7.dp)
+                                .background(
+                                    statusColor.copy(
+                                        alpha = chipPulse),
+                                    CircleShape))
+                        } else {
+                            Icon(when {
+                                liveState == "waiting" ->
+                                    Icons.Outlined.Schedule
+                                exitNonzero ->
+                                    Icons.Outlined.Warning
+                                item.state == "done" ->
+                                    Icons.Outlined.Check
+                                else -> Icons.Outlined.Close
+                            }, contentDescription = null,
+                                tint = statusColor,
+                                modifier = Modifier.size(12.dp))
+                        }
                         Spacer(Modifier.width(4.dp))
-                        Text(status, color = statusColor, maxLines = 1,
-                            style = MaterialTheme.typography.labelMedium)
+                        Text(status,
+                            color = statusColor.copy(
+                                alpha = if (liveState ==
+                                        "running"
+                                ) {
+                                    0.55f + 0.45f * chipPulse
+                                } else 1f),
+                            maxLines = 1,
+                            style = MaterialTheme.typography
+                                .labelMedium)
                     }
                 }
             }
@@ -6163,62 +6490,356 @@ private fun AIModelPopup(
     )
 }
 
+// Grup drawer riwayat dari updatedAt: 0 = sesi lama
+// (waktu tidak tahu) masuk Lebih lama.
+private fun aiHistoryGroup(updatedAt: Long, now: Long): String {
+    if (updatedAt <= 0L) return "Lebih lama"
+    val cal = java.util.Calendar.getInstance()
+    cal.timeInMillis = now
+    cal.set(java.util.Calendar.HOUR_OF_DAY, 0)
+    cal.set(java.util.Calendar.MINUTE, 0)
+    cal.set(java.util.Calendar.SECOND, 0)
+    cal.set(java.util.Calendar.MILLISECOND, 0)
+    val todayStart = cal.timeInMillis
+    val yesterdayStart = todayStart - 24L * 60L * 60L * 1000L
+    return when {
+        updatedAt >= todayStart -> "Hari ini"
+        updatedAt >= yesterdayStart -> "Kemarin"
+        else -> "Lebih lama"
+    }
+}
+
+private fun aiHistoryTimeText(updatedAt: Long, now: Long): String {
+    if (updatedAt <= 0L) return "—"
+    val locale = java.util.Locale("in", "ID")
+    val time = java.text.SimpleDateFormat("HH:mm", locale)
+        .format(java.util.Date(updatedAt))
+    return when (aiHistoryGroup(updatedAt, now)) {
+        "Hari ini" -> time
+        "Kemarin" -> "Kemarin $time"
+        else -> java.text.SimpleDateFormat("d MMM yyyy", locale)
+            .format(java.util.Date(updatedAt)) + " $time"
+    }
+}
+
+// Drawer riwayat kiri gaya macOS: permukaan translucent
+// (di ModalDrawerSheet pemanggil), cari, grup Disematkan /
+// Hari ini / Kemarin / Lebih lama, baris terpilih
+// ter-highlight membulat, judul + model/target/waktu,
+// rename/pin/hapus lewat menu baris (atau tekan lama),
+// New Chat di atas dan bawah. Pilih = tutup drawer
+// (pemanggil yang menutup).
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun AIHistoryDialog(
-    sessions: List<AISession>, onPick: (AISession) -> Unit,
-    onDelete: (AISession) -> Unit, onDismiss: () -> Unit
+private fun AIHistoryDrawer(
+    sessions: List<AISession>,
+    currentId: String,
+    onPick: (AISession) -> Unit,
+    onNewChat: () -> Unit,
+    onRename: (AISession, String) -> Unit,
+    onTogglePin: (AISession) -> Unit,
+    onDelete: (AISession) -> Unit,
+    onClose: () -> Unit
 ) {
+    var query by remember { mutableStateOf("") }
     var refresh by remember { mutableStateOf(0) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Chat History") },
-        text = {
-            LazyColumn {
-                if (sessions.isEmpty()) {
-                    item {
-                        MJREmptyState(
-                            title = "Belum ada chat tersimpan",
-                            icon = Icons.Outlined.History,
-                            accent = MJRAccent.Purple,
-                            message = "Chat yang kamu mulai akan "
-                                + "muncul di sini."
-                        )
+    var renameTarget by remember {
+        mutableStateOf<AISession?>(null)
+    }
+    var renameText by remember { mutableStateOf("") }
+    // refresh dibaca supaya rename/pin/hapus dari menu
+    // baris memaksa hitung ulang di bawah.
+    refresh
+    val now = System.currentTimeMillis()
+    // Urut aktivitas terbaru dulu; sesi lama (updatedAt 0)
+    // mempertahankan urutan tersimpan di ekor grupnya.
+    // Dihitung segar tiap recompose (bukan remember):
+    // field sesi bukan snapshot state, judul/updatedAt
+    // bisa berubah di luar drawer.
+    val q = query.trim().lowercase()
+    val visible = sessions.filter { session ->
+        q.isEmpty() ||
+            session.title.lowercase().contains(q) ||
+            session.model.lowercase().contains(q) ||
+            session.serverName.lowercase().contains(q)
+    }.sortedByDescending { it.updatedAt }
+    val groups = run {
+        val pinned = visible.filter { it.pinned }
+        val rest = visible.filter { !it.pinned }
+        listOf(
+            "Disematkan" to pinned,
+            "Hari ini" to rest.filter {
+                aiHistoryGroup(it.updatedAt, now) == "Hari ini"
+            },
+            "Kemarin" to rest.filter {
+                aiHistoryGroup(it.updatedAt, now) == "Kemarin"
+            },
+            "Lebih lama" to rest.filter {
+                aiHistoryGroup(it.updatedAt, now) == "Lebih lama"
+            }
+        ).filter { it.second.isNotEmpty() }
+    }
+    Column(Modifier.fillMaxHeight()) {
+        Row(
+            Modifier.fillMaxWidth()
+                .padding(start = 16.dp, end = 8.dp, top = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Riwayat Chat",
+                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f))
+            IconButton(onClick = onNewChat) {
+                Icon(Icons.Outlined.ChatBubbleOutline,
+                    contentDescription = "New Chat")
+            }
+            IconButton(onClick = onClose) {
+                Icon(Icons.Outlined.Close,
+                    contentDescription = "Tutup riwayat")
+            }
+        }
+        OutlinedTextField(
+            value = query, onValueChange = { query = it },
+            placeholder = { Text("Cari chat") },
+            leadingIcon = {
+                Icon(Icons.Outlined.Search,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp))
+            },
+            trailingIcon = {
+                if (query.isNotEmpty()) {
+                    IconButton(onClick = { query = "" }) {
+                        Icon(Icons.Outlined.Close,
+                            contentDescription = "Bersihkan cari",
+                            modifier = Modifier.size(16.dp))
                     }
                 }
-                items(sessions, key = { it.id + refresh }) { session ->
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+        )
+        LazyColumn(
+            Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(
+                horizontal = 8.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            if (groups.isEmpty()) {
+                item {
+                    Text(
+                        if (query.isBlank()) {
+                            "Belum ada chat tersimpan. Chat " +
+                                "yang kamu mulai akan muncul " +
+                                "di sini."
+                        } else {
+                            "Tidak ada chat cocok dengan " +
+                                "\"$query\"."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme
+                            .onSurfaceVariant,
+                        modifier = Modifier.padding(12.dp))
+                }
+            }
+            for ((groupName, groupSessions) in groups) {
+                item(key = "group-$groupName") {
+                    Text(groupName,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme
+                            .onSurfaceVariant,
+                        modifier = Modifier.padding(
+                            start = 10.dp, top = 12.dp,
+                            bottom = 4.dp))
+                }
+                items(groupSessions,
+                    key = { it.id + "-" + refresh }) { session ->
+                    val selected = session.id == currentId
+                    var menuOpen by remember(session.id) {
+                        mutableStateOf(false)
+                    }
                     Row(
                         Modifier.fillMaxWidth()
-                            .clickable { onPick(session) }
-                            .padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .background(
+                                if (selected) {
+                                    MJRAccent.Purple.copy(
+                                        alpha = 0.14f)
+                                } else {
+                                    Color.Transparent
+                                },
+                                RoundedCornerShape(12.dp))
+                            .combinedClickable(
+                                onClick = { onPick(session) },
+                                onLongClick = {
+                                    menuOpen = true
+                                })
+                            .padding(
+                                start = 10.dp, end = 2.dp,
+                                top = 8.dp, bottom = 8.dp),
+                        verticalAlignment =
+                            Alignment.CenterVertically
                     ) {
-                        MJRIconTile(
-                            Icons.Outlined.ChatBubbleOutline,
-                            MJRAccent.Purple, size = 38
-                        )
-                        Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(session.title, maxLines = 1,
-                                overflow = TextOverflow.Ellipsis)
-                            Text("${session.serverName} · ${session.model}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme
-                                    .onSurfaceVariant, maxLines = 1)
+                            Row(
+                                verticalAlignment =
+                                    Alignment.CenterVertically
+                            ) {
+                                if (session.pinned) {
+                                    Icon(Icons.Outlined.PushPin,
+                                        contentDescription =
+                                            "Disematkan",
+                                        tint = MJRAccent.Purple,
+                                        modifier =
+                                            Modifier.size(13.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                }
+                                Text(session.title,
+                                    maxLines = 1,
+                                    overflow =
+                                        TextOverflow.Ellipsis,
+                                    fontWeight = if (selected) {
+                                        FontWeight.Bold
+                                    } else {
+                                        FontWeight.Normal
+                                    },
+                                    style = MaterialTheme
+                                        .typography.bodyMedium)
+                            }
+                            val subtitle = listOf(
+                                session.model,
+                                session.serverName
+                            ).filter { it.isNotBlank() }
+                                .joinToString(" · ")
+                            Text(
+                                (if (subtitle.isEmpty()) ""
+                                else "$subtitle · ") +
+                                    aiHistoryTimeText(
+                                        session.updatedAt, now),
+                                style = MaterialTheme
+                                    .typography.bodySmall,
+                                color = MaterialTheme
+                                    .colorScheme
+                                    .onSurfaceVariant,
+                                maxLines = 1,
+                                overflow =
+                                    TextOverflow.Ellipsis)
                         }
-                        IconButton(onClick = {
-                            onDelete(session); refresh++
-                        }) {
-                            Icon(Icons.Outlined.Delete,
-                                contentDescription = "Hapus")
+                        Box {
+                            IconButton(
+                                onClick = { menuOpen = true },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(Icons.Outlined.MoreVert,
+                                    contentDescription =
+                                        "Opsi chat " +
+                                            session.title,
+                                    modifier =
+                                        Modifier.size(18.dp))
+                            }
+                            DropdownMenu(
+                                expanded = menuOpen,
+                                onDismissRequest = {
+                                    menuOpen = false
+                                }) {
+                                DropdownMenuItem(
+                                    leadingIcon = {
+                                        MJRPlainIcon(
+                                            Icons.Outlined.Edit,
+                                            MJRAccent.Blue)
+                                    },
+                                    text = {
+                                        Text("Ganti nama")
+                                    },
+                                    onClick = {
+                                        menuOpen = false
+                                        renameText =
+                                            session.title
+                                        renameTarget = session
+                                    })
+                                DropdownMenuItem(
+                                    leadingIcon = {
+                                        MJRPlainIcon(
+                                            Icons.Outlined
+                                                .PushPin,
+                                            MJRAccent.Purple)
+                                    },
+                                    text = {
+                                        Text(
+                                            if (session.pinned) {
+                                                "Lepas sematan"
+                                            } else {
+                                                "Sematkan"
+                                            })
+                                    },
+                                    onClick = {
+                                        menuOpen = false
+                                        onTogglePin(session)
+                                        refresh++
+                                    })
+                                DropdownMenuItem(
+                                    leadingIcon = {
+                                        MJRPlainIcon(
+                                            Icons.Outlined.Delete,
+                                            MJRAccent.Red)
+                                    },
+                                    text = { Text("Hapus") },
+                                    onClick = {
+                                        menuOpen = false
+                                        onDelete(session)
+                                        refresh++
+                                    })
+                            }
                         }
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Tutup") }
         }
-    )
+        HorizontalDivider(
+            color = MaterialTheme.colorScheme.onSurface
+                .copy(alpha = 0.08f))
+        Row(
+            Modifier.fillMaxWidth()
+                .clickable { onNewChat() }
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            MJRPlainIcon(
+                Icons.Outlined.ChatBubbleOutline,
+                MJRAccent.Purple)
+            Spacer(Modifier.width(10.dp))
+            Text("New Chat", fontWeight = FontWeight.Bold)
+        }
+    }
+    renameTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("Ganti nama chat") },
+            text = {
+                OutlinedTextField(
+                    value = renameText,
+                    onValueChange = { renameText = it },
+                    label = { Text("Judul") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth())
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = renameText.isNotBlank(),
+                    onClick = {
+                        onRename(target, renameText.trim())
+                        renameTarget = null
+                        refresh++
+                    }) { Text("Simpan") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { renameTarget = null }
+                ) { Text("Batal") }
+            }
+        )
+    }
 }
 
 @Composable
@@ -6610,6 +7231,8 @@ private fun AIChatSettingsDialog(
         mutableStateOf(settings.frugalCommands) }
     var historyLimit by remember {
         mutableStateOf(settings.historyLimit) }
+    var toolStepLimit by remember {
+        mutableStateOf(settings.toolStepLimit) }
     // Hidup mengikuti pilihan di dialog ini, bukan nilai
     // statis saat dialog dibuka.
     val nextRequestChars = remember(
@@ -6648,8 +7271,13 @@ private fun AIChatSettingsDialog(
                         "bernomor (satu request tanpa tool), " +
                         "Eksekutor menjalankan dengan tool, " +
                         "Reviewer memberi vonis LOLOS / PERLU " +
-                        "PERBAIKAN (satu request tanpa tool, " +
-                        "maks 2 putaran review). Tiap peran " +
+                        "PERBAIKAN (satu request tanpa tool" +
+                        (if (toolStepLimit == 0) {
+                            ", tanpa batas putaran sampai " +
+                                "LOLOS / final / Stop"
+                        } else {
+                            ", maks 2 putaran review"
+                        }) + "). Tiap peran " +
                         "bisa provider/model beda dari provider " +
                         "tersimpan; API key per provider tidak " +
                         "ditampilkan. On/off di tengah chat " +
@@ -6933,6 +7561,54 @@ private fun AIChatSettingsDialog(
                         "tetap cara paling hemat; tombol Chat " +
                         "Baru ada di header dan banner chat " +
                         "panjang.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                MJRSectionHeader(
+                    "Batas Langkah Tool",
+                    Icons.Outlined.Terminal, MJRAccent.Teal
+                )
+                Row(horizontalArrangement =
+                    Arrangement.spacedBy(8.dp)) {
+                    for ((value, label) in listOf(
+                        0 to "Tanpa batas", 25 to "25",
+                        50 to "50", 100 to "100")) {
+                        AIChip(label,
+                            active = toolStepLimit == value) {
+                            toolStepLimit = value
+                            settings.toolStepLimit = value
+                        }
+                    }
+                }
+                Text(
+                    if (toolStepLimit == 0) {
+                        "Default. Loop tool chat satu model " +
+                            "dan Eksekutor Multi Agent jalan " +
+                            "terus sampai model selesai atau " +
+                            "kamu menekan Stop; tidak ada " +
+                            "banner batas langkah. Reviewer " +
+                            "juga tanpa batas putaran sampai " +
+                            "LOLOS / vonis final / Stop — " +
+                            "putaran identik tanpa perubahan " +
+                            "diberi catatan sistem ke " +
+                            "Eksekutor untuk mengubah " +
+                            "pendekatan, bukan dihentikan. " +
+                            "Checkpoint tetap tersimpan tiap " +
+                            "langkah dan loop tetap jalan di " +
+                            "background (foreground service). " +
+                            "Perhatikan token: tugas yang " +
+                            "berputar-putar tetap memakai " +
+                            "token sampai kamu Stop."
+                    } else {
+                        "Loop tool berhenti sesudah " +
+                            "$toolStepLimit langkah model " +
+                            "dalam satu putaran (chat satu " +
+                            "model / Eksekutor), lalu banner " +
+                            "Lanjutkan untuk meneruskan dari " +
+                            "checkpoint. Reviewer Multi Agent " +
+                            "maks 2 putaran review. Berlaku " +
+                            "langkah berikutnya, termasuk " +
+                            "loop yang sedang jalan."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 TextButton(onClick = {

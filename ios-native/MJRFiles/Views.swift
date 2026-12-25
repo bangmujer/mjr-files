@@ -8,6 +8,7 @@ struct RootView: View {
     @ObservedObject var updates = UpdateManager.shared
     @ObservedObject var tabOrder = TabOrderStore.shared
     @ObservedObject var metricsSettings = MetricsSettingsStore.shared
+    @ObservedObject var tabBarMinimize = TabBarMinimizeStore.shared
     @State var selection = AppDestination.sftp.rawValue
 
     var body: some View {
@@ -63,10 +64,72 @@ struct RootView: View {
                     profiles: store.profiles, foregroundResume: true)
             }
         }
+        .overlay(alignment: .bottomLeading) {
+            if tabBarMinimize.minimized {
+                minimizedTabPill
+                    .transition(.scale(scale: 0.8,
+                                       anchor: .bottomLeading)
+                        .combined(with: .opacity))
+            }
+        }
+        .onChange(of: selection) { _, _ in
+            tabBarMinimize.expand()
+        }
         // Scroll daftar/form/pesan menurunkan keyboard secara interaktif
         // di semua tab (AI Chat, tambah profil/panel, editor script,
         // pencarian); composer/kolom tetap bisa diketuk lagi buat naik.
         .scrollDismissesKeyboard(.interactively)
+    }
+
+    // Pill kaca pengganti tab bar saat menyusut di AI Chat.
+    // AI Chat dari More -> selection tetap "more", jadi yang
+    // tersisa pill More; AI Chat sebagai tab utama -> pill
+    // AI Chat. Tap pill membesarkan tab bar penuh lagi
+    // (empat tab utama + More), user tidak pernah terjebak.
+    private var minimizedPillDestination: AppDestination? {
+        tabOrder.tabDestinations.first {
+            $0.rawValue == selection
+        }
+    }
+    private var minimizedPillBadge: Bool {
+        guard updates.hasUpdate else { return false }
+        if selection == "more" {
+            return !tabOrder.tabDestinations.contains(.update)
+        }
+        return selection == AppDestination.update.rawValue
+    }
+    private var minimizedTabPill: some View {
+        let destination = minimizedPillDestination
+        return Button {
+            tabBarMinimize.expand()
+        } label: {
+            HStack(spacing: 7) {
+                Image(systemName: destination?.icon ?? "ellipsis")
+                    .font(.subheadline.weight(.semibold))
+                Text(destination?.title ?? "More")
+                    .font(.subheadline.weight(.semibold))
+                if minimizedPillBadge {
+                    Circle().fill(Color.red)
+                        .frame(width: 8, height: 8)
+                        .accessibilityLabel("Pembaruan tersedia")
+                }
+            }
+            .foregroundStyle(Color.primary)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 11)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().stroke(
+                Color.primary.opacity(0.14), lineWidth: 1))
+            .shadow(color: Color.black.opacity(0.14),
+                    radius: 12, x: 0, y: 5)
+        }
+        .buttonStyle(.plain)
+        .padding(.leading, 16)
+        .padding(.bottom, 10)
+        .accessibilityLabel(
+            "Tab bar menyusut, "
+                + "\(destination?.title ?? "More") aktif. "
+                + "Ketuk untuk menampilkan semua tab.")
     }
 
     private var nativeTabView: some View {

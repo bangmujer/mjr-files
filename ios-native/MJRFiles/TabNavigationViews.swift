@@ -281,3 +281,144 @@ struct TabMenuOrderView: View {
         .navigationTitle("Tab Menu Order")
     }
 }
+
+// MARK: - Tab bar menyusut saat scroll (AI Chat)
+//
+// Audit v0.3.65: tabBarMinimizeBehavior(.onScrollDown) native
+// sudah terpasang di RootView dan bekerja di layar List
+// full-bleed (Hosts/More/dll), tapi TIDAK terpicu di AI Chat:
+// ScrollView pesan terjepit di VStack antara header custom
+// dan composer, tidak mencapai tepi bawah layar di bawah tab
+// bar, jadi sistem tidak mengenalinya sebagai scroll utama
+// tab. API native juga tidak membesarkan lagi saat scroll
+// berhenti. Karena itu AI Chat memakai state scroll sendiri:
+// scroll ke bawah -> tab bar native disembunyikan, tersisa
+// pill kaca tab aktif (More bila AI Chat dibuka dari More,
+// karena selection tetap "more"); scroll ke atas, sampai
+// atas, berhenti scroll ±1,4 detik, atau tap pill -> tab
+// bar penuh lagi. Hanya iOS 26+; iOS <26 tab bar selalu
+// penuh seperti biasa. Tab Menu Order, badge Pembaruan, dan
+// destinasi dinamis tidak disentuh mekanisme ini.
+@MainActor
+final class TabBarMinimizeStore: ObservableObject {
+    static let shared = TabBarMinimizeStore()
+    @Published private(set) var minimized = false
+
+    private var lastOffset: CGFloat?
+    private var downAccumulated: CGFloat = 0
+    private var upAccumulated: CGFloat = 0
+    private var idleTask: Task<Void, Never>?
+
+    private init() {}
+
+    // offset = contentOffset.y; distanceFromTop sudah
+    // memperhitungkan content inset atas. Hanya laporan saat
+    // user benar-benar scroll (interacting/decelerating)
+    // yang dihitung: auto-scroll streaming/programmatic
+    // tidak menyusutkan tab bar.
+    func report(offset: CGFloat, distanceFromTop: CGFloat,
+                interacting: Bool) {
+        guard #available(iOS 26.0, *) else { return }
+        defer { lastOffset = offset }
+        guard interacting, let last = lastOffset else { return }
+        if distanceFromTop <= 8 {
+            expand()
+            return
+        }
+        let delta = offset - last
+        if delta > 0 {
+            // Scroll ke bawah: akumulasi dulu supaya gerakan
+            // kecil/jitter tidak langsung menyusutkan.
+            downAccumulated += delta
+            upAccumulated = 0
+            if downAccumulated > 28 {
+                setMinimized(true)
+            }
+        } else if delta < 0 {
+            upAccumulated += -delta
+            downAccumulated = 0
+            if upAccumulated > 18 {
+                setMinimized(false)
+            }
+        }
+        scheduleIdleExpand()
+    }
+
+    // Fase scroll selesai/berhenti: jadwalkan membesar lagi.
+    func interactionEnded() {
+        guard minimized else { return }
+        scheduleIdleExpand()
+    }
+
+    func expand() {
+        idleTask?.cancel()
+        idleTask = nil
+        downAccumulated = 0
+        upAccumulated = 0
+        setMinimized(false)
+    }
+
+    private func scheduleIdleExpand() {
+        idleTask?.cancel()
+        idleTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_400_000_000)
+            guard !Task.isCancelled else { return }
+            self?.expand()
+        }
+    }
+
+    private func setMinimized(_ value: Bool) {
+        guard minimized != value else { return }
+        withAnimation(.spring(response: 0.35,
+                              dampingFraction: 0.85)) {
+            minimized = value
+        }
+    }
+}
+
+private struct TabBarScrollSample: Equatable {
+    var offset: CGFloat = 0
+    var topInset: CGFloat = 0
+}
+
+// Pelapor scroll untuk layar yang scroll view-nya tidak
+// dikenali tabBarMinimizeBehavior native (AI Chat).
+// iOS <18: no-op (tab bar penuh); store sendiri juga
+// menggerbang iOS 26+ untuk penyusutan.
+struct TabBarScrollReporter: ViewModifier {
+    @State private var interacting = false
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content
+                .onScrollPhaseChange { _, phase in
+                    interacting = phase == .interacting
+                        || phase == .decelerating
+                    if phase == .idle {
+                        TabBarMinimizeStore.shared
+                            .interactionEnded()
+                    }
+                }
+                .onScrollGeometryChange(
+                    for: TabBarScrollSample.self) { geometry in
+                    TabBarScrollSample(
+                        offset: geometry.contentOffset.y,
+                        topInset: geometry.contentInsets.top)
+                } action: { _, sample in
+                    TabBarMinimizeStore.shared.report(
+                        offset: sample.offset,
+                        distanceFromTop: sample.offset
+                            + sample.topInset,
+                        interacting: interacting)
+                }
+        } else {
+            content
+        }
+    }
+}
+
+extension View {
+    func tabBarScrollReporter() -> some View {
+        modifier(TabBarScrollReporter())
+    }
+}

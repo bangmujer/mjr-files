@@ -42,6 +42,14 @@ struct AIItem: Identifiable, Codable, Equatable {
     var argsJSON: String? = nil
     var retryCount: Int? = nil
     var failureKind: String? = nil  // exit | network | error
+    // Exit code asli perintah yang SELESAI jalan (run_script).
+    // Nonzero bukan kegagalan transport: chip amber "selesai ·
+    // exit N", bukan X merah. Opsional supaya kartu sesi lama
+    // tetap terbaca (chip lama mem-parse marker [exit N]).
+    var exitCode: Int? = nil
+    // Waktu tool mulai jalan (epoch) untuk durasi berjalan di
+    // chip live. Opsional, sesi lama nil.
+    var startedAt: Double? = nil
     // save_file: path relatif Documents, mis. MJR Files/AI/tes.md
     var savedPath: String? = nil
     // save_script: id script di menu Script untuk Buka/Run.
@@ -248,6 +256,12 @@ struct AISession: Identifiable, Codable, Equatable {
     // pernah diatur = OFF (satu model persis seperti dulu).
     // Chat baru diisi template default terakhir (AIStore).
     var multiAgent: AIMultiAgentConfig? = nil
+    // Sidebar riwayat: disematkan user + waktu aktivitas
+    // terakhir (pengelompokan Hari ini/Kemarin/Lebih lama).
+    // Opsional supaya sesi lama tetap terbaca; updatedAt nil
+    // = pakai created.
+    var pinned: Bool? = nil
+    var updatedAt: Double? = nil
 }
 
 // Angka token HANYA dari field usage resmi respons server.
@@ -544,6 +558,21 @@ enum AIStore {
             return [0, 10, 20, 40].contains(v) ? v : 20
         }
         set { defaults.set(newValue, forKey: "ai_history_limit") }
+    }
+    // Batas langkah tool per loop (Chat Settings > Hemat
+    // Token). 0 = Tanpa batas (default, termasuk user lama
+    // yang belum pernah mengatur): loop jalan sampai jawaban
+    // akhir / LOLOS / user Stop. 25/50/100 = batas finite,
+    // banner hanya muncul bila batas pilihan itu tercapai.
+    static var toolStepLimit: Int {
+        get {
+            guard defaults.object(
+                forKey: "ai_tool_step_limit") != nil
+            else { return 0 }
+            let v = defaults.integer(forKey: "ai_tool_step_limit")
+            return [0, 25, 50, 100].contains(v) ? v : 0
+        }
+        set { defaults.set(newValue, forKey: "ai_tool_step_limit") }
     }
     // Tool yang dipilih "Selalu izinkan tool ini" di kartu Run:
     // tool itu saja tidak ditanya lagi selamanya, tool lain tetap
@@ -1454,6 +1483,58 @@ final class AIChatEngine: ObservableObject {
         persist()
     }
 
+    // Aksi sidebar riwayat. Sesi aktif ikut diperbarui di
+    // memori supaya persist() berikutnya tidak menimpa
+    // rename/pin dari sidebar dengan salinan lama.
+    func renameSession(id: String, title: String) {
+        let name = title.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        var all = AIStore.sessions
+        if let i = all.firstIndex(where: { $0.id == id }) {
+            all[i].title = name
+            AIStore.sessions = all
+        }
+        if session.id == id {
+            session.title = name
+            persist()
+        }
+    }
+
+    func setSessionPinned(id: String, pinned: Bool) {
+        var all = AIStore.sessions
+        if let i = all.firstIndex(where: { $0.id == id }) {
+            all[i].pinned = pinned
+            AIStore.sessions = all
+        }
+        if session.id == id {
+            session.pinned = pinned
+            persist()
+        }
+    }
+
+    // Hapus sesi dari sidebar. Sesi aktif yang dihapus
+    // diganti chat baru kosong (tidak di-resurrect persist);
+    // saat loop berjalan penghapusan sesi aktif ditolak.
+    func deleteSession(id: String) {
+        if id == session.id {
+            guard !isRunning else { return }
+            AIStore.sessions = AIStore.sessions
+                .filter { $0.id != id }
+            session = AISession(
+                serverId: session.serverId,
+                serverName: session.serverName,
+                model: AIStore.model,
+                multiAgent: AIStore.multiAgentTemplate)
+            streamingText = ""
+            streamingReasoning = ""
+            persist()
+            return
+        }
+        AIStore.sessions = AIStore.sessions
+            .filter { $0.id != id }
+    }
+
     // Checkpoint "running" saat app dibuka lagi = proses lama
     // mati di tengah: tandai terputus, tool yang sedang jalan
     // jadi unknown dan dimaterialkan jadi kartu gagal supaya
@@ -1611,6 +1692,7 @@ final class AIChatEngine: ObservableObject {
     }
 
     private func persist() {
+        session.updatedAt = Date().timeIntervalSince1970
         var all = AIStore.sessions
         if let i = all.firstIndex(where: { $0.id == session.id }) {
             all[i] = session
@@ -2075,7 +2157,23 @@ final class AIChatEngine: ObservableObject {
                 return nil
             }
         }
-        for _ in 0..<25 {
+        // Batas langkah tool dari Chat Settings: 0 = tanpa
+        // batas (default) — loop hanya berhenti di jawaban
+        // akhir, Stop user, atau error terputus (checkpoint).
+        // Finite (25/50/100): banner sesudah loop hanya bila
+        // batas pilihan user itu yang tercapai. Checkpoint
+        // ditulis tiap langkah model + tiap tool seperti
+        // sebelumnya, Stop dicek tiap langkah.
+        var stepLimit = AIStore.toolStepLimit
+        var stepsThisRun = 0
+        // Anti-loop identik: batch tool+argumen yang sama
+        // persis berturut-turut tidak dihentikan paksa;
+        // model dikirimi catatan ephemeral (tidak masuk
+        // history) supaya mengubah pendekatan.
+        var lastToolSignature = ""
+        var identicalRepeats = 0
+        var loopNote = ""
+        while true {
             if Task.isCancelled {
                 updateCheckpoint {
                     $0.status = "interrupted"
@@ -2090,6 +2188,11 @@ final class AIChatEngine: ObservableObject {
                 }
                 return nil
             }
+            stepLimit = AIStore.toolStepLimit
+            if stepLimit > 0 && stepsThisRun >= stepLimit {
+                break
+            }
+            stepsThisRun += 1
             thinking = true
             updateCheckpoint {
                 $0.status = "running"
@@ -2099,10 +2202,15 @@ final class AIChatEngine: ObservableObject {
             }
             let step = session.checkpoint?.step ?? 1
             let reply: [String: Any]
+            let requestEphemeral = loopNote.isEmpty
+                ? ephemeral
+                : (ephemeral.isEmpty
+                    ? loopNote : ephemeral + "\n\n" + loopNote)
             do {
                 reply = try await callModelWithRetry(
                     server: server, key: key, config: config,
-                    roleCtx: roleCtx, ephemeral: ephemeral)
+                    roleCtx: roleCtx,
+                    ephemeral: requestEphemeral)
             } catch {
                 if Task.isCancelled || error is CancellationError {
                     updateCheckpoint {
@@ -2163,6 +2271,7 @@ final class AIChatEngine: ObservableObject {
                 return nil
             }
             thinking = false
+            loopNote = ""
             guard let choices = reply["choices"] as? [[String: Any]],
                   var message = choices.first?["message"] as? [String: Any]
             else {
@@ -2288,6 +2397,28 @@ final class AIChatEngine: ObservableObject {
                     argsJSON: argsText, state: "pending",
                     mutating: toolIsMutating(toolName, args: args))
             }
+            let signature = pending
+                .map { $0.tool + "|" + $0.argsJSON }
+                .joined(separator: "\n")
+            if signature == lastToolSignature
+                && !signature.isEmpty {
+                identicalRepeats += 1
+                loopNote = "[Catatan sistem anti-loop: batch "
+                    + "tool yang baru kamu minta identik persis "
+                    + "dengan batch sebelumnya (ke-"
+                    + "\(identicalRepeats + 1) berturut-turut) "
+                    + "dan hasilnya sudah ada di history. "
+                    + "Jangan ulangi tool+argumen yang sama "
+                    + "tanpa perubahan: periksa hasil "
+                    + "sebelumnya, ubah pendekatan/argumen, "
+                    + "verifikasi dengan cara lain, atau "
+                    + "simpulkan jawaban akhir bila tugas "
+                    + "sudah selesai. Loop tidak dihentikan "
+                    + "paksa; keputusan lanjut ada padamu.]"
+            } else {
+                lastToolSignature = signature
+                identicalRepeats = 0
+            }
             updateCheckpoint {
                 $0.phase = "tool"
                 $0.pendingTools = pending
@@ -2300,10 +2431,13 @@ final class AIChatEngine: ObservableObject {
         }
         let message = (roleCtx.map {
                 "Berhenti: \($0.display) (\($0.config.label)) "
-                    + "mencapai batas 25 langkah alat. "
-            } ?? "Berhenti: batas 25 langkah alat tercapai. ")
+                    + "mencapai batas \(stepLimit) langkah "
+                    + "alat pilihanmu di Chat Settings. "
+            } ?? "Berhenti: batas \(stepLimit) langkah alat "
+                + "pilihanmu di Chat Settings tercapai. ")
             + "Hasil tool tersimpan; ketuk Lanjutkan untuk "
-            + "meneruskan dari langkah terakhir."
+            + "meneruskan dari langkah terakhir, atau ubah "
+            + "Batas Langkah Tool jadi Tanpa batas."
         updateCheckpoint {
             $0.status = "interrupted"
             $0.phase = "model"
@@ -2325,8 +2459,11 @@ final class AIChatEngine: ObservableObject {
     // perannya dan history hemat token yang ada. Reviewer
     // (bila aktif) satu request tanpa tool atas ringkasan
     // hasil + output tool terakhir; PERLU PERBAIKAN kembali
-    // ke Eksekutor dengan catatannya, maks 2 putaran review,
-    // sesudah itu berhenti dan laporkan apa adanya. Jawaban
+    // ke Eksekutor dengan catatannya. Mode Tanpa batas:
+    // putaran review lanjut sampai LOLOS/jawaban akhir/Stop
+    // user, tanpa hard-stop 2 putaran. Mode finite: maks 2
+    // putaran review, sesudah itu berhenti dan laporkan apa
+    // adanya. Jawaban
     // akhir Eksekutor tetap jawaban utama. Checkpoint
     // mencatat peran+putaran+rencana/catatan/ringkasan, jadi
     // resume melanjutkan peran itu saja dan tool yang sudah
@@ -2682,10 +2819,16 @@ final class AIChatEngine: ObservableObject {
             phase = multiAgent.planner.enabled
                 ? "planner" : "executor"
         }
+        // Catatan Reviewer terakhir untuk deteksi putaran
+        // identik tanpa perubahan (anti-loop, bukan stop).
+        var lastReviewText = reviewNote
         var phaseCount = 0
         while true {
             phaseCount += 1
-            if phaseCount > 12 || Task.isCancelled {
+            // Cap fase hanya pengaman mode finite; mode Tanpa
+            // batas berhenti hanya di LOLOS/final/Stop/error.
+            if (AIStore.toolStepLimit > 0 && phaseCount > 12)
+                || Task.isCancelled {
                 let ctx = roleContext(
                     ["planner", "executor", "reviewer"]
                         .contains(phase) ? phase : "executor")
@@ -2858,14 +3001,18 @@ final class AIChatEngine: ObservableObject {
                         .contains("PERLU PERBAIKAN")
                     let passed = !needsFix
                         && firstLine.contains("LOLOS")
+                    // Finite: maks 2 putaran review. Tanpa
+                    // batas: tidak ada hard-stop putaran.
+                    let reviewCap = AIStore.toolStepLimit > 0
+                        ? 2 : Int.max
                     var segment = result.text
-                    if needsFix && reviewRound >= 2 {
-                        segment += "\n\n— Batas 2 putaran review "
-                            + "tercapai; berhenti di sini dan "
-                            + "laporkan apa adanya. Jawaban "
-                            + "Eksekutor di atas tetap jawaban "
-                            + "utama, catatan Reviewer ini belum "
-                            + "terpenuhi."
+                    if needsFix && reviewRound >= reviewCap {
+                        segment += "\n\n— Batas \(reviewCap) "
+                            + "putaran review tercapai; berhenti "
+                            + "di sini dan laporkan apa adanya. "
+                            + "Jawaban Eksekutor di atas tetap "
+                            + "jawaban utama, catatan Reviewer "
+                            + "ini belum terpenuhi."
                     } else if !needsFix && !passed {
                         segment += "\n\n— Format Reviewer tidak "
                             + "jelas (baris pertama bukan LOLOS/"
@@ -2877,8 +3024,27 @@ final class AIChatEngine: ObservableObject {
                     session.items.append(AIItem(
                         kind: "assistant", text: segment,
                         roleLabel: ctx.label))
-                    if needsFix && reviewRound < 2 {
+                    if needsFix && reviewRound < reviewCap {
+                        // Catatan identik persis dengan putaran
+                        // sebelumnya: kirim catatan anti-loop
+                        // ke Eksekutor, jangan hard-stop.
+                        let repeatedReview =
+                            !lastReviewText.isEmpty
+                            && result.text == lastReviewText
+                        lastReviewText = result.text
                         reviewNote = result.text
+                            + (repeatedReview
+                                ? "\n\n[Catatan sistem anti-loop: "
+                                    + "catatan Reviewer ini identik "
+                                    + "persis dengan putaran "
+                                    + "sebelumnya. Jangan ulangi "
+                                    + "tool+argumen yang sama tanpa "
+                                    + "perubahan; ubah pendekatan, "
+                                    + "periksa bukti hasil tool "
+                                    + "sebelumnya, atau jelaskan di "
+                                    + "jawaban akhir kenapa hasil "
+                                    + "sudah benar.]"
+                                : "")
                         updateCheckpoint {
                             $0.status = "running"
                             $0.phase = "model"
@@ -3041,6 +3207,10 @@ final class AIChatEngine: ObservableObject {
             callId: callId.isEmpty ? nil : callId,
             argsJSON: argsJSON)
         item.script = script
+        // Retry memakai kartu lama: hasil lama (exit/durasi
+        // mulai) tidak boleh bocor ke hasil baru.
+        item.exitCode = nil
+        item.startedAt = nil
         liveTool = item
         if !bypassApproval && AIStore.approvalMode != "auto"
             && !AIStore.alwaysAllowedTools.contains(tool) {
@@ -3071,6 +3241,8 @@ final class AIChatEngine: ObservableObject {
         }
         liveToolState = "running"
         let start = Date()
+        item.startedAt = start.timeIntervalSince1970
+        liveTool = item
         do {
             switch tool {
             case "web_search":
@@ -3129,7 +3301,15 @@ final class AIChatEngine: ObservableObject {
                 }
                 let captured = try await Remote(profile: server)
                     .execRemoteCaptured(script)
+                // Output + marker [exit N] ke model persis
+                // seperti sebelumnya; exit code asli juga
+                // disimpan terpisah untuk chip. Nonzero =
+                // perintah SELESAI jalan (state failed +
+                // failureKind exit dipertahankan supaya Retry
+                // + history tidak berubah), chip-nya amber,
+                // bukan X merah transport.
                 item.output = captured.displayText
+                item.exitCode = captured.exitCode
                 if let code = captured.exitCode, code != 0 {
                     item.state = "failed"
                     item.failureKind = "exit"
@@ -3888,6 +4068,8 @@ struct AIChatView: View {
     // membatalkan generasi yang jalan.
     @ObservedObject var engine = AIChatEngine.shared
     @ObservedObject var keepAlive = BackgroundKeepAlive.shared
+    @ObservedObject var tabBarMinimize = TabBarMinimizeStore.shared
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.scenePhase) var scenePhase
     @State var serverId: String = ""
     @State var input: String = ""
@@ -3924,14 +4106,60 @@ struct AIChatView: View {
             ?? store.profiles.first
     }
 
+    private var sidebarAnimation: Animation? {
+        reduceMotion ? nil
+            : .spring(response: 0.32, dampingFraction: 0.86)
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            messages
-            longChatBanner
-            checkpointBanner
-            composer
+        ZStack(alignment: .leading) {
+            VStack(spacing: 0) {
+                header
+                messages
+                longChatBanner
+                checkpointBanner
+                composer
+            }
+            // Ruang pill More saat tab bar menyusut supaya
+            // composer tidak melompat turun menimpa pill.
+            .padding(.bottom,
+                     tabBarMinimize.minimized ? 58 : 0)
+            .animation(.spring(response: 0.35,
+                               dampingFraction: 0.85),
+                       value: tabBarMinimize.minimized)
+            if showHistory {
+                historySidebarOverlay
+            }
         }
+        // Geser dari tepi kiri membuka sidebar, geser kiri
+        // saat terbuka menutupnya. Simultaneous supaya scroll
+        // pesan/tombol tidak terhalang.
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 24,
+                        coordinateSpace: .global)
+                .onEnded { value in
+                    let dx = value.translation.width
+                    let dy = abs(value.translation.height)
+                    if !showHistory,
+                       value.startLocation.x < 28,
+                       dx > 70, dy < 60 {
+                        withAnimation(sidebarAnimation) {
+                            showHistory = true
+                        }
+                    } else if showHistory, dx < -70, dy < 80 {
+                        withAnimation(sidebarAnimation) {
+                            showHistory = false
+                        }
+                    }
+                })
+        // Tab bar native disembunyikan hanya saat menyusut
+        // (pill More di RootView); selain itu tampil penuh.
+        .toolbar(tabBarMinimize.minimized ? .hidden : .visible,
+                 for: .tabBar)
+        .onChange(of: showHistory) { _, open in
+            if open { tabBarMinimize.expand() }
+        }
+        .onDisappear { tabBarMinimize.expand() }
         .onChange(of: scenePhase) { phase in
             if phase == .active {
                 engine.renewBackgroundAssertionIfRunning()
@@ -3965,15 +4193,6 @@ struct AIChatView: View {
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $showModelPopup) { modelPopup }
-        .sheet(isPresented: $showHistory) {
-            AIHistoryView { picked in
-                if !engine.isRunning {
-                    engine.loadSession(picked)
-                    serverId = picked.serverId
-                }
-                showHistory = false
-            }
-        }
         .sheet(isPresented: $showSent) {
             AISentView { picked in
                 input = picked
@@ -4101,121 +4320,70 @@ struct AIChatView: View {
         }
     }
 
-    private var header: some View {
-        HStack(spacing: 10) {
-            Button { dismiss() } label: {
-                Image(systemName: "chevron.left")
-                    .font(.headline)
-                    .frame(width: 40, height: 40)
-                    .background(Circle().fill(Color(.secondarySystemBackground).opacity(0.9)))
-            }
-            .accessibilityLabel("Kembali")
-            Button { showHistory = true } label: {
-                Image(systemName: "clock.arrow.circlepath")
-                    .font(.title3)
-                    .frame(width: 40, height: 40)
-                    .background(Circle().fill(Color(.secondarySystemBackground).opacity(0.9)))
-            }
-            .accessibilityLabel("Riwayat chat")
-            MJRProviderTile(providerId: AIStore.provider,
-                            providerName: AIStore.preset.name, size: 36)
-            Button { showModelPopup = true } label: {
-                VStack(spacing: 1) {
-                    Text(modelName)
-                        .font(.subheadline.bold())
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    HStack(spacing: 4) {
-                        MJRPlainIcon(systemName: "server.rack",
-                                     accent: MJRAccent.teal, size: 11)
-                        Circle().fill(Color.green)
-                            .frame(width: 7, height: 7)
-                        Text(server?.name ?? "Belum ada server")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+    // Sidebar riwayat gaya macOS: panel blur tembus cahaya
+    // dari kiri (maks ±340pt), backdrop redup ketuk-untuk-
+    // tutup. Memilih chat menutup sidebar.
+    private var historySidebarOverlay: some View {
+        GeometryReader { geometry in
+            ZStack(alignment: .leading) {
+                Color.black.opacity(0.35)
+                    .ignoresSafeArea()
+                    .onTapGesture {
+                        withAnimation(sidebarAnimation) {
+                            showHistory = false
+                        }
                     }
+                    .transition(.opacity)
+                AIHistorySidebar(
+                    currentSessionId: engine.session.id,
+                    onPick: { picked in
+                        if !engine.isRunning {
+                            engine.loadSession(picked)
+                            serverId = picked.serverId
+                            modelName = AIStore.model
+                        }
+                        withAnimation(sidebarAnimation) {
+                            showHistory = false
+                        }
+                    },
+                    onNewChat: {
+                        newChat()
+                        withAnimation(sidebarAnimation) {
+                            showHistory = false
+                        }
+                    },
+                    onClose: {
+                        withAnimation(sidebarAnimation) {
+                            showHistory = false
+                        }
+                    })
+                .frame(width: min(340,
+                                  geometry.size.width * 0.86))
+                .transition(.move(edge: .leading))
+            }
+        }
+    }
+
+    // Header final: kembali, sidebar riwayat, judul model
+    // satu baris + titik hijau target (tanpa ikon petir
+    // provider oranye di samping model), Multi ikon orang
+    // lingkaran, chat baru, ellipsis. Tidak ada tombol
+    // riwayat jam terpisah; riwayat = sidebar kiri.
+    private var header: some View {
+        HStack(spacing: 8) {
+            headerCircleButton(icon: "chevron.left",
+                               label: "Kembali") { dismiss() }
+            headerCircleButton(icon: "sidebar.left",
+                               label: "Riwayat chat") {
+                withAnimation(sidebarAnimation) {
+                    showHistory = true
                 }
             }
-            .buttonStyle(.plain)
-            Spacer()
-            Button {
-                engine.setMultiAgentEnabled(
-                    !engine.multiAgent.enabled)
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "person.3.fill")
-                        .font(.caption)
-                    Text("Multi")
-                        .font(.caption.weight(.semibold))
-                }
-                .foregroundStyle(engine.multiAgent.enabled
-                    ? Color.white : Color.primary)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 6)
-                .background(Capsule().fill(
-                    engine.multiAgent.enabled
-                        ? MJRAccent.purple
-                        : Color(.secondarySystemBackground)
-                            .opacity(0.9)))
-                .overlay(Capsule().stroke(
-                    Color.primary.opacity(0.12), lineWidth: 1))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(engine.multiAgent.enabled
-                ? "Multi Agent aktif, ketuk untuk mematikan"
-                : "Multi Agent nonaktif, ketuk untuk mengaktifkan")
-            Button { newChat() } label: {
-                Image(systemName: "square.and.pencil").font(.title3)
-                    .foregroundStyle(Color.primary)
-            }
-            .accessibilityLabel("Chat baru")
-            Menu {
-                Button { newChat() } label: {
-                    Label("New Chat", systemImage: "plus.message")
-                }
-                Button { showHistory = true } label: {
-                    Label("Open Chats", systemImage: "tray.full")
-                }
-                Button { showHistory = true } label: {
-                    Label("Chat History", systemImage: "clock.arrow.circlepath")
-                }
-                Button { showSent = true } label: {
-                    Label("Sent Messages", systemImage: "text.bubble")
-                }
-                Divider()
-                Button {
-                    engine.setMultiAgentEnabled(
-                        !engine.multiAgent.enabled)
-                } label: {
-                    Label(engine.multiAgent.enabled
-                            ? "Multi Agent: ON"
-                            : "Multi Agent: OFF",
-                          systemImage: engine.multiAgent.enabled
-                            ? "checkmark.circle.fill"
-                            : "person.3")
-                }
-                Button { showModelSettings = true } label: {
-                    Label("Model Settings",
-                              systemImage: "cpu")
-                }
-                Button { showChatSettings = true } label: {
-                    Label("Chat Settings", systemImage: "slider.horizontal.3")
-                }
-                Button { showSkills = true } label: {
-                    Label("Skills", systemImage: "wand.and.stars")
-                }
-                Divider()
-                Button { showUsage = true } label: {
-                    Label("Token Usage chat ini: "
-                        + engine.usage.chipText,
-                          systemImage: "gauge")
-                }
-            } label: {
-                Image(systemName: "ellipsis.circle").font(.title3)
-                    .foregroundStyle(Color.primary)
-            }
-            .accessibilityLabel("Menu AI Chat")
+            headerTitleButton
+            multiAgentButton
+            headerCircleButton(icon: "square.and.pencil",
+                               label: "Chat baru") { newChat() }
+            headerMenu
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
@@ -4228,6 +4396,143 @@ struct AIChatView: View {
         .padding(.horizontal, 10)
         .padding(.top, 6)
         .padding(.bottom, 4)
+    }
+
+    private func headerCircleButton(
+        icon: String, label: String,
+        action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.headline)
+                .foregroundStyle(Color.primary)
+                .frame(width: 40, height: 40)
+                .background(Circle().fill(
+                    Color(.secondarySystemBackground)
+                        .opacity(0.9)))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    // Judul model mengambil sisa lebar semaksimal mungkin
+    // supaya tidak terpotong: layoutPriority + frame penuh,
+    // subjudul hanya titik hijau + nama target.
+    private var headerTitleButton: some View {
+        Button { showModelPopup = true } label: {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(modelName)
+                    .font(.subheadline.bold())
+                    .foregroundStyle(Color.primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .minimumScaleFactor(0.85)
+                HStack(spacing: 4) {
+                    Circle().fill(Color.green)
+                        .frame(width: 7, height: 7)
+                    Text(server?.name ?? "Belum ada server")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .minimumScaleFactor(0.85)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .layoutPriority(1)
+        .accessibilityLabel(
+            "Model \(modelName), target "
+                + "\(server?.name ?? "belum ada server"). "
+                + "Ketuk untuk ganti model.")
+    }
+
+    // Multi Agent: tombol lingkaran ikon orang saja (pill
+    // teks "Multi" lama membungkus vertikal di lebar sempit).
+    // Ungu = aktif, abu = nonaktif; penjelasan lengkap di
+    // menu ellipsis + Chat Settings > Multi Agent.
+    private var multiAgentButton: some View {
+        let active = engine.multiAgent.enabled
+        return Button {
+            engine.setMultiAgentEnabled(!active)
+        } label: {
+            Image(systemName: "person.3.fill")
+                .font(.subheadline)
+                .foregroundStyle(active
+                    ? Color.white : Color.secondary)
+                .frame(width: 40, height: 40)
+                .background(Circle().fill(active
+                    ? MJRAccent.purple
+                    : Color(.secondarySystemBackground)
+                        .opacity(0.9)))
+                .overlay(Circle().stroke(
+                    Color.primary.opacity(0.12), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(active
+            ? "Multi Agent aktif (Perencana, Eksekutor, "
+                + "Reviewer), ketuk untuk mematikan"
+            : "Multi Agent nonaktif, ketuk untuk mengaktifkan "
+                + "Perencana, Eksekutor, dan Reviewer")
+    }
+
+    private var headerMenu: some View {
+        Menu {
+            Button { newChat() } label: {
+                Label("New Chat", systemImage: "plus.message")
+            }
+            Button {
+                withAnimation(sidebarAnimation) {
+                    showHistory = true
+                }
+            } label: {
+                Label("Riwayat Chat", systemImage: "sidebar.left")
+            }
+            Button { showSent = true } label: {
+                Label("Sent Messages", systemImage: "text.bubble")
+            }
+            Divider()
+            Button {
+                engine.setMultiAgentEnabled(
+                    !engine.multiAgent.enabled)
+            } label: {
+                Label(engine.multiAgent.enabled
+                        ? "Multi Agent: ON"
+                        : "Multi Agent: OFF",
+                      systemImage: engine.multiAgent.enabled
+                        ? "checkmark.circle.fill" : "person.3")
+            }
+            Text("Tombol orang ungu di header = Multi Agent "
+                + "aktif: Perencana → Eksekutor → Reviewer. "
+                + "Atur provider/model tiap peran di Chat "
+                + "Settings.")
+            Button { showModelSettings = true } label: {
+                Label("Model Settings", systemImage: "cpu")
+            }
+            Button { showChatSettings = true } label: {
+                Label("Chat Settings",
+                      systemImage: "slider.horizontal.3")
+            }
+            Button { showSkills = true } label: {
+                Label("Skills", systemImage: "wand.and.stars")
+            }
+            Divider()
+            Button { showUsage = true } label: {
+                Label("Token Usage chat ini: "
+                    + engine.usage.chipText,
+                      systemImage: "gauge")
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.headline)
+                .foregroundStyle(Color.primary)
+                .frame(width: 40, height: 40)
+                .background(Circle().fill(
+                    Color(.secondarySystemBackground)
+                        .opacity(0.9)))
+        }
+        .accessibilityLabel("Menu AI Chat")
     }
 
     private func newChat() {
@@ -4368,6 +4673,7 @@ struct AIChatView: View {
                 }
                 .padding(14)
             }
+            .tabBarScrollReporter()
             .scrollDismissesKeyboard(.interactively)
             .dismissKeyboardOnEmptyTap()
             .onChange(of: engine.session.items.count) { _ in
@@ -5727,18 +6033,59 @@ struct AIToolCard: View {
     @State var editingScript: SavedScript? = nil
     @State var runningScript: SavedScript? = nil
     @Environment(\.colorScheme) var colorScheme
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
     @State var expanded = false
     @State var copied = false
+    @State var pulse = false
 
-    private var statusText: String {
+    // Perintah SELESAI jalan tapi exit nonzero: bukan
+    // kegagalan transport. Chip amber peringatan, bukan X
+    // merah. Merah hanya untuk transport/timeout/tool tidak
+    // jalan (failureKind network/error); cancelled abu-abu.
+    private var isExitNonzero: Bool {
+        liveState.isEmpty && item.failureKind == "exit"
+    }
+    // Exit code asli tersimpan; kartu sesi lama (belum ada
+    // field-nya) di-parse dari marker [exit N] di ujung
+    // output yang memang sudah ada di sana.
+    private var resolvedExitCode: Int? {
+        if let code = item.exitCode { return code }
+        guard isExitNonzero else { return nil }
+        let tail = String(item.output.suffix(40))
+        guard let open = tail.range(of: "[exit ",
+                                    options: .backwards),
+              let close = tail.range(
+                of: "]", range: open.upperBound..<tail.endIndex)
+        else { return nil }
+        return Int(tail[open.upperBound..<close.lowerBound]
+            .trimmingCharacters(in: .whitespaces))
+    }
+    private func elapsedText(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds))
+        if total < 60 { return "\(total)s" }
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+    private func statusText(elapsed: Double?) -> String {
         if liveState == "waiting" { return "waiting" }
-        if liveState == "running" { return "running" }
+        if liveState == "running" {
+            guard let elapsed else { return "running" }
+            return "running · " + elapsedText(elapsed)
+        }
         if item.state == "cancelled" { return "cancelled" }
+        if isExitNonzero {
+            var text = "selesai"
+            if let code = resolvedExitCode {
+                text += " · exit \(code)"
+            }
+            text += String(format: " · %.1fs", item.duration)
+            if let n = item.retryCount, n > 0 {
+                text += " · retry \(n)"
+            }
+            return text
+        }
         if item.state == "failed" {
             let kind = item.failureKind == "network"
-                ? "terputus"
-                : item.failureKind == "exit" ? "exit gagal"
-                : "gagal"
+                ? "terputus" : "gagal"
             var text = String(format: "%@ · %.1fs", kind,
                               item.duration)
             if let n = item.retryCount, n > 0 {
@@ -5753,11 +6100,62 @@ struct AIToolCard: View {
         return String(format: "%.1fs", item.duration)
     }
     private var statusColor: Color {
-        if liveState == "waiting" { return .orange }
+        if liveState == "waiting" { return .yellow }
         if liveState == "running" { return .blue }
+        if isExitNonzero {
+            return Color(red: 0.98, green: 0.62, blue: 0.08)
+        }
         if item.state == "done" { return .green }
         if item.state == "cancelled" { return .gray }
         return .red
+    }
+    // Chip status diekstrak dari header kartu (ekspresi
+    // ViewBuilder kompleks + TimelineView durasi berjalan).
+    // Animasi hanya di chip: titik + gear berdenyut halus,
+    // opasitas teks ikut; Reduce Motion = statis.
+    @ViewBuilder
+    private var statusChip: some View {
+        if liveState == "running", let started = item.startedAt {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                chipBody(elapsed: context.date
+                    .timeIntervalSince1970 - started)
+            }
+        } else {
+            chipBody(elapsed: nil)
+        }
+    }
+    private func chipBody(elapsed: Double?) -> some View {
+        let animating = liveState == "running" && !reduceMotion
+        return HStack(spacing: 4) {
+            if liveState == "running" {
+                Circle()
+                    .fill(statusColor)
+                    .frame(width: 6, height: 6)
+                    .opacity(animating && !pulse ? 0.3 : 1)
+                    .scaleEffect(animating && pulse ? 1.25 : 1)
+            }
+            Image(systemName: statusIcon)
+                .font(.caption2.weight(.bold))
+                .rotationEffect(.degrees(
+                    animating && pulse ? 40 : 0))
+            Text(statusText(elapsed: elapsed))
+                .font(.caption.monospacedDigit())
+                .lineLimit(1)
+                .opacity(animating && !pulse ? 0.6 : 1)
+        }
+        .foregroundStyle(statusColor)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(Capsule().fill(statusColor.opacity(0.16)))
+        .animation(animating
+            ? .easeInOut(duration: 0.9)
+                .repeatForever(autoreverses: true)
+            : nil, value: pulse)
+        .onAppear { if animating { pulse = true } }
+        .onChange(of: liveState) { state in
+            pulse = state == "running" && !reduceMotion
+        }
+        .accessibilityLabel(statusText(elapsed: elapsed))
     }
     private var toolName: String { item.tool ?? "run_script" }
     private var title: String {
@@ -5791,6 +6189,7 @@ struct AIToolCard: View {
     private var statusIcon: String {
         if liveState == "waiting" { return "clock" }
         if liveState == "running" { return "gearshape" }
+        if isExitNonzero { return "exclamationmark.triangle.fill" }
         if item.state == "done" { return "checkmark" }
         if item.state == "cancelled" { return "minus.circle" }
         return "xmark"
@@ -5843,18 +6242,7 @@ struct AIToolCard: View {
                         .foregroundStyle(.white)
                         .lineLimit(1)
                     Spacer(minLength: 6)
-                    HStack(spacing: 4) {
-                        Image(systemName: statusIcon)
-                            .font(.caption2.weight(.bold))
-                        Text(statusText)
-                            .font(.caption.monospacedDigit())
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(statusColor)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(Capsule()
-                        .fill(statusColor.opacity(0.16)))
+                    statusChip
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
@@ -6054,52 +6442,332 @@ struct AIToolCard: View {
 
 // MARK: - History / Sent / Settings / Skills / Usage
 
-struct AIHistoryView: View {
-    @Environment(\.dismiss) var dismiss
-    @State var sessions: [AISession] = AIStore.sessions
+// Sidebar riwayat gaya macOS (pengganti sheet Chat History
+// lama): panel blur tembus cahaya, pencarian, grup Hari
+// ini/Kemarin/Lebih lama, sorotan terpilih membulat,
+// judul + model/target/waktu, aksi sematkan/ganti nama/
+// hapus (context menu + swipe), tombol Chat Baru di atas.
+// Memilih chat menutup sidebar (ditangani pemanggil).
+struct AIHistorySidebar: View {
+    let currentSessionId: String
     let onPick: (AISession) -> Void
+    let onNewChat: () -> Void
+    let onClose: () -> Void
+
+    @ObservedObject var engine = AIChatEngine.shared
+    @State var sessions: [AISession] = AIStore.sessions
+    @State var query: String = ""
+    @State var renameTarget: AISession? = nil
+    @State var renameText: String = ""
+
+    private func activityDate(_ session: AISession) -> Date {
+        Date(timeIntervalSince1970:
+            session.updatedAt ?? session.created)
+    }
+
+    private var visibleSessions: [AISession] {
+        let needle = query.trimmingCharacters(
+            in: .whitespacesAndNewlines).lowercased()
+        let filtered = needle.isEmpty ? sessions
+            : sessions.filter { session in
+                session.title.lowercased().contains(needle)
+                    || session.model.lowercased()
+                        .contains(needle)
+                    || session.serverName.lowercased()
+                        .contains(needle)
+            }
+        // Disematkan di atas dalam grupnya, lalu aktivitas
+        // terakhir.
+        return filtered.sorted { a, b in
+            let pinA = a.pinned ?? false
+            let pinB = b.pinned ?? false
+            if pinA != pinB { return pinA }
+            return activityDate(a) > activityDate(b)
+        }
+    }
+
+    // Grup tanggal dari aktivitas terakhir; grup kosong
+    // tidak ditampilkan.
+    private var groups: [(String, [AISession])] {
+        let calendar = Calendar.current
+        var today: [AISession] = []
+        var yesterday: [AISession] = []
+        var older: [AISession] = []
+        for session in visibleSessions {
+            let date = activityDate(session)
+            if calendar.isDateInToday(date) {
+                today.append(session)
+            } else if calendar.isDateInYesterday(date) {
+                yesterday.append(session)
+            } else {
+                older.append(session)
+            }
+        }
+        return [("Hari ini", today), ("Kemarin", yesterday),
+                ("Lebih lama", older)]
+            .filter { !$0.1.isEmpty }
+    }
+
+    private func timeText(_ session: AISession) -> String {
+        let date = activityDate(session)
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "id_ID")
+        if Calendar.current.isDateInToday(date)
+            || Calendar.current.isDateInYesterday(date) {
+            formatter.dateFormat = "HH:mm"
+        } else if Calendar.current.component(.year, from: date)
+            == Calendar.current.component(.year, from: Date()) {
+            formatter.dateFormat = "d MMM"
+        } else {
+            formatter.dateFormat = "d MMM yyyy"
+        }
+        return formatter.string(from: date)
+    }
+
+    private func subtitleText(_ session: AISession) -> String {
+        let parts = [session.model, session.serverName]
+            .filter { !$0.isEmpty }
+        return parts.isEmpty ? "—" : parts.joined(separator: " · ")
+    }
+
+    private func reload() {
+        sessions = AIStore.sessions
+    }
 
     var body: some View {
-        NavigationStack {
+        VStack(alignment: .leading, spacing: 10) {
+            sidebarHeader
+            newChatButton
+            searchField
+            sessionList
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 12)
+        .padding(.bottom, 10)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(.ultraThinMaterial)
+        .overlay(alignment: .trailing) {
+            Rectangle()
+                .fill(Color.primary.opacity(0.10))
+                .frame(width: 1)
+        }
+        .shadow(color: Color.black.opacity(0.18),
+                radius: 18, x: 6, y: 0)
+        .onAppear { reload() }
+        .alert("Ganti Nama Chat", isPresented: Binding(
+            get: { renameTarget != nil },
+            set: { if !$0 { renameTarget = nil } })) {
+            TextField("Nama chat", text: $renameText)
+            Button("Batal", role: .cancel) {
+                renameTarget = nil
+            }
+            Button("Simpan") {
+                if let target = renameTarget {
+                    engine.renameSession(id: target.id,
+                                         title: renameText)
+                    reload()
+                }
+                renameTarget = nil
+            }
+        }
+    }
+
+    private var sidebarHeader: some View {
+        HStack {
+            Text("Chat")
+                .font(.title3.bold())
+            Spacer()
+            Button(action: onClose) {
+                Image(systemName: "xmark")
+                    .font(.caption.bold())
+                    .foregroundStyle(.secondary)
+                    .frame(width: 30, height: 30)
+                    .background(Circle().fill(
+                        Color.primary.opacity(0.07)))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Tutup riwayat chat")
+        }
+    }
+
+    private var newChatButton: some View {
+        Button(action: onNewChat) {
+            HStack(spacing: 7) {
+                Image(systemName: "square.and.pencil")
+                Text("Chat Baru")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+            }
+            .foregroundStyle(Color.white)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(Capsule().fill(MJRAccent.purple))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Mulai chat baru")
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "magnifyingglass")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            TextField("Cari chat, model, atau server",
+                      text: $query)
+                .textFieldStyle(.plain)
+                .autocorrectionDisabled()
+            if !query.isEmpty {
+                Button { query = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Hapus pencarian")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(Capsule().fill(
+            Color.primary.opacity(0.07)))
+    }
+
+    @ViewBuilder
+    private var sessionList: some View {
+        if groups.isEmpty {
+            VStack(spacing: 6) {
+                Image(systemName: query.isEmpty
+                    ? "sidebar.left" : "magnifyingglass")
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+                Text(query.isEmpty
+                    ? "Belum ada chat tersimpan. Chat yang "
+                        + "kamu mulai akan muncul di sini."
+                    : "Tidak ada chat yang cocok dengan "
+                        + "pencarian.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.top, 28)
+            Spacer(minLength: 0)
+        } else {
             List {
-                if sessions.isEmpty {
-                    MJREmptyState(
-                        title: "Belum ada chat tersimpan",
-                        systemName: "clock.arrow.circlepath",
-                        accent: MJRAccent.purple,
-                        message: "Chat yang kamu mulai akan "
-                            + "muncul di sini.")
+                ForEach(groups, id: \.0) { group in
+                    groupSection(title: group.0,
+                                 sessions: group.1)
                 }
-                ForEach(sessions) { session in
-                    Button { onPick(session) } label: {
-                        HStack(spacing: 12) {
-                            MJRIconTile(
-                                systemName: "text.bubble",
-                                accent: MJRAccent.purple, size: 38)
-                            VStack(alignment: .leading, spacing: 2) {
-                            Text(session.title)
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                                Text("\(session.serverName) · \(session.model)")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .scrollDismissesKeyboard(.interactively)
+        }
+    }
+
+    private func groupSection(title: String,
+                              sessions: [AISession])
+        -> some View {
+        Section {
+            ForEach(sessions) { session in
+                sessionRow(session)
+                    .listRowInsets(EdgeInsets(
+                        top: 2, leading: 0, bottom: 2,
+                        trailing: 0))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
+        } header: {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .textCase(nil)
+        }
+    }
+
+    private func sessionRow(_ session: AISession) -> some View {
+        let selected = session.id == currentSessionId
+        let pinned = session.pinned ?? false
+        return Button { onPick(session) } label: {
+            HStack(alignment: .top, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 5) {
+                        if pinned {
+                            Image(systemName: "pin.fill")
+                                .font(.caption2)
+                                .foregroundStyle(MJRAccent.purple)
                         }
+                        Text(session.title)
+                            .font(.subheadline.weight(
+                                selected ? .semibold : .regular))
+                            .foregroundStyle(Color.primary)
+                            .lineLimit(1)
                     }
+                    Text(subtitleText(session))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                 }
-                .onDelete { offsets in
-                    sessions.remove(atOffsets: offsets)
-                    AIStore.sessions = sessions
-                }
+                Spacer(minLength: 6)
+                Text(timeText(session))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
             }
-            .navigationTitle("Chat History")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Tutup") { dismiss() }
-                }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(RoundedRectangle(cornerRadius: 12)
+                .fill(selected
+                    ? MJRAccent.purple.opacity(0.16)
+                    : Color.clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(
+            "\(session.title), \(subtitleText(session)), "
+                + "\(timeText(session))"
+                + (selected ? ", chat aktif" : "")
+                + (pinned ? ", disematkan" : ""))
+        .contextMenu {
+            Button {
+                engine.setSessionPinned(id: session.id,
+                                        pinned: !pinned)
+                reload()
+            } label: {
+                Label(pinned ? "Lepas Sematan" : "Sematkan",
+                      systemImage: pinned ? "pin.slash" : "pin")
             }
+            Button {
+                renameText = session.title
+                renameTarget = session
+            } label: {
+                Label("Ganti Nama", systemImage: "pencil")
+            }
+            Button(role: .destructive) {
+                engine.deleteSession(id: session.id)
+                reload()
+            } label: {
+                Label("Hapus Chat", systemImage: "trash")
+            }
+            .disabled(selected && engine.isRunning)
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button(role: .destructive) {
+                engine.deleteSession(id: session.id)
+                reload()
+            } label: {
+                Label("Hapus", systemImage: "trash")
+            }
+            .disabled(selected && engine.isRunning)
+            Button {
+                engine.setSessionPinned(id: session.id,
+                                        pinned: !pinned)
+                reload()
+            } label: {
+                Label(pinned ? "Lepas" : "Sematkan",
+                      systemImage: pinned ? "pin.slash" : "pin")
+            }
+            .tint(MJRAccent.purple)
         }
     }
 }
@@ -6380,6 +7048,7 @@ struct AIChatSettingsView: View {
     @State var toolOutputLimit: Int = AIStore.toolOutputLimit
     @State var frugalCommands: Bool = AIStore.frugalCommands
     @State var historyLimit: Int = AIStore.historyLimit
+    @State var toolStepLimit: Int = AIStore.toolStepLimit
 
     var body: some View {
         NavigationStack {
@@ -6512,6 +7181,37 @@ struct AIChatSettingsView: View {
                         + "20 pesan.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+                    Picker("Batas Langkah Tool",
+                           selection: $toolStepLimit) {
+                        Text("Tanpa batas").tag(0)
+                        Text("25 langkah").tag(25)
+                        Text("50 langkah").tag(50)
+                        Text("100 langkah").tag(100)
+                    }
+                    .onChange(of: toolStepLimit) { value in
+                        AIStore.toolStepLimit = value
+                    }
+                    Text(toolStepLimit == 0
+                        ? "Default Tanpa batas: loop tool jalan "
+                            + "sampai jawaban akhir (Multi Agent: "
+                            + "sampai Reviewer LOLOS) atau kamu "
+                            + "menekan Stop. Checkpoint tersimpan "
+                            + "tiap langkah; tool identik yang "
+                            + "diulang tanpa perubahan dikirimi "
+                            + "catatan anti-loop, bukan dihentikan "
+                            + "paksa. Berlaku chat satu model + "
+                            + "Eksekutor Multi Agent, request "
+                            + "berikutnya tanpa restart."
+                        : "Loop berhenti dengan banner sesudah "
+                            + "\(toolStepLimit) langkah tool; "
+                            + "hasil tool tersimpan dan Lanjutkan "
+                            + "meneruskan dari langkah terakhir. "
+                            + "Multi Agent maks 2 putaran review "
+                            + "di mode finite ini. Berlaku chat "
+                            + "satu model + Eksekutor, request "
+                            + "berikutnya tanpa restart.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                     if nextRequestChars > 0 {
                         Text("Perkiraan request berikutnya: ±"
                             + "\(aiGroupedNumber(nextRequestChars)) "
@@ -6602,18 +7302,29 @@ extension AIChatSettingsView {
             Text(multi.enabled
                 ? "Per pesan: Perencana menyusun rencana tanpa "
                     + "tool, Eksekutor menjalankan tool, Reviewer "
-                    + "memeriksa hasil (maks 2 putaran perbaikan). "
+                    + "memeriksa hasil "
+                    + (toolStepLimit == 0
+                        ? "(putaran perbaikan lanjut sampai "
+                            + "LOLOS atau kamu Stop, tanpa "
+                            + "batas 2 putaran). "
+                        : "(maks 2 putaran perbaikan di mode "
+                            + "finite). ")
                     + "Tiap peran bisa beda provider/model/API. "
-                    + "Berlaku pesan/loop berikutnya; checkpoint "
-                    + "yang terputus diselesaikan dengan peran "
-                    + "terakhirnya, tool selesai tidak diulang. "
-                    + "Chat baru mengikuti pengaturan terakhir ini."
+                    + "Tombol orang ungu di header chat = aktif, "
+                    + "abu = nonaktif. Berlaku pesan/loop "
+                    + "berikutnya; checkpoint yang terputus "
+                    + "diselesaikan dengan peran terakhirnya, "
+                    + "tool selesai tidak diulang. Chat baru "
+                    + "mengikuti pengaturan terakhir ini."
                 : "OFF = satu model persis seperti biasa. ON = "
                     + "Perencana (tanpa tool) → Eksekutor (tool) "
                     + "→ Reviewer (tanpa tool), tiap peran bisa "
                     + "beda provider/model/API dari provider "
-                    + "tersimpan. Pengaturan ini khusus chat ini; "
-                    + "chat baru mengikuti pengaturan terakhir.")
+                    + "tersimpan. Nyalakan juga lewat tombol "
+                    + "orang lingkaran di header chat (ungu = "
+                    + "aktif, abu = nonaktif). Pengaturan ini "
+                    + "khusus chat ini; chat baru mengikuti "
+                    + "pengaturan terakhir.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
@@ -6717,8 +7428,13 @@ extension AIChatSettingsView {
                         : "Satu request tanpa tool; baris "
                             + "pertama LOLOS atau PERLU "
                             + "PERBAIKAN. Perlu perbaikan kembali "
-                            + "ke Eksekutor, maks 2 putaran "
-                            + "review. Model teks biasa boleh.")
+                            + "ke Eksekutor "
+                            + (toolStepLimit == 0
+                                ? "sampai LOLOS/Stop (Tanpa "
+                                    + "batas). "
+                                : "maks 2 putaran review "
+                                    + "(finite). ")
+                            + "Model teks biasa boleh.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
