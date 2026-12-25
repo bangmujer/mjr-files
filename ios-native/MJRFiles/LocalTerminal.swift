@@ -15,7 +15,10 @@ import SwiftTerm
 //   berhasil adalah bukti utama unsandboxed.
 // - Local Shell Aman: spawn gagal (sandbox biasa / hasil resign).
 //   Interpreter in-process, dikurung di Documents/MJR Files.
-// Root tidak pernah otomatis di PoC ini, termasuk mode jailbreak.
+// Root tidak pernah otomatis: toggle Root Shell default OFF, tidak
+// persisten, wajib konfirmasi keras sekali per sesi, dan hanya
+// diklaim aktif sesudah uid 0 terverifikasi (persona-mgmt TrollStore
+// atau sudo jailbreak). Safe shell tidak pernah root.
 
 enum LocalTerminalMode: String {
     case probing = "Mengecek mode…"
@@ -36,13 +39,15 @@ enum LocalTerminalMode: String {
         case .probing: return "Probe spawn shell + akses luar container…"
         case .jailbreak:
             return "Bootstrap jailbreak terdeteksi dan shell jalan lewat PTY. "
-                + "apt/dpkg Procursus tersedia lewat PATH; root shell, daemon, "
-                + "dan tweak hanya di mode ini, tapi root tidak otomatis — "
-                + "toggle root terpisah menyusul dengan konfirmasi."
+                + "apt/dpkg Procursus tersedia lewat PATH. Root lewat "
+                + "toggle Root Shell di bawah (persona, atau sudo -s "
+                + "bila persona gagal); default OFF, konfirmasi keras."
         case .trollStore:
             return "Shell sistem jalan lewat PTY sebagai user mobile "
-                + "(entitlement unsandboxed aktif). Bukan root, bukan "
-                + "jailbreak: tidak ada apt Linux, daemon, atau tweak."
+                + "(entitlement unsandboxed aktif). Root lewat toggle "
+                + "Root Shell di bawah (persona-mgmt, uid 0 "
+                + "diverifikasi). Bukan jailbreak: tidak ada apt "
+                + "Linux, daemon, atau tweak."
         case .safe:
             return "Spawn shell ditolak sandbox (mis. hasil resign "
                 + "eSign/KSign membuang entitlement privat). Interpreter "
@@ -638,6 +643,11 @@ final class LocalTerminalController: NSObject, ObservableObject,
     @Published var probeLog = ""
     @Published var shellPath = ""
     @Published var sessionAlive = false
+    // Root Shell: default OFF, tidak persisten, reset saat keluar
+    // layar. rootActive hanya true sesudah uid 0 terverifikasi.
+    @Published var rootActive = false
+    @Published var rootVerifying = false
+    @Published var rootStatus = ""
 
     weak var view: SwiftTerm.TerminalView?
     private var pendingBytes: [UInt8] = []
@@ -648,6 +658,11 @@ final class LocalTerminalController: NSObject, ObservableObject,
     private var rows = 24
     private let safeShell = SafeShell(root: LocalTerminalPaths.root)
     private var probed = false
+    private var activeShell = ""
+    private var activePathEnv = "/usr/bin:/bin:/usr/sbin:/sbin"
+    private var activeJailbreak = false
+    private var rootVerifyBuffer = ""
+    private var rootVerifyDeadline: Date? = nil
 
     private func log(_ line: String) {
         DispatchQueue.main.async { self.probeLog += line + "\n" }
@@ -722,6 +737,9 @@ final class LocalTerminalController: NSObject, ObservableObject,
             self.probeLog = ""
             self.mode = .probing
             self.shellPath = ""
+            self.rootActive = false
+            self.rootVerifying = false
+            self.rootStatus = ""
         }
         feed("\r\n— Cek ulang mode —\r\n")
         DispatchQueue.global(qos: .userInitiated).asyncAfter(
@@ -762,10 +780,16 @@ final class LocalTerminalController: NSObject, ObservableObject,
                     log("catatan: spawn berhasil tapi akses luar container "
                         + "terbatas; label TrollStore dari spawn OK")
                 }
+                self.activeShell = candidate.shell
+                self.activePathEnv = pathEnv
+                self.activeJailbreak = candidate.jailbreak
                 DispatchQueue.main.async {
                     self.mode = detected
                     self.shellPath = candidate.shell
                     self.sessionAlive = true
+                    self.rootActive = false
+                    self.rootVerifying = false
+                    self.rootStatus = ""
                 }
                 feed("MJR Local Terminal — mode \(detected.rawValue)\r\n"
                      + "shell \(candidate.shell), cwd Documents/MJR Files. "
@@ -793,7 +817,10 @@ final class LocalTerminalController: NSObject, ObservableObject,
     }
 
     private func spawnPTY(shell: String, cwd: URL,
-                          pathEnv: String) -> SpawnResult {
+                          pathEnv: String,
+                          rootPersona: Bool = false,
+                          argvOverride: [String]? = nil,
+                          asRoot: Bool = false) -> SpawnResult {
         let master = posix_openpt(O_RDWR | O_NOCTTY)
         guard master >= 0 else {
             return .failure("posix_openpt errno \(errno) "
@@ -825,11 +852,18 @@ final class LocalTerminalController: NSObject, ObservableObject,
         var attr: posix_spawnattr_t? = nil
         posix_spawnattr_init(&attr)
         posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETSID))
+        if rootPersona, let personaError = applyPersonaRoot(&attr) {
+            posix_spawn_file_actions_destroy(&actions)
+            posix_spawnattr_destroy(&attr)
+            close(slave)
+            close(master)
+            return .failure(personaError)
+        }
 
         // cd ke HOME (Documents/MJR Files) lalu exec shell interaktif;
         // menghindari posix_spawn_file_actions_addchdir_np yang
         // ketersediaannya beda-beda antar versi iOS.
-        let argvStrings = [shell, "-c",
+        let argvStrings = argvOverride ?? [shell, "-c",
                            "cd \"$HOME\" 2>/dev/null; exec \"$0\" -i", shell]
         let envStrings = [
             "HOME=\(cwd.path)",
@@ -837,12 +871,12 @@ final class LocalTerminalController: NSObject, ObservableObject,
             "PATH=\(pathEnv)",
             "TERM=xterm-256color",
             "LANG=en_US.UTF-8",
-            "USER=mobile",
-            "LOGNAME=mobile",
+            "USER=\(asRoot ? "root" : "mobile")",
+            "LOGNAME=\(asRoot ? "root" : "mobile")",
             "SHELL=\(shell)",
             "COLUMNS=\(cols)",
             "LINES=\(rows)",
-            "PS1=\\u@iphone:\\w\\$ ",
+            asRoot ? "PS1=\\u@iphone:\\w# " : "PS1=\\u@iphone:\\w\\$ ",
         ]
         var argv: [UnsafeMutablePointer<CChar>?] =
             argvStrings.map { strdup($0) } + [nil]
@@ -883,7 +917,9 @@ final class LocalTerminalController: NSObject, ObservableObject,
             var buffer = [UInt8](repeating: 0, count: 8192)
             let count = read(master, &buffer, buffer.count)
             if count > 0 {
-                self.feedBytes(Array(buffer.prefix(count)))
+                let bytes = Array(buffer.prefix(count))
+                self.scanRootVerification(bytes)
+                self.feedBytes(bytes)
             } else {
                 self.handleSessionEnded()
             }
@@ -904,11 +940,19 @@ final class LocalTerminalController: NSObject, ObservableObject,
             var status: Int32 = 0
             _ = waitpid(pid, &status, WNOHANG)
         }
-        DispatchQueue.main.async { self.sessionAlive = false }
+        rootVerifyDeadline = nil
+        DispatchQueue.main.async {
+            self.sessionAlive = false
+            self.rootActive = false
+            self.rootVerifying = false
+            if !self.rootStatus.isEmpty {
+                self.rootStatus = "Sesi berakhir, root OFF."
+            }
+        }
         feed("\r\n[sesi shell berakhir — Cek Ulang Mode untuk mulai lagi]\r\n")
     }
 
-    func stopSession() {
+    private func killProcess() {
         readSource?.cancel()
         readSource = nil
         masterFD = -1
@@ -918,7 +962,334 @@ final class LocalTerminalController: NSObject, ObservableObject,
             _ = waitpid(childPID, &status, WNOHANG)
             childPID = 0
         }
-        DispatchQueue.main.async { self.sessionAlive = false }
+    }
+
+    // Keluar layar / cek ulang: proses mati dan root reset OFF,
+    // tidak persisten.
+    func stopSession() {
+        killProcess()
+        rootVerifyDeadline = nil
+        rootVerifyBuffer = ""
+        DispatchQueue.main.async {
+            self.sessionAlive = false
+            self.rootActive = false
+            self.rootVerifying = false
+            self.rootStatus = ""
+        }
+    }
+
+    // MARK: - Root Shell (persona-mgmt TrollStore / sudo jailbreak)
+    //
+    // Root tidak pernah otomatis dan tidak persisten. Jalur utama
+    // persona private API via dlsym (simbol tidak ada = error jujur,
+    // bukan crash). Root hanya diklaim aktif sesudah uid 0
+    // terverifikasi: probe internal `id -u` untuk persona, output
+    // `id -u` di PTY untuk sudo. Gagal = kembali shell mobile.
+
+    private func applyPersonaRoot(
+        _ attr: UnsafeMutablePointer<posix_spawnattr_t?>,
+        logResult: Bool = false) -> String? {
+        typealias SetPersona = @convention(c) (
+            UnsafeMutablePointer<posix_spawnattr_t?>, uid_t, UInt32) -> Int32
+        typealias SetPersonaID = @convention(c) (
+            UnsafeMutablePointer<posix_spawnattr_t?>, uid_t) -> Int32
+        let rtldDefault = UnsafeMutableRawPointer(bitPattern: -2)
+        guard let personaSymbol = dlsym(
+                rtldDefault, "posix_spawnattr_set_persona_np"),
+              let uidSymbol = dlsym(
+                rtldDefault, "posix_spawnattr_set_persona_uid_np"),
+              let gidSymbol = dlsym(
+                rtldDefault, "posix_spawnattr_set_persona_gid_np") else {
+            if logResult {
+                log("persona API: TIDAK ADA "
+                    + "(posix_spawnattr_set_persona_np tidak ditemukan)")
+            }
+            return "persona API tidak ada di iOS ini "
+                + "(posix_spawnattr_set_persona_np)"
+        }
+        if logResult { log("persona API: ada") }
+        let setPersona = unsafeBitCast(personaSymbol, to: SetPersona.self)
+        let setPersonaUID = unsafeBitCast(uidSymbol, to: SetPersonaID.self)
+        let setPersonaGID = unsafeBitCast(gidSymbol, to: SetPersonaID.self)
+        // Persona 99 + POSIX_SPAWN_PERSONA_FLAGS_OVERRIDE (1), uid/gid 0.
+        var rc = setPersona(attr, 99, 1)
+        if rc != 0 {
+            return "set_persona_np gagal errno \(rc) "
+                + String(cString: strerror(rc))
+        }
+        rc = setPersonaUID(attr, 0)
+        if rc != 0 {
+            return "set_persona_uid_np gagal errno \(rc) "
+                + String(cString: strerror(rc))
+        }
+        rc = setPersonaGID(attr, 0)
+        if rc != 0 {
+            return "set_persona_gid_np gagal errno \(rc) "
+                + String(cString: strerror(rc))
+        }
+        return nil
+    }
+
+    // Probe internal: spawn `id -u` persona root lewat pipe (bukan
+    // PTY), baca uid-nya. Ini bukti root, bukan klaim dari spawn OK.
+    private func capturePersonaUID() -> (uid: Int?, error: String) {
+        var pipeFDs: [Int32] = [0, 0]
+        guard pipe(&pipeFDs) == 0 else {
+            return (nil, "pipe errno \(errno) "
+                    + String(cString: strerror(errno)))
+        }
+        var actions: posix_spawn_file_actions_t? = nil
+        posix_spawn_file_actions_init(&actions)
+        posix_spawn_file_actions_adddup2(&actions, pipeFDs[1], STDOUT_FILENO)
+        posix_spawn_file_actions_adddup2(&actions, pipeFDs[1], STDERR_FILENO)
+        posix_spawn_file_actions_addclose(&actions, pipeFDs[0])
+        posix_spawn_file_actions_addclose(&actions, pipeFDs[1])
+        var attr: posix_spawnattr_t? = nil
+        posix_spawnattr_init(&attr)
+        if let personaError = applyPersonaRoot(&attr, logResult: true) {
+            posix_spawn_file_actions_destroy(&actions)
+            posix_spawnattr_destroy(&attr)
+            close(pipeFDs[0])
+            close(pipeFDs[1])
+            return (nil, personaError)
+        }
+        let argvStrings = [activeShell, "-c", "id -u"]
+        let envStrings = [
+            "HOME=\(LocalTerminalPaths.root.path)",
+            "PATH=\(activePathEnv)",
+            "USER=root",
+            "LOGNAME=root",
+        ]
+        var argv: [UnsafeMutablePointer<CChar>?] =
+            argvStrings.map { strdup($0) } + [nil]
+        var envp: [UnsafeMutablePointer<CChar>?] =
+            envStrings.map { strdup($0) } + [nil]
+        defer {
+            argv.forEach { if let p = $0 { free(p) } }
+            envp.forEach { if let p = $0 { free(p) } }
+            posix_spawn_file_actions_destroy(&actions)
+            posix_spawnattr_destroy(&attr)
+        }
+        var pid: pid_t = 0
+        let rc = posix_spawn(&pid, activeShell, &actions, &attr,
+                             &argv, &envp)
+        close(pipeFDs[1])
+        guard rc == 0 else {
+            close(pipeFDs[0])
+            return (nil, "root spawn id errno \(rc) "
+                    + String(cString: strerror(rc))
+        }
+        _ = fcntl(pipeFDs[0], F_SETFL, O_NONBLOCK)
+        var output = ""
+        var status: Int32 = 0
+        let deadline = Date().addingTimeInterval(3)
+        var exited = false
+        while Date() < deadline {
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            let count = read(pipeFDs[0], &buffer, buffer.count)
+            if count > 0 {
+                output += String(decoding: buffer.prefix(count),
+                                 as: UTF8.self)
+            }
+            if waitpid(pid, &status, WNOHANG) == pid {
+                exited = true
+                // Baca sisa output sesudah proses keluar.
+                while true {
+                    let rest = read(pipeFDs[0], &buffer, buffer.count)
+                    if rest <= 0 { break }
+                    output += String(decoding: buffer.prefix(rest),
+                                     as: UTF8.self)
+                }
+                break
+            }
+            usleep(50_000)
+        }
+        if !exited {
+            kill(pid, SIGKILL)
+            _ = waitpid(pid, &status, 0)
+            close(pipeFDs[0])
+            return (nil, "probe id -u root timeout 3 detik")
+        }
+        close(pipeFDs[0])
+        let firstLine = output
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { !$0.isEmpty } ?? ""
+        if let uid = Int(firstLine) {
+            return (uid, "")
+        }
+        return (nil, "output id -u tidak terbaca: "
+                + output.trimmingCharacters(in: .whitespacesAndNewlines)
+                    .prefix(120))
+    }
+
+    private func setRootState(active: Bool, verifying: Bool,
+                              status: String) {
+        DispatchQueue.main.async {
+            self.rootActive = active
+            self.rootVerifying = verifying
+            self.rootStatus = status
+        }
+    }
+
+    private func respawnMobile(status: String) {
+        rootVerifyDeadline = nil
+        rootVerifyBuffer = ""
+        let result = spawnPTY(shell: activeShell,
+                              cwd: LocalTerminalPaths.root,
+                              pathEnv: activePathEnv)
+        switch result {
+        case .success:
+            DispatchQueue.main.async { self.sessionAlive = true }
+            setRootState(active: false, verifying: false, status: status)
+            feed("\r\n[shell mobile — ketik id untuk verifikasi "
+                 + "uid 501]\r\n")
+        case .failure(let message):
+            DispatchQueue.main.async { self.sessionAlive = false }
+            setRootState(active: false, verifying: false,
+                         status: status + " Restart shell mobile juga "
+                             + "gagal: \(message). Tekan Cek Ulang Mode.")
+            log("restart shell mobile: gagal — \(message)")
+        }
+    }
+
+    func setRoot(_ enabled: Bool) {
+        guard mode == .trollStore || mode == .jailbreak,
+              !activeShell.isEmpty else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            if !enabled {
+                self.killProcess()
+                self.log("root dimatikan user, restart shell mobile")
+                self.respawnMobile(
+                    status: "Root OFF, shell mobile lagi.")
+                return
+            }
+            self.setRootState(active: false, verifying: true,
+                              status: "Memverifikasi root (probe id -u)…")
+            self.killProcess()
+            self.log("root diminta user sesudah konfirmasi; "
+                     + "persona-mgmt diasumsikan dari hasil spawn "
+                     + "(entitlement tidak bisa dibaca langsung)")
+            let probe = self.capturePersonaUID()
+            if let uid = probe.uid {
+                self.log("root probe id -u: uid \(uid)")
+                if uid == 0 {
+                    let result = self.spawnPTY(
+                        shell: self.activeShell,
+                        cwd: LocalTerminalPaths.root,
+                        pathEnv: self.activePathEnv,
+                        rootPersona: true, asRoot: true)
+                    switch result {
+                    case .success:
+                        DispatchQueue.main.async {
+                            self.sessionAlive = true
+                        }
+                        self.setRootState(
+                            active: true, verifying: false,
+                            status: "ROOT aktif via persona-mgmt, "
+                                + "uid 0 terverifikasi.")
+                        self.log("root spawn PTY: OK "
+                                 + "(persona-mgmt, uid 0 terverifikasi)")
+                        self.feed("\r\n⚠ ROOT SHELL AKTIF (uid 0) — "
+                                  + "perintah bisa menghapus/merusak "
+                                  + "sistem. Matikan toggle Root "
+                                  + "Shell untuk kembali mobile.\r\n")
+                        return
+                    case .failure(let message):
+                        self.log("root spawn PTY: gagal — \(message)")
+                        self.rootFallback(
+                            reason: "Gagal root: uid 0 terbukti tapi "
+                                + "spawn PTY root gagal (\(message)).")
+                        return
+                    }
+                }
+                self.rootFallback(
+                    reason: "Gagal root: spawn persona berhasil tapi "
+                        + "uid \(uid), bukan 0. Entitlement "
+                        + "persona-mgmt kemungkinan tidak aktif.")
+                return
+            }
+            self.log("root probe id -u: gagal — \(probe.error)")
+            self.rootFallback(
+                reason: "Gagal root via persona: \(probe.error).")
+        }
+    }
+
+    // Persona gagal: jailbreak boleh coba sudo -s (konfirmasi yang
+    // sama sudah lewat), selain itu kembali mobile dengan status
+    // gagal yang jujur.
+    private func rootFallback(reason: String) {
+        let sudo = "/var/jb/usr/bin/sudo"
+        if activeJailbreak, access(sudo, X_OK) == 0 {
+            log("jalur root cadangan: \(sudo) -s")
+            let result = spawnPTY(
+                shell: sudo, cwd: LocalTerminalPaths.root,
+                pathEnv: activePathEnv,
+                argvOverride: [sudo, "-s"], asRoot: true)
+            switch result {
+            case .success:
+                DispatchQueue.main.async { self.sessionAlive = true }
+                rootVerifyBuffer = ""
+                let deadline = Date().addingTimeInterval(60)
+                rootVerifyDeadline = deadline
+                setRootState(
+                    active: false, verifying: true,
+                    status: "Persona gagal, mencoba sudo -s. Ketik "
+                        + "password di terminal bila diminta "
+                        + "(tidak disimpan); menunggu verifikasi "
+                        + "uid 0 dari id -u.")
+                feed("\r\n[persona gagal — sudo -s, ketik password "
+                     + "bila diminta]\r\n")
+                DispatchQueue.global(qos: .userInitiated)
+                    .asyncAfter(deadline: .now() + 0.7) {
+                        self.writeToPTY(Array("id -u\n".utf8))
+                    }
+                DispatchQueue.global(qos: .userInitiated)
+                    .asyncAfter(deadline: .now() + 60) {
+                        guard self.rootVerifyDeadline == deadline else {
+                            return
+                        }
+                        self.log("root sudo: verifikasi uid 0 timeout")
+                        self.killProcess()
+                        self.respawnMobile(
+                            status: "Gagal root via sudo: uid 0 tidak "
+                                + "terverifikasi dalam 60 detik "
+                                + "(password salah/tidak diisi?). "
+                                + "Kembali shell mobile.")
+                    }
+                return
+            case .failure(let message):
+                log("root sudo spawn: gagal — \(message)")
+                respawnMobile(status: reason
+                              + " Sudo juga gagal: \(message). "
+                              + "Kembali shell mobile.")
+                return
+            }
+        }
+        respawnMobile(status: reason + " Kembali shell mobile.")
+    }
+
+    // Jalur sudo: root hanya diklaim sesudah output id -u di PTY
+    // menunjukkan baris "0" atau uid=0.
+    private func scanRootVerification(_ bytes: [UInt8]) {
+        guard rootVerifyDeadline != nil else { return }
+        rootVerifyBuffer += String(decoding: bytes, as: UTF8.self)
+        if rootVerifyBuffer.count > 8192 {
+            rootVerifyBuffer = String(rootVerifyBuffer.suffix(4096))
+        }
+        let lines = rootVerifyBuffer
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+        guard lines.contains("0")
+                || rootVerifyBuffer.contains("uid=0(") else { return }
+        rootVerifyDeadline = nil
+        rootVerifyBuffer = ""
+        log("root sudo: uid 0 terverifikasi dari output id -u")
+        setRootState(active: true, verifying: false,
+                     status: "ROOT aktif via sudo -s, "
+                         + "uid 0 terverifikasi.")
+        feed("\r\n⚠ ROOT SHELL AKTIF (uid 0 via sudo) — matikan "
+             + "toggle Root Shell untuk kembali mobile.\r\n")
     }
 
     private func applyWindowSize() {
@@ -1082,6 +1453,8 @@ struct LocalTerminalView: View {
     @State var showProbeLog = false
     @State var showHelp = false
     @State var copied = false
+    @State var showRootConfirm = false
+    @State var rootConfirmedThisSession = false
 
     var body: some View {
         VStack(spacing: 8) {
@@ -1105,6 +1478,19 @@ struct LocalTerminalView: View {
             }
         }
         .sheet(isPresented: $showHelp) { helpSheet }
+        .alert("Aktifkan Root Shell?", isPresented: $showRootConfirm) {
+            Button("Batal", role: .cancel) {}
+            Button("Aktifkan Root", role: .destructive) {
+                rootConfirmedThisSession = true
+                controller.setRoot(true)
+            }
+        } message: {
+            Text("Root bisa menghapus dan merusak sistem, dan perintah "
+                 + "yang sudah jalan tidak bisa dibatalkan. Shell "
+                 + "di-restart sebagai root (uid 0) hanya bila "
+                 + "terverifikasi. Lanjut hanya bila kamu paham "
+                 + "risikonya.")
+        }
         .onAppear { controller.startProbeIfNeeded() }
         .onDisappear { controller.stopSession() }
     }
@@ -1131,6 +1517,7 @@ struct LocalTerminalView: View {
             Text(controller.mode.detail)
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            rootRow
             DisclosureGroup(isExpanded: $showProbeLog) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(controller.probeLog.isEmpty
@@ -1146,6 +1533,70 @@ struct LocalTerminalView: View {
                 }
             } label: {
                 Text("Log probe").font(.caption.bold())
+            }
+        }
+    }
+
+    private var rootToggleBinding: Binding<Bool> {
+        Binding(
+            get: { controller.rootActive || controller.rootVerifying },
+            set: { on in
+                if on {
+                    if rootConfirmedThisSession {
+                        controller.setRoot(true)
+                    } else {
+                        showRootConfirm = true
+                    }
+                } else {
+                    controller.setRoot(false)
+                }
+            })
+    }
+
+    private var rootRow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Toggle("Root Shell", isOn: rootToggleBinding)
+                    .font(.subheadline.bold())
+                    .tint(.red)
+                    .disabled(controller.mode == .safe
+                              || controller.mode == .probing)
+                if controller.rootActive {
+                    Text("ROOT")
+                        .font(.caption.bold())
+                        .padding(.horizontal, 10).padding(.vertical, 4)
+                        .background(SwiftUI.Color.red, in: Capsule())
+                        .foregroundStyle(.white)
+                } else if controller.rootVerifying {
+                    Text("ROOT…")
+                        .font(.caption.bold())
+                        .padding(.horizontal, 10).padding(.vertical, 4)
+                        .background(SwiftUI.Color.orange.opacity(0.25),
+                                    in: Capsule())
+                        .foregroundStyle(.orange)
+                }
+            }
+            if controller.mode == .safe {
+                Text("Root tidak tersedia di Local Shell Aman: "
+                     + "entitlement/root helper tidak ada, hasil "
+                     + "resign eSign/KSign membuangnya. Install via "
+                     + "TrollStore atau jailbreak untuk root.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else if !controller.rootStatus.isEmpty {
+                Text(controller.rootStatus)
+                    .font(.caption)
+                    .foregroundStyle(controller.rootActive
+                                     || controller.rootStatus
+                                         .contains("Gagal")
+                                     ? SwiftUI.Color.red
+                                     : SwiftUI.Color.secondary)
+            } else {
+                Text("Default OFF, tidak persisten. Menyalakan root "
+                     + "wajib konfirmasi keras sekali per sesi; "
+                     + "keluar layar root reset OFF.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -1225,8 +1676,9 @@ struct LocalTerminalView: View {
                             + "no-sandbox + platform-application. TrollStore "
                             + "mempertahankannya, jadi app bisa spawn shell "
                             + "sistem (/bin/sh) lewat PTY sebagai user "
-                            + "mobile, cwd Documents/MJR Files. Bukan root, "
-                            + "tidak ada apt Linux/daemon/tweak.")
+                            + "mobile, cwd Documents/MJR Files. Root lewat toggle "
+                            + "Root Shell (persona-mgmt, uid 0 diverifikasi). "
+                            + "Tidak ada apt Linux/daemon/tweak.")
                     helpBlock(
                         title: "Install eSign/KSign → Local Shell Aman",
                         body: "Resign dengan sertifikat membuang entitlement "
@@ -1240,9 +1692,23 @@ struct LocalTerminalView: View {
                             + "Procursus) terdeteksi dan shell jalan lewat "
                             + "PTY dengan PATH jailbreak. Di mode ini "
                             + "apt/dpkg, root shell, daemon, dan tweak "
-                            + "memang mungkin — tapi root tidak pernah "
-                            + "otomatis di PoC ini; toggle root terpisah "
-                            + "menyusul dengan konfirmasi keras.")
+                            + "memang mungkin. Root lewat toggle Root Shell: "
+                            + "persona dulu, bila gagal sudo -s (password "
+                            + "diketik di terminal, tidak disimpan), uid 0 "
+                            + "diverifikasi.")
+                    helpBlock(
+                        title: "Root Shell: default OFF, konfirmasi keras",
+                        body: "Toggle Root Shell hanya aktif di mode "
+                            + "TrollStore/jailbreak. Menyalakan wajib "
+                            + "konfirmasi sekali per sesi karena root "
+                            + "bisa menghapus/merusak sistem dan "
+                            + "perintah tidak bisa dibatalkan. Badge "
+                            + "merah ROOT hanya tampil sesudah uid 0 "
+                            + "terverifikasi; gagal root dilabeli apa "
+                            + "adanya dan shell kembali mobile. "
+                            + "Mematikan toggle me-restart shell "
+                            + "mobile, keluar layar root reset OFF. "
+                            + "Safe shell tidak pernah root.")
                     helpBlock(
                         title: "Mode tidak ditebak dari installer",
                         body: "App tidak bisa membaca entitlement-nya sendiri "

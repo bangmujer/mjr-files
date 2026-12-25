@@ -7,8 +7,11 @@
   Local Shell Aman lewat probe runtime. JANGAN tambah banned
   entitlements (dynamic-codesigning, com.apple.private.cs.debugger,
   com.apple.private.skip-library-validation): di A12+ iOS 15+ app
-  crash saat launch. persona-mgmt (root helper) sengaja TIDAK ada di
-  PoC ini: root tidak pernah otomatis.
+  crash saat launch. persona-mgmt ditambah v0.3.68 untuk Root Shell:
+  root TIDAK otomatis, hanya lewat toggle + konfirmasi keras sekali
+  per sesi, default OFF dan tidak persisten. Entitlement ini juga
+  menaikkan risiko crash di sebagian versi iOS/installer; hasil
+  resign eSign/KSign membuangnya dan app jalan Local Shell Aman.
 -->
 <plist version="1.0">
 <dict>
@@ -17,6 +20,8 @@
 	<key>com.apple.private.security.no-sandbox</key>
 	<true/>
 	<key>com.apple.private.security.storage.AppDataContainers</key>
+	<true/>
+	<key>com.apple.private.persona-mgmt</key>
 	<true/>
 </dict>
 </plist>
