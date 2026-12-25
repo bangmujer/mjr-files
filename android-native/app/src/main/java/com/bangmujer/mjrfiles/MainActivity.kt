@@ -313,8 +313,8 @@ private fun AppRoot(store: AppStore) {
                             },
                             label = { Text(destination.label) },
                             colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = Color(0xFF2E7CD6),
-                                selectedTextColor = Color(0xFF2E7CD6),
+                                selectedIconColor = MJRAccent.Blue,
+                                selectedTextColor = MJRAccent.Blue,
                                 unselectedIconColor =
                                     MaterialTheme.colorScheme.onSurface,
                                 unselectedTextColor =
@@ -346,8 +346,8 @@ private fun AppRoot(store: AppStore) {
                         },
                         label = { Text("More") },
                         colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = Color(0xFF2E7CD6),
-                            selectedTextColor = Color(0xFF2E7CD6),
+                            selectedIconColor = MJRAccent.Blue,
+                            selectedTextColor = MJRAccent.Blue,
                             unselectedIconColor =
                                 MaterialTheme.colorScheme.onSurface,
                             unselectedTextColor =
@@ -396,11 +396,10 @@ private fun AppRoot(store: AppStore) {
 @Composable
 private fun ProfileOsLogo(store: AppStore, profile: HostProfile) {
     if (profile.isApi || profile.isPanel) {
-        // Mono Ring: glyph beda per panel (cPanel/DirectAdmin/
-        // Plesk/FTP/WebDAV/S3/Cloudflare/Backend), titik aksen
-        // identitas panel.
+        // Tile gradien glyph beda per panel (cPanel/
+        // DirectAdmin/Plesk/FTP/WebDAV/S3/Cloudflare/Backend).
         val (icon, accent) = mjrProfileIconSpec(profile.type)
-        MJRIconTile(icon, accent, size = 46)
+        MJRIconTile(icon, accent, size = 42)
     } else {
         val osId = store.osId(profile.id).lowercase()
         val (color, initial) = when {
@@ -417,33 +416,19 @@ private fun ProfileOsLogo(store: AppStore, profile: HostProfile) {
             osId.isNotBlank() -> Color(0xFF546E7A) to osId.take(1).uppercase()
             else -> Color(0xFF2E9E4F) to profile.name.take(1).uppercase().ifEmpty { "?" }
         }
-        // Mono Ring distro: cincin abu tipis, huruf monokrom,
-        // titik aksen warna distro.
-        Box(Modifier.size(46.dp)) {
-            Box(
-                modifier = Modifier.size(46.dp).clip(CircleShape)
-                    .border(
-                        1.dp,
-                        MaterialTheme.colorScheme.onSurface
-                            .copy(alpha = 0.18f),
-                        CircleShape
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    initial,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontWeight = FontWeight.Bold, fontSize = 17.sp
-                )
-            }
-            Box(
-                Modifier.align(Alignment.BottomEnd)
-                    .offset(x = 1.dp, y = 1.dp)
-                    .size(8.dp).clip(CircleShape).background(color)
-                    .border(
-                        1.5.dp, MaterialTheme.colorScheme.surface,
-                        CircleShape
-                    )
+        // Tile squircle tint lembut warna distro + huruf
+        // berwarna jenuhnya (Ubuntu oranye di peach).
+        Box(
+            Modifier
+                .size(42.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(color.copy(alpha = 0.16f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                initial,
+                color = color,
+                fontWeight = FontWeight.Bold, fontSize = 17.sp
             )
         }
     }
@@ -495,8 +480,9 @@ fun HostsScreen(
                         supportingContent = { Text("Downloads and files on this device") },
                         leadingContent = {
                             MJRIconTile(
-                                Icons.Outlined.PhoneAndroid,
-                                MJRAccent.Blue, size = 46
+                                Icons.Outlined.Devices,
+                                MJRAccent.Blue, size = 42,
+                                soft = true
                             )
                         },
                         modifier = Modifier.clickable { openLocal() }

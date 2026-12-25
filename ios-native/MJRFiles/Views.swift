@@ -11,25 +11,18 @@ struct RootView: View {
     @State var selection = AppDestination.sftp.rawValue
 
     var body: some View {
-        ZStack {
-            // Semua tab teratas + More tetap hidup supaya state
-            // navigasi/terminal/chat tidak hilang saat pindah tab.
-            ForEach(tabOrder.tabDestinations) { destination in
-                DestinationContentView(destination: destination, isTab: true)
-                    .opacity(selection == destination.rawValue ? 1 : 0)
-                    .allowsHitTesting(selection == destination.rawValue)
-                    .accessibilityHidden(selection != destination.rawValue)
+        // TabView native sistem: di iOS 26+ otomatis Liquid
+        // Glass tab bar bawaan + minimize saat scroll ke bawah,
+        // di iOS <26 TabView native biasa. Destinasi dinamis
+        // dari Tab Menu Order (4 teratas + More) tetap jalan
+        // lewat ForEach + tag, badge Pembaruan native.
+        Group {
+            if #available(iOS 26.0, *) {
+                nativeTabView
+                    .tabBarMinimizeBehavior(.onScrollDown)
+            } else {
+                nativeTabView
             }
-            MoreMenuView()
-                .opacity(selection == "more" ? 1 : 0)
-                .allowsHitTesting(selection == "more")
-                .accessibilityHidden(selection != "more")
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            OutlineTabBar(
-                destinations: tabOrder.tabDestinations,
-                selection: $selection,
-                hasUpdate: updates.hasUpdate)
         }
         .onAppear {
             if selection != "more",
@@ -75,6 +68,40 @@ struct RootView: View {
         // pencarian); composer/kolom tetap bisa diketuk lagi buat naik.
         .scrollDismissesKeyboard(.interactively)
     }
+
+    private var nativeTabView: some View {
+        TabView(selection: $selection) {
+            ForEach(tabOrder.tabDestinations) { destination in
+                DestinationContentView(destination: destination,
+                                       isTab: true)
+                    .tabItem {
+                        Label {
+                            Text(destination.title)
+                        } icon: {
+                            Image(systemName: destination.icon)
+                                .symbolVariant(.none)
+                        }
+                    }
+                    .badge(destination == .update
+                           && updates.hasUpdate ? 1 : 0)
+                    .tag(destination.rawValue)
+            }
+            MoreMenuView()
+                .tabItem {
+                    Label {
+                        Text("More")
+                    } icon: {
+                        Image(systemName: "ellipsis")
+                            .symbolVariant(.none)
+                    }
+                }
+                .badge(updates.hasUpdate
+                       && !tabOrder.tabDestinations
+                           .contains(.update) ? 1 : 0)
+                .tag("more")
+        }
+        .tint(MJRAccent.blue)
+    }
 }
 
 func profileIcon(_ profile: HostProfile) -> (String, Color) {
@@ -91,7 +118,7 @@ struct ProfileRow: View {
         let (icon, color) = profileIcon(profile)
         HStack(spacing: 12) {
             if profile.isApi || profile.isPanel {
-                MJRIconTile(systemName: icon, accent: color, size: 44)
+                MJRIconTile(systemName: icon, accent: color, size: 40)
             } else {
                 OSLogoView(osId: UserDefaults.standard
                     .string(forKey: "osid_\(profile.id)") ?? "")
@@ -206,7 +233,8 @@ struct HostsView: View {
                         HStack(spacing: 12) {
                             MJRIconTile(
                                 systemName: "laptopcomputer.and.iphone",
-                                accent: MJRAccent.blue, size: 44)
+                                accent: MJRAccent.blue, size: 40,
+                                soft: true)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Local").font(.headline)
                                 Text("Downloads and files on this device")
@@ -338,7 +366,7 @@ struct ProfileEditor: View {
         store.profiles.contains { $0.id == draft.id }
     }
 
-    // Baris field form Mono Ring: ikon outline + titik aksen di
+    // Baris field form: ikon plain outline berwarna aksen di
     // kiri field, sama untuk Edit Server dan editor panel.
     func fieldRow<Content: View>(
         icon: String, accent: Color,

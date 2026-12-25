@@ -427,9 +427,9 @@ private fun ServerRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    BadgePill("SSH", Color(0xFF2E7CD6))
+                    BadgePill("SSH", MJRAccent.Blue)
                     if (profile.hasJump) {
-                        BadgePill("Jump", Color(0xFFFB8C00))
+                        BadgePill("Jump", MJRAccent.Orange)
                     }
                 }
                 Text(
@@ -452,10 +452,10 @@ private fun BadgePill(text: String, color: Color) {
         text,
         style = MaterialTheme.typography.labelSmall,
         fontWeight = FontWeight.Bold,
-        color = Color.White,
+        color = color,
         modifier = Modifier
             .clip(RoundedCornerShape(50))
-            .background(color)
+            .background(color.copy(alpha = 0.16f))
             .padding(horizontal = 7.dp, vertical = 2.dp)
     )
 }

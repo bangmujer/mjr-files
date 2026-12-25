@@ -1,95 +1,174 @@
 import SwiftUI
 
-// MARK: - Sistem ikon MJR Files (Opsi F "Mono Ring", v0.3.57)
+// MARK: - Sistem ikon MJR Files (gaya NeoServer, v0.3.58)
 //
-// Satu bahasa ikon untuk semua permukaan:
-// - Glyph SELALU outline tipis monokrom (hitam di terang, putih di
-//   gelap mengikuti Color.primary), tidak lagi tile gradien/solid
-//   jenuh dengan glyph putih gaya Settings klasik.
-// - Varian ring: glyph di dalam cincin tipis abu + satu titik
-//   aksen warna kecil di kanan bawah. Dipakai daftar menu,
-//   Settings, More, panel module, script, profile, forward rule.
-// - Varian plain: glyph outline + titik aksen kecil, untuk baris
-//   form dan context menu.
-// - Tab bar tetap mono outline tanpa cincin (OutlineTabBar).
-// - Warna aksen adalah token tetap per fitur, hex yang sama
-//   dipakai Android (MJRIcons.kt) supaya identitasnya konsisten.
+// Satu bahasa ikon untuk semua permukaan, mencontoh screenshot
+// NeoServer user:
+// - Daftar menu/Settings/More/panel/script/profile/forward:
+//   tile squircle gradien warna jenuh dua stop diagonal +
+//   glyph putih. Script = lingkaran huruf S, Private Key =
+//   kunci dengan bracket scan empat pojok, Forward = kotak
+//   putih rounded berisi dua panah diagonal biru berlawanan.
+// - Varian plain: glyph outline berwarna aksen, untuk baris
+//   form dan context menu supaya tidak ramai.
+// - Varian soft: tile tint lembut + glyph aksen (Local).
+// - Tab bar native sistem (Liquid Glass iOS 26+), ikon thin
+//   outline terpilih biru, label selalu tampil.
+// - Warna aksen token tetap per fitur, hex yang sama dipakai
+//   Android (MJRIcons.kt).
 
 enum MJRAccent {
-    static let blue = Color(red: 0.118, green: 0.533, blue: 0.898)
-    static let teal = Color(red: 0.000, green: 0.537, blue: 0.482)
-    static let orange = Color(red: 0.984, green: 0.549, blue: 0.000)
-    static let indigo = Color(red: 0.224, green: 0.286, blue: 0.671)
-    static let pink = Color(red: 0.847, green: 0.106, blue: 0.376)
-    static let green = Color(red: 0.180, green: 0.620, blue: 0.310)
-    static let purple = Color(red: 0.557, green: 0.141, blue: 0.667)
-    static let cyan = Color(red: 0.000, green: 0.675, blue: 0.757)
+    static let blue = Color(red: 0.039, green: 0.518, blue: 1.000)
+    static let teal = Color(red: 0.000, green: 0.663, blue: 0.616)
+    static let orange = Color(red: 1.000, green: 0.584, blue: 0.000)
+    static let indigo = Color(red: 0.345, green: 0.337, blue: 0.839)
+    static let pink = Color(red: 1.000, green: 0.176, blue: 0.471)
+    static let green = Color(red: 0.204, green: 0.780, blue: 0.349)
+    static let darkGreen = Color(red: 0.071, green: 0.231, blue: 0.165)
+    static let magenta = Color(red: 0.851, green: 0.200, blue: 0.910)
+    static let purple = Color(red: 0.686, green: 0.322, blue: 0.871)
+    static let cyan = Color(red: 0.196, green: 0.678, blue: 0.902)
     static let amber = Color(red: 1.000, green: 0.702, blue: 0.000)
-    static let red = Color(red: 0.898, green: 0.224, blue: 0.208)
-    static let gray = Color(red: 0.459, green: 0.459, blue: 0.459)
-    static let brown = Color(red: 0.427, green: 0.298, blue: 0.255)
-    static let yellow = Color(red: 0.976, green: 0.659, blue: 0.145)
+    static let red = Color(red: 1.000, green: 0.231, blue: 0.188)
+    static let gray = Color(red: 0.557, green: 0.557, blue: 0.576)
+    static let brown = Color(red: 0.635, green: 0.420, blue: 0.290)
+    static let yellow = Color(red: 1.000, green: 0.800, blue: 0.000)
 }
 
-/// Tile Mono Ring: cincin tipis + glyph outline monokrom + titik
-/// aksen. Dekoratif (barisnya sendiri yang membawa label), jadi
-/// disembunyikan dari VoiceOver.
+/// Tile squircle gradien gaya NeoServer: gradien dua stop
+/// diagonal warna aksen jenuh + glyph putih. Glyph khusus:
+/// "scroll" = lingkaran huruf S (Script), "key" = kunci dengan
+/// bracket scan (Private Key), "arrow.left.arrow.right" =
+/// kotak putih dua panah diagonal (Forward). Varian soft =
+/// tint lembut + glyph aksen (Local). Dekoratif, disembunyikan
+/// dari VoiceOver.
 struct MJRIconTile: View {
     let systemName: String
     var accent: Color = MJRAccent.blue
-    var size: CGFloat = 40
+    var size: CGFloat = 36
+    var soft: Bool = false
 
     var body: some View {
-        ZStack(alignment: .bottomTrailing) {
-            ZStack {
-                Circle()
-                    .stroke(Color.primary.opacity(0.18), lineWidth: 1)
-                Image(systemName: systemName)
-                    .symbolVariant(.none)
-                    .symbolRenderingMode(.monochrome)
-                    .font(.system(size: size * 0.46, weight: .light))
-                    .foregroundStyle(Color.primary)
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.28,
+                             style: .continuous)
+                .fill(soft
+                      ? AnyShapeStyle(accent.opacity(0.14))
+                      : AnyShapeStyle(LinearGradient(
+                            colors: [accent, accent],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing)))
+            if !soft {
+                RoundedRectangle(cornerRadius: size * 0.28,
+                                 style: .continuous)
+                    .fill(LinearGradient(
+                        colors: [.white.opacity(0.32), .clear,
+                                 .black.opacity(0.22)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing))
             }
-            .frame(width: size, height: size)
-            Circle()
-                .fill(accent)
-                .frame(width: max(6, size * 0.16),
-                       height: max(6, size * 0.16))
-                .overlay(
-                    Circle().stroke(Color(.systemBackground),
-                                    lineWidth: 1.5))
-                .offset(x: 1, y: 1)
+            glyph
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
     }
+
+    @ViewBuilder
+    private var glyph: some View {
+        let glyphColor = soft ? accent : Color.white
+        switch systemName {
+        case "scroll":
+            ZStack {
+                Circle()
+                    .stroke(glyphColor,
+                            lineWidth: max(1.5, size * 0.045))
+                    .frame(width: size * 0.60, height: size * 0.60)
+                Text("S")
+                    .font(.system(size: size * 0.34, weight: .bold,
+                                  design: .rounded))
+                    .foregroundStyle(glyphColor)
+            }
+        case "key":
+            ZStack {
+                MJRScanBrackets()
+                    .stroke(glyphColor,
+                            style: StrokeStyle(
+                                lineWidth: max(1.5, size * 0.05),
+                                lineCap: .round))
+                    .frame(width: size * 0.68, height: size * 0.68)
+                Image(systemName: "key")
+                    .symbolVariant(.none)
+                    .symbolRenderingMode(.monochrome)
+                    .font(.system(size: size * 0.42, weight: .medium))
+                    .foregroundStyle(glyphColor)
+            }
+        case "arrow.left.arrow.right":
+            ZStack {
+                RoundedRectangle(cornerRadius: size * 0.16,
+                                 style: .continuous)
+                    .fill(soft ? accent.opacity(0.14) : Color.white)
+                    .frame(width: size * 0.64, height: size * 0.64)
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: size * 0.26, weight: .bold))
+                    .foregroundStyle(accent)
+                    .offset(x: size * 0.11, y: -size * 0.11)
+                Image(systemName: "arrow.down.left")
+                    .font(.system(size: size * 0.26, weight: .bold))
+                    .foregroundStyle(accent)
+                    .offset(x: -size * 0.11, y: size * 0.11)
+            }
+        default:
+            Image(systemName: systemName)
+                .symbolVariant(.none)
+                .symbolRenderingMode(.monochrome)
+                .font(.system(size: size * 0.54, weight: .medium))
+                .foregroundStyle(glyphColor)
+        }
+    }
+}
+
+/// Bracket scan empat pojok untuk glyph Private Key.
+struct MJRScanBrackets: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let len = rect.width * 0.30
+        let minX = rect.minX, maxX = rect.maxX
+        let minY = rect.minY, maxY = rect.maxY
+        // Kiri atas
+        path.move(to: CGPoint(x: minX, y: minY + len))
+        path.addLine(to: CGPoint(x: minX, y: minY))
+        path.addLine(to: CGPoint(x: minX + len, y: minY))
+        // Kanan atas
+        path.move(to: CGPoint(x: maxX - len, y: minY))
+        path.addLine(to: CGPoint(x: maxX, y: minY))
+        path.addLine(to: CGPoint(x: maxX, y: minY + len))
+        // Kanan bawah
+        path.move(to: CGPoint(x: maxX, y: maxY - len))
+        path.addLine(to: CGPoint(x: maxX, y: maxY))
+        path.addLine(to: CGPoint(x: maxX - len, y: maxY))
+        // Kiri bawah
+        path.move(to: CGPoint(x: minX + len, y: maxY))
+        path.addLine(to: CGPoint(x: minX, y: maxY))
+        path.addLine(to: CGPoint(x: minX, y: maxY - len))
+        return path
+    }
 }
 
 /// Varian plain untuk baris form/context menu: glyph outline
-/// monokrom lebar tetap + titik aksen kecil bila accent diisi.
+/// berwarna aksen (monokrom bila accent kosong), tanpa tile.
 struct MJRPlainIcon: View {
     let systemName: String
     var accent: Color? = nil
     var size: CGFloat = 20
 
     var body: some View {
-        ZStack(alignment: .bottomTrailing) {
-            Image(systemName: systemName)
-                .symbolVariant(.none)
-                .symbolRenderingMode(.monochrome)
-                .font(.system(size: size, weight: .light))
-                .foregroundStyle(Color.primary)
-                .frame(width: size + 6, height: size + 6)
-            if let accent {
-                Circle()
-                    .fill(accent)
-                    .frame(width: 6, height: 6)
-                    .overlay(
-                        Circle().stroke(Color(.systemBackground),
-                                        lineWidth: 1))
-            }
-        }
-        .accessibilityHidden(true)
+        Image(systemName: systemName)
+            .symbolVariant(.none)
+            .symbolRenderingMode(.monochrome)
+            .font(.system(size: size, weight: .regular))
+            .foregroundStyle(accent ?? Color.primary)
+            .frame(width: size + 6, height: size + 6)
+            .accessibilityHidden(true)
     }
 }
 
@@ -124,14 +203,14 @@ struct MJRSectionHeader: View {
     }
 }
 
-/// Baris menu standar: tile Mono Ring + judul + subjudul opsional.
+/// Baris menu standar: tile gradien NeoServer + judul + subjudul.
 /// Dipakai More, Settings, dan daftar menu lain supaya satu gaya.
 struct MJRMenuRow: View {
     let systemName: String
     var accent: Color = MJRAccent.blue
     let title: String
     var subtitle: String? = nil
-    var tileSize: CGFloat = 40
+    var tileSize: CGFloat = 36
 
     var body: some View {
         HStack(spacing: 12) {
@@ -150,7 +229,7 @@ struct MJRMenuRow: View {
     }
 }
 
-/// Empty state bersama berikon ring besar + pesan + aksi opsional.
+/// Empty state bersama berikon tile gradien besar + pesan + aksi.
 /// Mengganti teks "Kosong." polos di semua daftar.
 struct MJREmptyState: View {
     let title: String
@@ -270,7 +349,7 @@ func mjrFileIconSpec(name: String, isDir: Bool,
     }
 }
 
-/// Ikon file Mono Ring + badge ekstensi ambigu di bawah tile.
+/// Ikon file tile gradien + badge ekstensi ambigu di bawah tile.
 struct MJRFileIconView: View {
     let name: String
     var isDir: Bool = false
@@ -307,7 +386,7 @@ func mjrProfileIconSpec(_ type: ProfileType)
     -> (symbol: String, accent: Color) {
     switch type {
     case .api: return ("curlybraces", MJRAccent.blue)
-    case .vps: return ("server.rack", MJRAccent.green)
+    case .vps: return ("internaldrive", MJRAccent.magenta)
     case .sftp: return ("folder", MJRAccent.orange)
     case .cpanel: return ("rectangle.3.group", MJRAccent.teal)
     case .directadmin: return ("slider.horizontal.3", MJRAccent.blue)
@@ -338,9 +417,9 @@ func mjrProviderAccent(id: String, name: String) -> Color {
     return MJRAccent.gray
 }
 
-/// Tile monogram provider: huruf pertama nama di dalam cincin
-/// Mono Ring + titik aksen identitas provider. Custom memakai
-/// glyph curlybraces, ArxPays bolt, sesuai audit.
+/// Tile monogram provider: squircle gradien warna identitas
+/// provider + huruf/glyph putih. Custom curlybraces, ArxPays
+/// bolt, sesuai audit.
 struct MJRProviderTile: View {
     let providerId: String
     let providerName: String
@@ -350,39 +429,35 @@ struct MJRProviderTile: View {
         let accent = mjrProviderAccent(id: providerId,
                                        name: providerName)
         let key = (providerId + " " + providerName).lowercased()
-        ZStack(alignment: .bottomTrailing) {
-            ZStack {
-                Circle()
-                    .stroke(Color.primary.opacity(0.18), lineWidth: 1)
-                if key.contains("arx") {
-                    Image(systemName: "bolt")
-                        .symbolVariant(.none)
-                        .font(.system(size: size * 0.46,
-                                      weight: .light))
-                        .foregroundStyle(Color.primary)
-                } else if key.contains("custom") {
-                    Image(systemName: "curlybraces")
-                        .symbolVariant(.none)
-                        .font(.system(size: size * 0.46,
-                                      weight: .light))
-                        .foregroundStyle(Color.primary)
-                } else {
-                    Text(String(providerName.prefix(1)).uppercased())
-                        .font(.system(size: size * 0.44,
-                                      weight: .semibold,
-                                      design: .rounded))
-                        .foregroundStyle(Color.primary)
-                }
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.28,
+                             style: .continuous)
+                .fill(LinearGradient(colors: [accent, accent],
+                                     startPoint: .topLeading,
+                                     endPoint: .bottomTrailing))
+            RoundedRectangle(cornerRadius: size * 0.28,
+                             style: .continuous)
+                .fill(LinearGradient(
+                    colors: [.white.opacity(0.32), .clear,
+                             .black.opacity(0.22)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing))
+            if key.contains("arx") {
+                Image(systemName: "bolt")
+                    .symbolVariant(.none)
+                    .font(.system(size: size * 0.50, weight: .medium))
+                    .foregroundStyle(Color.white)
+            } else if key.contains("custom") {
+                Image(systemName: "curlybraces")
+                    .symbolVariant(.none)
+                    .font(.system(size: size * 0.50, weight: .medium))
+                    .foregroundStyle(Color.white)
+            } else {
+                Text(String(providerName.prefix(1)).uppercased())
+                    .font(.system(size: size * 0.46, weight: .bold,
+                                  design: .rounded))
+                    .foregroundStyle(Color.white)
             }
-            .frame(width: size, height: size)
-            Circle()
-                .fill(accent)
-                .frame(width: max(6, size * 0.16),
-                       height: max(6, size * 0.16))
-                .overlay(
-                    Circle().stroke(Color(.systemBackground),
-                                    lineWidth: 1.5))
-                .offset(x: 1, y: 1)
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
@@ -394,7 +469,7 @@ struct MJRProviderTile: View {
 func mjrToolIconSpec(_ toolName: String)
     -> (symbol: String, accent: Color) {
     switch toolName {
-    case "run_script": return ("terminal", MJRAccent.green)
+    case "run_script": return ("terminal", MJRAccent.darkGreen)
     case "web_search": return ("magnifyingglass", MJRAccent.blue)
     case "web_fetch": return ("globe", MJRAccent.cyan)
     case "browser_action": return ("safari", MJRAccent.blue)

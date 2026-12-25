@@ -61,6 +61,7 @@ import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.FormatListBulleted
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.InsertDriveFile
@@ -239,52 +240,61 @@ private fun osLogoLetter(osId: String): String = when (osId.lowercase()) {
 }
 
 // Logo distro terdeteksi otomatis dari /etc/os-release (ID):
-// lingkaran berwarna distro + huruf awal, padanan OSLogoView iOS.
+// tile squircle tint lembut warna distro (Ubuntu oranye di
+// peach seperti screenshot NeoServer) + huruf/glyph berwarna
+// jenuhnya, padanan OSLogoView iOS. Titik status ditambah
+// barisnya.
 @Composable
 internal fun OsLogo(osId: String, size: Int = 40) {
-    // Mono Ring distro: cincin abu tipis, glyph/huruf monokrom,
-    // titik aksen warna distro (padanan OSLogoView iOS).
     val color = osLogoColor(osId)
     val letter = osLogoLetter(osId)
-    Box(Modifier.size(size.dp)) {
-        Box(
-            modifier = Modifier
-                .size(size.dp)
-                .clip(CircleShape)
-                .border(
-                    1.dp,
-                    MaterialTheme.colorScheme.onSurface
-                        .copy(alpha = 0.18f),
-                    CircleShape
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            if (letter.isEmpty()) {
-                Icon(
-                    Icons.Outlined.Dns,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size((size / 2).dp)
+    Box(
+        Modifier
+            .size(size.dp)
+            .clip(RoundedCornerShape((size * 0.28f).dp))
+            .background(color.copy(alpha = 0.16f)),
+        contentAlignment = Alignment.Center
+    ) {
+        if (osId.lowercase() == "ubuntu") {
+            // Circle of Friends: ring + tiga titik oranye.
+            Canvas(Modifier.size((size * 0.62f).dp)) {
+                val center = Offset(this.size.width / 2,
+                                    this.size.height / 2)
+                val radius = this.size.minDimension * 0.34f
+                drawCircle(
+                    color, radius = radius, center = center,
+                    style = androidx.compose.ui.graphics.drawscope
+                        .Stroke(width = size * 0.07f)
                 )
-            } else {
-                Text(
-                    letter,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = (size / 2).sp
-                )
+                for (i in 0 until 3) {
+                    val angle = Math.toRadians(i * 120.0 - 90.0)
+                    drawCircle(
+                        color,
+                        radius = this.size.minDimension * 0.11f,
+                        center = Offset(
+                            center.x + (radius * 1.28f *
+                                kotlin.math.cos(angle)).toFloat(),
+                            center.y + (radius * 1.28f *
+                                kotlin.math.sin(angle)).toFloat()
+                        )
+                    )
+                }
             }
+        } else if (letter.isEmpty()) {
+            Icon(
+                Icons.Outlined.Storage,
+                contentDescription = null,
+                tint = color,
+                modifier = Modifier.size((size * 0.52f).dp)
+            )
+        } else {
+            Text(
+                letter,
+                color = color,
+                fontWeight = FontWeight.Bold,
+                fontSize = (size * 0.46f).sp
+            )
         }
-        Box(
-            Modifier.align(Alignment.BottomEnd)
-                .offset(x = 1.dp, y = 1.dp)
-                .size(maxOf(6, (size * 0.16f).toInt()).dp)
-                .clip(CircleShape).background(color)
-                .border(
-                    1.5.dp, MaterialTheme.colorScheme.surface,
-                    CircleShape
-                )
-        )
     }
 }
 
@@ -2698,16 +2708,36 @@ private fun TerminalServerRow(
                 }
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    if (active) {
-                        "${profile.name} :${TerminalRegistry.activeCounts[profile.id] ?: 1}"
-                    } else {
-                        profile.name
-                    },
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        if (active) {
+                            "${profile.name} :${TerminalRegistry.activeCounts[profile.id] ?: 1}"
+                        } else {
+                            profile.name
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (profile.hasJump) {
+                        Text(
+                            "Jump",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MJRAccent.Orange,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(
+                                    MJRAccent.Orange.copy(alpha = 0.16f))
+                                .padding(horizontal = 7.dp,
+                                         vertical = 2.dp)
+                        )
+                    }
+                }
                 Text(
                     profile.detail,
                     fontFamily = FontFamily.Monospace,
@@ -2718,7 +2748,22 @@ private fun TerminalServerRow(
                 )
             }
             if (!active) {
-                MJRIconTile(Icons.Outlined.Terminal, MJRAccent.Green, size = 38)
+                // Tombol terminal kanan ala NeoServer: lingkaran
+                // biru sangat muda + glyph terminal biru.
+                Box(
+                    Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(MJRAccent.Blue.copy(alpha = 0.12f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Outlined.Terminal,
+                        contentDescription = null,
+                        tint = MJRAccent.Blue,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
     }
@@ -2732,7 +2777,7 @@ fun destinationIcon(destination: AppDestination): ImageVector =
         AppDestination.Terminal -> Icons.Outlined.Terminal
         AppDestination.Sftp -> Icons.Outlined.Folder
         AppDestination.Container -> Icons.Outlined.Inventory2
-        AppDestination.Server -> Icons.Outlined.Dns
+        AppDestination.Server -> Icons.Outlined.Storage
         AppDestination.Forward -> Icons.Outlined.SwapHoriz
         AppDestination.Script -> Icons.Outlined.Article
         AppDestination.AiChat -> Icons.Outlined.AutoAwesome
@@ -2741,22 +2786,33 @@ fun destinationIcon(destination: AppDestination): ImageVector =
         AppDestination.Settings -> Icons.Outlined.Settings
     }
 
-/** Titik aksen Mono Ring per destinasi; token sama dengan iOS
- *  (AppDestination.accent) supaya More/Tab Order/Settings satu
- *  definisi identitas. */
+/** Warna tile gradien NeoServer per destinasi; token sama
+ *  dengan iOS (AppDestination.accent) supaya More/Tab
+ *  Order/Settings satu definisi identitas. */
+/** Glyph khusus tile destinasi ala screenshot NeoServer:
+ *  Script lingkaran S, Private Key bracket scan, Forward
+ *  kotak putih dua panah diagonal. */
+fun destinationGlyph(destination: AppDestination): MJRIconGlyph =
+    when (destination) {
+        AppDestination.Script -> MJRIconGlyph.ScriptS
+        AppDestination.PrivateKey -> MJRIconGlyph.PrivateKeyScan
+        AppDestination.Forward -> MJRIconGlyph.ForwardBox
+        else -> MJRIconGlyph.Normal
+    }
+
 fun destinationAccent(destination: AppDestination): Color =
     when (destination) {
         AppDestination.Metrics -> MJRAccent.Blue
-        AppDestination.Terminal -> MJRAccent.Green
+        AppDestination.Terminal -> MJRAccent.DarkGreen
         AppDestination.Sftp -> MJRAccent.Orange
         AppDestination.Container -> MJRAccent.Indigo
-        AppDestination.Server -> MJRAccent.Teal
-        AppDestination.Forward -> MJRAccent.Pink
+        AppDestination.Server -> MJRAccent.Magenta
+        AppDestination.Forward -> MJRAccent.Blue
         AppDestination.Script -> MJRAccent.Green
-        AppDestination.AiChat -> MJRAccent.Purple
-        AppDestination.PrivateKey -> MJRAccent.Teal
+        AppDestination.AiChat -> MJRAccent.Blue
+        AppDestination.PrivateKey -> MJRAccent.Green
         AppDestination.Update -> MJRAccent.Blue
-        AppDestination.Settings -> MJRAccent.Gray
+        AppDestination.Settings -> MJRAccent.Green
     }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -2824,7 +2880,8 @@ private fun DestinationRow(
             MJRIconTile(
                 destinationIcon(destination),
                 accent = destinationAccent(destination),
-                size = 40
+                size = 36,
+                glyph = destinationGlyph(destination)
             )
             Column(
                 Modifier.weight(1f),
@@ -2899,28 +2956,28 @@ fun SettingsScreen(store: AppStore, onBack: (() -> Unit)?) {
                 ) {
                     item {
                         SettingRow(
-                            Icons.Outlined.Terminal, Color(0xFF2E7CD6),
+                            Icons.Outlined.Terminal, MJRAccent.DarkGreen,
                             "Terminal Settings",
                             "${store.quickCommands.size} perintah siap pakai"
                         ) { page = SettingsPage.TERMINAL }
                     }
                     item {
                         SettingRow(
-                            Icons.Outlined.Folder, Color(0xFFFB8C00),
+                            Icons.Outlined.Folder, MJRAccent.Orange,
                             "SFTP Settings",
                             "${store.profiles.size} akun tersimpan"
                         ) { page = SettingsPage.SFTP }
                     }
                     item {
                         SettingRow(
-                            Icons.Outlined.BarChart, Color(0xFF8E24AA),
+                            Icons.Outlined.BarChart, MJRAccent.Blue,
                             "Metrics Settings",
                             "Unit, refresh, latency, summary"
                         ) { page = SettingsPage.METRICS }
                     }
                     item {
                         SettingRow(
-                            Icons.Outlined.DragHandle, Color(0xFF3949AB),
+                            Icons.Outlined.FormatListBulleted, MJRAccent.Blue,
                             "Tab Menu Order",
                             "4 teratas tampil di tab bar"
                         ) { page = SettingsPage.TAB_ORDER }
@@ -2942,27 +2999,27 @@ fun SettingsScreen(store: AppStore, onBack: (() -> Unit)?) {
                     }
                     item {
                         SettingRow(
-                            Icons.Outlined.Palette, Color(0xFF2E7CD6),
+                            Icons.Outlined.Palette, MJRAccent.Blue,
                             "Color Scheme", "Sistem, terang, gelap"
                         ) { page = SettingsPage.THEME }
                     }
                     item {
                         SettingRow(
-                            Icons.Outlined.BookmarkBorder, Color(0xFF00ACC1),
+                            Icons.Outlined.BookmarkBorder, MJRAccent.Yellow,
                             "Bookmark", "Semua akun (${store.bookmarks.size})"
                         ) { page = SettingsPage.BOOKMARKS }
                     }
                     item {
                         SettingRow(
                             Icons.Outlined.VerifiedUser,
-                            MJRAccent.Green,
+                            MJRAccent.Purple,
                             "Legenda Keamanan",
                             "Arti warna hijau/kuning/merah file"
                         ) { page = SettingsPage.LEGEND }
                     }
                     item {
                         SettingRow(
-                            Icons.Outlined.CloudDownload, Color(0xFF2E7CD6),
+                            Icons.Outlined.CloudDownload, MJRAccent.Blue,
                             "Pembaruan",
                             if (updateAvailable) {
                                 "Versi baru ${UpdateManager.release?.tag ?: ""} tersedia"
@@ -2974,7 +3031,7 @@ fun SettingsScreen(store: AppStore, onBack: (() -> Unit)?) {
                     }
                     item {
                         SettingRow(
-                            Icons.Outlined.Info, Color(0xFF8A8F98),
+                            Icons.Outlined.Info, MJRAccent.Gray,
                             "MJR Files", "File manager + terminal + VPS"
                         ) { page = SettingsPage.ABOUT }
                     }
@@ -3315,7 +3372,9 @@ private fun TabMenuOrderScreen(store: AppStore, onBack: () -> Unit) {
                                     destinationIcon(destination),
                                     accent = destinationAccent(
                                         destination),
-                                    size = 36
+                                    size = 36,
+                                    glyph = destinationGlyph(
+                                        destination)
                                 )
                                 Text(
                                     destination.label,
@@ -3494,9 +3553,8 @@ private fun SettingRow(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Mono Ring: cincin tipis + glyph monokrom + titik
-            // aksen (parameter color = warna titik, bukan tile).
-            MJRIconTile(icon, accent = color, size = 40)
+            // Tile squircle gradien NeoServer (color = tile).
+            MJRIconTile(icon, accent = color, size = 36)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(title, style = MaterialTheme.typography.titleSmall)
                 Text(
@@ -7027,7 +7085,7 @@ fun PrivateKeysScreen(store: AppStore, onBack: () -> Unit) {
                         MJREmptyState(
                             "Belum ada private key",
                             Icons.Outlined.VpnKey,
-                            MJRAccent.Teal,
+                            MJRAccent.Green,
                             "Ketuk + untuk generate Ed25519 baru atau impor PEM yang sudah ada.",
                             actionTitle = "Tambah Private Key",
                             actionIcon = Icons.Outlined.Add
@@ -7145,7 +7203,7 @@ private fun AddKeyDialog(onDismiss: () -> Unit, onAdd: (SavedKey) -> Unit) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                MJRPlainIcon(Icons.Outlined.VpnKey, MJRAccent.Teal)
+                MJRPlainIcon(Icons.Outlined.VpnKey, MJRAccent.Green)
                 Text("Add Private Key")
             }
         },
@@ -7194,7 +7252,7 @@ private fun AddKeyDialog(onDismiss: () -> Unit, onAdd: (SavedKey) -> Unit) {
                     OutlinedTextField(
                         value = pem,
                         onValueChange = { pem = it },
-                        label = { Text("Private key PEM") }, leadingIcon = { MJRPlainIcon(Icons.Outlined.VpnKey, MJRAccent.Teal) },
+                        label = { Text("Private key PEM") }, leadingIcon = { MJRPlainIcon(Icons.Outlined.VpnKey, MJRAccent.Green) },
                         keyboardOptions = KeyboardOptions(
                             capitalization = KeyboardCapitalization.None,
                             autoCorrectEnabled = false
@@ -7206,7 +7264,7 @@ private fun AddKeyDialog(onDismiss: () -> Unit, onAdd: (SavedKey) -> Unit) {
                     OutlinedTextField(
                         value = publicKey,
                         onValueChange = { publicKey = it },
-                        label = { Text("Public key (opsional)") }, leadingIcon = { MJRPlainIcon(Icons.Outlined.VpnKey, MJRAccent.Teal) },
+                        label = { Text("Public key (opsional)") }, leadingIcon = { MJRPlainIcon(Icons.Outlined.VpnKey, MJRAccent.Green) },
                         keyboardOptions = KeyboardOptions(
                             capitalization = KeyboardCapitalization.None,
                             autoCorrectEnabled = false

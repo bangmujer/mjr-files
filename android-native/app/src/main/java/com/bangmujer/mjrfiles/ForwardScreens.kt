@@ -148,7 +148,7 @@ private val forwardPresets: List<ForwardPreset> = listOf(
             targetHost = "127.0.0.1", targetPort = 5900
         )
     },
-    ForwardPreset("Reverse Tunnel", ":8080", Icons.Outlined.Repeat, MJRAccent.Pink) { pid ->
+    ForwardPreset("Reverse Tunnel", ":8080", Icons.Outlined.Repeat, MJRAccent.Blue) { pid ->
         ForwardRule(
             name = "Reverse Tunnel", type = "remote", profileId = pid,
             bindHost = "127.0.0.1", bindPort = 8080,
@@ -303,7 +303,7 @@ fun ForwardScreen(store: AppStore, onBack: () -> Unit) {
                     MJREmptyState(
                         title = "No Forward Rules",
                         icon = Icons.Outlined.SwapHoriz,
-                        accent = MJRAccent.Pink,
+                        accent = MJRAccent.Blue,
                         message = "Buat SSH tunnel untuk "
                             + "meneruskan port lokal, proxy "
                             + "SOCKS5, atau reverse tunnel lewat "
@@ -529,7 +529,7 @@ private fun ForwardRuleCard(
                         "remote" -> Icons.Outlined.Repeat
                         else -> Icons.AutoMirrored.Outlined.ArrowForward
                     },
-                    accent = MJRAccent.Pink, size = 42
+                    accent = MJRAccent.Blue, size = 42
                 )
                 Column(Modifier.weight(1f)) {
                     Text(
@@ -784,31 +784,31 @@ private fun ForwardRuleFormScreen(
             OutlinedTextField(
                 value = name,
                 onValueChange = { name = it },
-                label = { Text("Nama") }, leadingIcon = { MJRPlainIcon(Icons.Outlined.Label, MJRAccent.Pink) },
+                label = { Text("Nama") }, leadingIcon = { MJRPlainIcon(Icons.Outlined.Label, MJRAccent.Blue) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
-            MJRSectionHeader("Tipe", Icons.Outlined.SwapHoriz, MJRAccent.Pink)
+            MJRSectionHeader("Tipe", Icons.Outlined.SwapHoriz, MJRAccent.Blue)
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                 SegmentedButton(
                     selected = type == "local",
                     onClick = { type = "local" },
                     shape = SegmentedButtonDefaults.itemShape(0, 3),
-                    icon = { MJRPlainIcon(Icons.AutoMirrored.Outlined.ArrowForward, MJRAccent.Pink, size = 16) },
+                    icon = { MJRPlainIcon(Icons.AutoMirrored.Outlined.ArrowForward, MJRAccent.Blue, size = 16) },
                     label = { Text("Local") }
                 )
                 SegmentedButton(
                     selected = type == "dynamic",
                     onClick = { type = "dynamic" },
                     shape = SegmentedButtonDefaults.itemShape(1, 3),
-                    icon = { MJRPlainIcon(Icons.Outlined.Hub, MJRAccent.Pink, size = 16) },
+                    icon = { MJRPlainIcon(Icons.Outlined.Hub, MJRAccent.Blue, size = 16) },
                     label = { Text("Dynamic") }
                 )
                 SegmentedButton(
                     selected = type == "remote",
                     onClick = { type = "remote" },
                     shape = SegmentedButtonDefaults.itemShape(2, 3),
-                    icon = { MJRPlainIcon(Icons.Outlined.Repeat, MJRAccent.Pink, size = 16) },
+                    icon = { MJRPlainIcon(Icons.Outlined.Repeat, MJRAccent.Blue, size = 16) },
                     label = { Text("Remote") }
                 )
             }
@@ -959,7 +959,7 @@ private fun ForwardRuleFormScreen(
                         leadingIcon = {
                             MJRPlainIcon(
                                 Icons.Outlined.Language,
-                                MJRAccent.Pink
+                                MJRAccent.Blue
                             )
                         },
                         singleLine = true,

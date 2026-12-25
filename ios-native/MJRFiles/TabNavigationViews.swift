@@ -53,7 +53,7 @@ enum AppDestination: String, CaseIterable, Identifiable {
         case .terminal: return "terminal"
         case .sftp: return "folder"
         case .container: return "cube"
-        case .server: return "server.rack"
+        case .server: return "internaldrive"
         case .forward: return "arrow.left.arrow.right"
         case .script: return "scroll"
         case .aiChat: return "sparkles"
@@ -63,21 +63,21 @@ enum AppDestination: String, CaseIterable, Identifiable {
         }
     }
 
-    // Titik aksen Mono Ring per destinasi; hex token yang sama
-    // dipakai Android (destinationAccent di FeatureScreens.kt).
+    // Warna tile gradien NeoServer per destinasi; hex token
+    // yang sama dipakai Android (destinationAccent).
     var accent: Color {
         switch self {
         case .metrics: return MJRAccent.blue
-        case .terminal: return MJRAccent.green
+        case .terminal: return MJRAccent.darkGreen
         case .sftp: return MJRAccent.orange
         case .container: return MJRAccent.indigo
-        case .server: return MJRAccent.teal
-        case .forward: return MJRAccent.pink
+        case .server: return MJRAccent.magenta
+        case .forward: return MJRAccent.blue
         case .script: return MJRAccent.green
-        case .aiChat: return MJRAccent.purple
-        case .privateKey: return MJRAccent.teal
+        case .aiChat: return MJRAccent.blue
+        case .privateKey: return MJRAccent.green
         case .update: return MJRAccent.blue
-        case .settings: return MJRAccent.gray
+        case .settings: return MJRAccent.green
         }
     }
 
@@ -279,72 +279,5 @@ struct TabMenuOrderView: View {
         }
         .environment(\.editMode, .constant(.active))
         .navigationTitle("Tab Menu Order")
-    }
-}
-
-// Tab bar pil custom: ikon SF Symbols outline weight light, tidak
-// terpilih hitam/putih mengikuti tema, terpilih biru aksen. Sistem
-// TabView membuat ikon terpilih jadi filled/tebal, jadi diganti ini.
-struct OutlineTabBar: View {
-    let destinations: [AppDestination]
-    @Binding var selection: String
-    let hasUpdate: Bool
-
-    var body: some View {
-        HStack(spacing: 2) {
-            ForEach(destinations) { destination in
-                tabButton(
-                    id: destination.rawValue,
-                    title: destination.title,
-                    icon: destination.icon,
-                    badge: destination == .update && hasUpdate)
-            }
-            tabButton(id: "more", title: "More", icon: "ellipsis",
-                      badge: hasUpdate)
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 7)
-        .background(.regularMaterial, in: Capsule())
-        .overlay(Capsule().stroke(Color.primary.opacity(0.10)))
-        .shadow(color: .black.opacity(0.14), radius: 14, y: 5)
-        .padding(.horizontal, 14)
-        .padding(.bottom, 4)
-    }
-
-    private func tabButton(id: String, title: String, icon: String,
-                           badge: Bool) -> some View {
-        let selected = selection == id
-        return Button {
-            selection = id
-        } label: {
-            VStack(spacing: 2) {
-                ZStack(alignment: .topTrailing) {
-                    Image(systemName: icon)
-                        .symbolVariant(.none)
-                        .symbolRenderingMode(.monochrome)
-                        .font(.system(size: 22, weight: .light))
-                        .frame(height: 26)
-                    if badge {
-                        Circle().fill(.red)
-                            .frame(width: 8, height: 8)
-                            .offset(x: 7, y: -3)
-                    }
-                }
-                Text(title)
-                    .font(.system(size: 10, weight: selected ? .semibold : .regular))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-            }
-            .foregroundStyle(selected ? Color.blue : Color.primary)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 5)
-            .background(
-                selected ? Color.primary.opacity(0.08) : Color.clear,
-                in: Capsule())
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(title)
-        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
 }

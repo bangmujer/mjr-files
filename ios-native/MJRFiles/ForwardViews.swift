@@ -49,7 +49,7 @@ let forwardPresets: [ForwardPreset] = [
                   type: .local, bindHost: "127.0.0.1", bindPort: 5900,
                   targetHost: "127.0.0.1", targetPort: 5900),
     ForwardPreset(name: "Reverse Tunnel", icon: "arrow.uturn.left",
-                  accent: MJRAccent.pink,
+                  accent: MJRAccent.blue,
                   type: .remote, bindHost: "127.0.0.1", bindPort: 8080,
                   targetHost: "127.0.0.1", targetPort: 8080),
 ]
@@ -100,7 +100,7 @@ struct ForwardListView: View {
                     MJREmptyState(
                         title: "No Forward Rules",
                         systemName: "arrow.left.arrow.right",
-                        accent: MJRAccent.pink,
+                        accent: MJRAccent.blue,
                         message: "Buat tunnel Local, Dynamic "
                             + "SOCKS5, atau Remote lewat server "
                             + "SSH — termasuk lewat "
@@ -122,7 +122,7 @@ struct ForwardListView: View {
                     MJRSectionHeader(
                         title: "Forward Rules",
                         systemName: "arrow.left.arrow.right",
-                        accent: MJRAccent.pink)
+                        accent: MJRAccent.blue)
                 }
             }
 
@@ -244,16 +244,15 @@ struct ForwardListView: View {
     func ruleRow(_ rule: ForwardRule) -> some View {
         let status = manager.status(for: rule)
         HStack(alignment: .top, spacing: 12) {
-            // Mono Ring: glyph per tipe forward, titik aksen =
-            // identitas Forward (pink). Status dibaca dari ikon
-            // status terpisah di baris bawah, bukan titik aksen.
+            // Tile gradien biru Forward, glyph per tipe. Status
+            // dibaca dari ikon status terpisah di baris bawah.
             MJRIconTile(
                 systemName: rule.type == .dynamic
                     ? "network"
                     : rule.type == .remote
                         ? "arrow.uturn.left"
                         : "arrow.right",
-                accent: MJRAccent.pink, size: 42)
+                accent: MJRAccent.blue, size: 42)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(rule.name).font(.headline)
@@ -417,7 +416,7 @@ struct ForwardRuleEditorView: View {
         NavigationStack {
             Form {
                 Section {
-                    fieldRow(icon: "tag", accent: MJRAccent.pink) {
+                    fieldRow(icon: "tag", accent: MJRAccent.blue) {
                         TextField("Nama", text: $draft.name)
                     }
                     Picker("Tipe", selection: $draft.type) {
@@ -445,7 +444,7 @@ struct ForwardRuleEditorView: View {
                     MJRSectionHeader(
                         title: "Rule",
                         systemName: "arrow.left.arrow.right",
-                        accent: MJRAccent.pink)
+                        accent: MJRAccent.blue)
                 }
 
                 Section {
@@ -496,7 +495,7 @@ struct ForwardRuleEditorView: View {
                 if draft.type != .dynamic {
                     Section {
                         fieldRow(icon: "target",
-                                 accent: MJRAccent.pink) {
+                                 accent: MJRAccent.blue) {
                             TextField(draft.type == .remote
                                       ? "Host layanan lokal (HP/LAN)"
                                       : "Target host (dari sisi server)",
@@ -513,7 +512,7 @@ struct ForwardRuleEditorView: View {
                     } header: {
                         MJRSectionHeader(title: "Tujuan",
                                          systemName: "target",
-                                         accent: MJRAccent.pink)
+                                         accent: MJRAccent.blue)
                     } footer: {
                         Text(draft.type == .remote
                              ? "Koneksi yang masuk ke port server "

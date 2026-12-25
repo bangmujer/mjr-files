@@ -1,5 +1,6 @@
 package com.bangmujer.mjrfiles
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.Language
@@ -61,7 +63,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -69,79 +74,194 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-// MARK: - Sistem ikon MJR Files (Opsi F "Mono Ring", v0.3.57)
+// MARK: - Sistem ikon MJR Files (gaya NeoServer, v0.3.58)
 //
-// Satu bahasa ikon untuk semua permukaan, padanan MJRIcons.swift:
-// - Glyph SELALU Outlined monokrom (onSurface: hitam di terang,
-//   putih di gelap), tidak lagi tile solid jenuh glyph putih dan
-//   tidak lagi Filled di mana-mana. Filled hanya status
-//   play/stop/terpilih.
-// - Varian ring: glyph di dalam cincin tipis abu + satu titik
-//   aksen warna kecil di kanan bawah (daftar menu/Settings/More/
-//   panel/script/profile/forward).
-// - Varian plain: glyph outline + titik aksen, baris form dan
-//   dropdown/context menu (leadingIcon).
-// - Tab bar tetap mono outline tanpa cincin.
+// Satu bahasa ikon untuk semua permukaan, padanan
+// MJRIcons.swift, mencontoh screenshot NeoServer user:
+// - Daftar menu/Settings/More/panel/script/profile/forward:
+//   tile squircle gradien warna jenuh dua stop diagonal +
+//   glyph putih. Script = lingkaran huruf S, Private Key =
+//   kunci dengan bracket scan empat pojok, Forward = kotak
+//   putih rounded berisi dua panah diagonal biru berlawanan
+//   (MJRIconGlyph khusus, dipasang destinasi terkait).
+// - Varian plain: glyph outline berwarna aksen, baris form
+//   dan dropdown/context menu supaya tidak ramai.
+// - Varian soft: tile tint lembut + glyph aksen (Local).
+// - Tab bar tetap mono outline tanpa tile.
 // - Hex aksen sama persis dengan token iOS.
 
 object MJRAccent {
-    val Blue = Color(0xFF1E88E5)
-    val Teal = Color(0xFF00897B)
-    val Orange = Color(0xFFFB8C00)
-    val Indigo = Color(0xFF3949AB)
-    val Pink = Color(0xFFD81B60)
-    val Green = Color(0xFF2E9E4F)
-    val Purple = Color(0xFF8E24AA)
-    val Cyan = Color(0xFF00ACC1)
+    val Blue = Color(0xFF0A84FF)
+    val Teal = Color(0xFF00A99D)
+    val Orange = Color(0xFFFF9500)
+    val Indigo = Color(0xFF5856D6)
+    val Pink = Color(0xFFFF2D78)
+    val Green = Color(0xFF34C759)
+    val DarkGreen = Color(0xFF123B2A)
+    val Magenta = Color(0xFFD933E8)
+    val Purple = Color(0xFFAF52DE)
+    val Cyan = Color(0xFF32ADE6)
     val Amber = Color(0xFFFFB300)
-    val Red = Color(0xFFE53935)
-    val Gray = Color(0xFF757575)
-    val Brown = Color(0xFF6D4C41)
-    val Yellow = Color(0xFFF9A825)
+    val Red = Color(0xFFFF3B30)
+    val Gray = Color(0xFF8E8E93)
+    val Brown = Color(0xFFA26B4A)
+    val Yellow = Color(0xFFFFCC00)
 }
 
-/** Tile Mono Ring: cincin tipis + glyph outline monokrom + titik
- *  aksen. Dekoratif, contentDescription null. */
+/** Glyph khusus tile destinasi ala screenshot NeoServer. */
+enum class MJRIconGlyph { Normal, ScriptS, PrivateKeyScan, ForwardBox }
+
+/** Tile squircle gradien NeoServer: gradien dua stop diagonal
+ *  warna aksen jenuh + glyph putih. Dekoratif,
+ *  contentDescription null. */
 @Composable
 fun MJRIconTile(
     icon: ImageVector,
     accent: Color = MJRAccent.Blue,
-    size: Int = 40,
-    modifier: Modifier = Modifier
+    size: Int = 36,
+    modifier: Modifier = Modifier,
+    glyph: MJRIconGlyph = MJRIconGlyph.Normal,
+    soft: Boolean = false
 ) {
-    Box(modifier.size(size.dp)) {
-        Box(
-            Modifier
-                .size(size.dp)
-                .clip(CircleShape)
-                .border(
-                    1.dp,
-                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f),
-                    CircleShape
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
+    val shape = RoundedCornerShape((size * 0.28f).dp)
+    Box(
+        modifier
+            .size(size.dp)
+            .clip(shape)
+            .background(
+                if (soft) {
+                    Brush.linearGradient(
+                        listOf(
+                            accent.copy(alpha = 0.14f),
+                            accent.copy(alpha = 0.14f)
+                        )
+                    )
+                } else {
+                    Brush.linearGradient(
+                        listOf(
+                            Color.White.copy(alpha = 0.32f),
+                            accent,
+                            Color.Black.copy(alpha = 0.22f)
+                        ),
+                        start = Offset.Zero,
+                        end = Offset.Infinite
+                    )
+                }
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        val glyphColor = if (soft) accent else Color.White
+        when (glyph) {
+            MJRIconGlyph.ScriptS -> Box(
+                Modifier
+                    .size((size * 0.60f).dp)
+                    .border(
+                        maxOf(1.5f, size * 0.045f).dp,
+                        glyphColor, CircleShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    "S",
+                    color = glyphColor,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = (size * 0.34f).sp
+                )
+            }
+            MJRIconGlyph.PrivateKeyScan -> Box(
+                Modifier.size((size * 0.70f).dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Canvas(Modifier.size((size * 0.68f).dp)) {
+                    val len = this.size.width * 0.30f
+                    val w = this.size.width
+                    val h = this.size.height
+                    val stroke = maxOf(1.5f, size * 0.05f)
+                    val corners = listOf(
+                        Offset(0f, len) to Offset(0f, 0f),
+                        Offset(0f, 0f) to Offset(len, 0f),
+                        Offset(w - len, 0f) to Offset(w, 0f),
+                        Offset(w, 0f) to Offset(w, len),
+                        Offset(w, h - len) to Offset(w, h),
+                        Offset(w, h) to Offset(w - len, h),
+                        Offset(len, h) to Offset(0f, h),
+                        Offset(0f, h) to Offset(0f, h - len)
+                    )
+                    corners.forEach { (from, to) ->
+                        drawLine(
+                            glyphColor, from, to,
+                            strokeWidth = stroke, cap = StrokeCap.Round
+                        )
+                    }
+                }
+                Icon(
+                    Icons.Outlined.Key,
+                    contentDescription = null,
+                    tint = glyphColor,
+                    modifier = Modifier.size((size * 0.44f).dp)
+                )
+            }
+            MJRIconGlyph.ForwardBox -> Box(
+                Modifier
+                    .size((size * 0.64f).dp)
+                    .clip(RoundedCornerShape((size * 0.16f).dp))
+                    .background(
+                        if (soft) accent.copy(alpha = 0.14f)
+                        else Color.White
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Canvas(Modifier.size((size * 0.48f).dp)) {
+                    val w = this.size.width
+                    val h = this.size.height
+                    val stroke = maxOf(2f, size * 0.07f)
+                    val head = w * 0.30f
+                    // Panah diagonal ke kanan atas.
+                    drawLine(
+                        accent, Offset(w * 0.42f, h * 0.58f),
+                        Offset(w * 0.86f, h * 0.14f),
+                        strokeWidth = stroke, cap = StrokeCap.Round
+                    )
+                    drawLine(
+                        accent, Offset(w * 0.86f - head, h * 0.14f),
+                        Offset(w * 0.86f, h * 0.14f),
+                        strokeWidth = stroke, cap = StrokeCap.Round
+                    )
+                    drawLine(
+                        accent, Offset(w * 0.86f, h * 0.14f),
+                        Offset(w * 0.86f, h * 0.14f + head),
+                        strokeWidth = stroke, cap = StrokeCap.Round
+                    )
+                    // Panah diagonal ke kiri bawah.
+                    drawLine(
+                        accent, Offset(w * 0.58f, h * 0.42f),
+                        Offset(w * 0.14f, h * 0.86f),
+                        strokeWidth = stroke, cap = StrokeCap.Round
+                    )
+                    drawLine(
+                        accent, Offset(w * 0.14f + head, h * 0.86f),
+                        Offset(w * 0.14f, h * 0.86f),
+                        strokeWidth = stroke, cap = StrokeCap.Round
+                    )
+                    drawLine(
+                        accent, Offset(w * 0.14f, h * 0.86f),
+                        Offset(w * 0.14f, h * 0.86f - head),
+                        strokeWidth = stroke, cap = StrokeCap.Round
+                    )
+                }
+            }
+            MJRIconGlyph.Normal -> Icon(
                 icon,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.size((size * 0.52f).dp)
+                tint = glyphColor,
+                modifier = Modifier.size((size * 0.56f).dp)
             )
         }
-        Box(
-            Modifier
-                .align(Alignment.BottomEnd)
-                .offset(x = 1.dp, y = 1.dp)
-                .size(maxOf(6, (size * 0.16f).toInt()).dp)
-                .clip(CircleShape)
-                .background(accent)
-                .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape)
-        )
     }
 }
 
 /** Varian plain untuk baris form/dropdown: glyph outline
- *  monokrom + titik aksen kecil bila accent diisi. */
+ *  berwarna aksen (monokrom bila accent kosong), tanpa tile. */
 @Composable
 fun MJRPlainIcon(
     icon: ImageVector,
@@ -153,23 +273,11 @@ fun MJRPlainIcon(
         Icon(
             icon,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurface,
+            tint = accent ?: MaterialTheme.colorScheme.onSurface,
             modifier = Modifier
                 .align(Alignment.Center)
                 .size(size.dp)
         )
-        if (accent != null) {
-            Box(
-                Modifier
-                    .align(Alignment.BottomEnd)
-                    .size(6.dp)
-                    .clip(CircleShape)
-                    .background(accent)
-                    .border(
-                        1.dp, MaterialTheme.colorScheme.surface, CircleShape
-                    )
-            )
-        }
     }
 }
 
@@ -196,15 +304,16 @@ fun MJRSectionHeader(
     }
 }
 
-/** Baris menu standar: tile Mono Ring + judul + subjudul. */
+/** Baris menu standar: tile gradien NeoServer + judul. */
 @Composable
 fun MJRMenuRow(
     icon: ImageVector,
     accent: Color = MJRAccent.Blue,
     title: String,
     subtitle: String? = null,
-    tileSize: Int = 40,
+    tileSize: Int = 36,
     modifier: Modifier = Modifier,
+    glyph: MJRIconGlyph = MJRIconGlyph.Normal,
     trailing: @Composable (() -> Unit)? = null,
     onClick: (() -> Unit)? = null
 ) {
@@ -217,7 +326,7 @@ fun MJRMenuRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        MJRIconTile(icon, accent, tileSize)
+        MJRIconTile(icon, accent, tileSize, glyph = glyph)
         Column(Modifier.weight(1f),
                verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, style = MaterialTheme.typography.titleSmall)
@@ -233,7 +342,7 @@ fun MJRMenuRow(
     }
 }
 
-/** Empty state bersama berikon ring besar + pesan + aksi opsional. */
+/** Empty state bersama berikon tile gradien besar + aksi. */
 @Composable
 fun MJREmptyState(
     title: String,
@@ -358,7 +467,7 @@ fun mjrFileIconSpec(
     }
 }
 
-/** Ikon file Mono Ring + badge ekstensi ambigu. */
+/** Ikon file tile gradien + badge ekstensi ambigu. */
 @Composable
 fun MJRFileIcon(
     name: String,
@@ -398,7 +507,7 @@ fun MJRFileIcon(
 fun mjrProfileIconSpec(type: String): Pair<ImageVector, Color> =
     when (type.lowercase()) {
         "api" -> Icons.Outlined.Api to MJRAccent.Blue
-        "vps" -> Icons.Outlined.Dns to MJRAccent.Green
+        "vps" -> Icons.Outlined.Storage to MJRAccent.Magenta
         "cpanel" -> Icons.Outlined.Dashboard to MJRAccent.Teal
         "directadmin" -> Icons.Outlined.Tune to MJRAccent.Blue
         "plesk" -> Icons.Outlined.Apps to MJRAccent.Purple
@@ -422,8 +531,8 @@ fun mjrProviderAccent(id: String, name: String): Color {
     }
 }
 
-/** Tile monogram provider: huruf pertama di cincin Mono Ring +
- *  titik aksen identitas. Custom curlybraces/Code, ArxPays Bolt. */
+/** Tile monogram provider: squircle gradien warna identitas
+ *  provider + huruf/glyph putih. Custom Code, ArxPays Bolt. */
 @Composable
 fun MJRProviderTile(
     providerId: String,
@@ -433,46 +542,41 @@ fun MJRProviderTile(
 ) {
     val accent = mjrProviderAccent(providerId, providerName)
     val key = "$providerId $providerName".lowercase()
-    Box(modifier.size(size.dp)) {
-        Box(
-            Modifier
-                .size(size.dp)
-                .clip(CircleShape)
-                .border(
-                    1.dp,
-                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f),
-                    CircleShape
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            when {
-                "arx" in key -> Icon(
-                    Icons.Outlined.Bolt, contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size((size * 0.52f).dp)
+    Box(
+        modifier
+            .size(size.dp)
+            .clip(RoundedCornerShape((size * 0.28f).dp))
+            .background(
+                Brush.linearGradient(
+                    listOf(
+                        Color.White.copy(alpha = 0.32f),
+                        accent,
+                        Color.Black.copy(alpha = 0.22f)
+                    ),
+                    start = Offset.Zero,
+                    end = Offset.Infinite
                 )
-                "custom" in key -> Icon(
-                    Icons.Outlined.Code, contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size((size * 0.52f).dp)
-                )
-                else -> Text(
-                    providerName.take(1).uppercase(),
-                    fontSize = (size * 0.44f).sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            }
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        when {
+            "arx" in key -> Icon(
+                Icons.Outlined.Bolt, contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size((size * 0.54f).dp)
+            )
+            "custom" in key -> Icon(
+                Icons.Outlined.Code, contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size((size * 0.54f).dp)
+            )
+            else -> Text(
+                providerName.take(1).uppercase(),
+                fontSize = (size * 0.46f).sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White
+            )
         }
-        Box(
-            Modifier
-                .align(Alignment.BottomEnd)
-                .offset(x = 1.dp, y = 1.dp)
-                .size(maxOf(6, (size * 0.16f).toInt()).dp)
-                .clip(CircleShape)
-                .background(accent)
-                .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape)
-        )
     }
 }
 
@@ -480,7 +584,7 @@ fun MJRProviderTile(
 
 fun mjrToolIconSpec(toolName: String): Pair<ImageVector, Color> =
     when (toolName) {
-        "run_script" -> Icons.Outlined.Terminal to MJRAccent.Green
+        "run_script" -> Icons.Outlined.Terminal to MJRAccent.DarkGreen
         "web_search" -> Icons.Outlined.Search to MJRAccent.Blue
         "web_fetch" -> Icons.Outlined.Language to MJRAccent.Cyan
         "browser_action" -> Icons.Outlined.Language to MJRAccent.Blue

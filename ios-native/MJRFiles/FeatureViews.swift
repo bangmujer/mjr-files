@@ -418,7 +418,7 @@ let quickCommands: [(String, String)] = [
     ("clear", "clear"),
 ]
 
-// Ikon Mono Ring per quick command terminal (chip + daftar
+// Ikon tile gradien per quick command terminal (chip + daftar
 // Terminal Settings memakai peta yang sama).
 func quickCommandIcon(_ name: String) -> (String, Color) {
     switch name {
@@ -450,8 +450,8 @@ struct EmptyAccountsView: View {
     var body: some View {
         MJREmptyState(
             title: title,
-            systemName: "server.rack",
-            accent: MJRAccent.teal,
+            systemName: "internaldrive",
+            accent: MJRAccent.magenta,
             message: "Belum ada akun SFTP/VPS. Tambah akun di tab "
                 + "SFTP lewat tombol +, lalu tab ini terisi otomatis.")
     }
@@ -623,8 +623,17 @@ struct TerminalListView: View {
             }
             Spacer()
             if !active {
-                MJRIconTile(systemName: "terminal",
-                            accent: MJRAccent.green, size: 34)
+                // Tombol terminal kanan ala NeoServer: lingkaran
+                // biru sangat muda + glyph terminal biru.
+                ZStack {
+                    Circle().fill(MJRAccent.blue.opacity(0.12))
+                    Image(systemName: "terminal")
+                        .symbolVariant(.none)
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(MJRAccent.blue)
+                }
+                .frame(width: 38, height: 38)
+                .accessibilityHidden(true)
             }
         }
         .padding(.vertical, 4)
@@ -833,7 +842,7 @@ struct TerminalView: View {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(spacing: 12) {
                     MJRIconTile(systemName: "terminal",
-                                accent: MJRAccent.green, size: 52)
+                                accent: MJRAccent.darkGreen, size: 52)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("\(profile.name):\(sessionId)")
                             .font(.headline)
@@ -1968,39 +1977,32 @@ func ringColor(_ value: Double?) -> Color {
 struct OSLogoView: View {
     let osId: String
     var body: some View {
-        // Mono Ring: cincin tipis abu + glyph monokrom + titik
-        // aksen warna distro (bukan lingkaran pastel terisi).
-        ZStack(alignment: .bottomTrailing) {
-            ZStack {
-                Circle().stroke(Color.primary.opacity(0.18),
-                                lineWidth: 1)
-                if osId == "ubuntu" {
-                    // Circle of Friends: ring + tiga titik,
-                    // monokrom dengan aksen oranye di titik luar.
-                    ZStack {
-                        Circle().stroke(Color.primary, lineWidth: 2)
-                            .frame(width: 17, height: 17)
-                        ForEach(0..<3, id: \.self) { i in
-                            Circle().fill(Color.primary)
-                                .frame(width: 5, height: 5)
-                                .offset(y: -10)
-                                .rotationEffect(
-                                    .degrees(Double(i) * 120))
-                        }
+        // Tile squircle tint lembut warna distro (Ubuntu oranye
+        // di peach seperti screenshot NeoServer) + glyph distro
+        // berwarna jenuhnya. Titik status ditambah barisnya.
+        ZStack {
+            RoundedRectangle(cornerRadius: 40 * 0.28,
+                             style: .continuous)
+                .fill(logoColor.opacity(0.16))
+            if osId == "ubuntu" {
+                // Circle of Friends: ring + tiga titik oranye.
+                ZStack {
+                    Circle().stroke(logoColor, lineWidth: 2.5)
+                        .frame(width: 18, height: 18)
+                    ForEach(0..<3, id: \.self) { i in
+                        Circle().fill(logoColor)
+                            .frame(width: 6, height: 6)
+                            .offset(y: -11)
+                            .rotationEffect(
+                                .degrees(Double(i) * 120))
                     }
-                } else {
-                    Image(systemName: logoSymbol)
-                        .symbolVariant(.none)
-                        .font(.system(size: 16, weight: .light))
-                        .foregroundStyle(Color.primary)
                 }
+            } else {
+                Image(systemName: logoSymbol)
+                    .symbolVariant(.none)
+                    .font(.system(size: 19, weight: .medium))
+                    .foregroundStyle(logoColor)
             }
-            .frame(width: 40, height: 40)
-            Circle().fill(logoColor)
-                .frame(width: 8, height: 8)
-                .overlay(Circle().stroke(
-                    Color(.systemBackground), lineWidth: 1.5))
-                .offset(x: 1, y: 1)
         }
         .frame(width: 40, height: 40)
         .accessibilityHidden(true)
@@ -2008,14 +2010,23 @@ struct OSLogoView: View {
 
     var logoColor: Color {
         switch osId {
-        case "ubuntu": return .orange
-        case "debian": return .red
-        case "arch", "archlinux": return .blue
-        case "fedora": return .blue
-        case "centos", "rhel", "rocky", "almalinux": return .purple
-        case "alpine": return .teal
-        case "opensuse", "sles": return .green
-        default: return .gray
+        case "ubuntu": return Color(red: 0.914, green: 0.329,
+                                    blue: 0.125)
+        case "debian": return Color(red: 0.843, green: 0.039,
+                                    blue: 0.325)
+        case "arch", "archlinux": return Color(red: 0.090,
+                                               green: 0.576,
+                                               blue: 0.820)
+        case "fedora": return Color(red: 0.318, green: 0.635,
+                                    blue: 0.851)
+        case "centos", "rhel", "rocky", "almalinux":
+            return Color(red: 0.573, green: 0.133, blue: 0.475)
+        case "alpine": return Color(red: 0.051, green: 0.349,
+                                    blue: 0.498)
+        case "opensuse", "sles": return Color(red: 0.451,
+                                              green: 0.729,
+                                              blue: 0.145)
+        default: return MJRAccent.gray
         }
     }
 
@@ -2025,7 +2036,7 @@ struct OSLogoView: View {
         case "arch", "archlinux": return "triangle"
         case "fedora": return "f.circle"
         case "alpine": return "mountain.2"
-        default: return "server.rack"
+        default: return "internaldrive"
         }
     }
 }
@@ -2673,7 +2684,7 @@ struct MetricsSummaryCard: View {
                 Text("Summary").font(.headline)
                 Spacer()
                 MJRPlainIcon(systemName: "server.rack",
-                             accent: MJRAccent.teal, size: 13)
+                             accent: MJRAccent.green, size: 13)
                 Text("\(online) online · \(offline) offline")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -3106,7 +3117,7 @@ struct VpsView: View {
                 } header: {
                     MJRSectionHeader(title: profile.name,
                                      systemName: "server.rack",
-                                     accent: MJRAccent.teal)
+                                     accent: MJRAccent.green)
                 }
             }
             if let error { Text(error).foregroundStyle(.red) }
@@ -3291,7 +3302,7 @@ struct SettingsView: View {
                     }
                     .navigationTitle("Terminal Settings")
                 } label: {
-                    settingRow("terminal", .blue, "Terminal Settings",
+                    settingRow("terminal", MJRAccent.darkGreen, "Terminal Settings",
                                "\(quickCommands.count) perintah siap pakai")
                 }
                 NavigationLink {
@@ -3300,19 +3311,19 @@ struct SettingsView: View {
                     }
                     .navigationTitle("SFTP Settings")
                 } label: {
-                    settingRow("folder", .orange, "SFTP Settings",
+                    settingRow("folder", MJRAccent.orange, "SFTP Settings",
                                "\(store.profiles.count) akun tersimpan")
                 }
                 NavigationLink {
                     MetricsSettingsView()
                 } label: {
-                    settingRow("chart.bar", .purple, "Metrics Settings",
+                    settingRow("chart.bar", MJRAccent.blue, "Metrics Settings",
                                "Unit, refresh, latency, summary")
                 }
                 NavigationLink {
                     TabMenuOrderView()
                 } label: {
-                    settingRow("rectangle.3.group", .indigo,
+                    settingRow("list.bullet", MJRAccent.blue,
                                "Tab Menu Order",
                                "4 teratas tampil di tab bar")
                 }
@@ -3373,7 +3384,7 @@ struct SettingsView: View {
                 NavigationLink {
                     LegendView()
                 } label: {
-                    settingRow("checkmark.shield", MJRAccent.green, "Legenda keamanan edit",
+                    settingRow("checkmark.shield", MJRAccent.purple, "Legenda keamanan edit",
                                "Hijau, kuning, merah")
                 }
                 NavigationLink {
@@ -3392,14 +3403,14 @@ struct SettingsView: View {
                     }
                     .navigationTitle("Bookmark")
                 } label: {
-                    settingRow("bookmark", .cyan, "Bookmark", "Semua akun")
+                    settingRow("bookmark", MJRAccent.yellow, "Bookmark", "Semua akun")
                 }
                 NavigationLink {
                     UpdateView()
                 } label: {
                     HStack(spacing: 12) {
                         settingRow(
-                            "arrow.down.circle", .blue, "Pembaruan",
+                            "arrow.down.circle", MJRAccent.blue, "Pembaruan",
                             updates.hasUpdate
                                 ? "Versi baru \(updates.release?.tag ?? "") tersedia"
                                 : "Cek rilis terbaru dari GitHub")
@@ -3425,7 +3436,7 @@ struct SettingsView: View {
                              + "dan AI Chat dalam satu app.")
                             .multilineTextAlignment(.center)
                             .foregroundStyle(.secondary)
-                        Text("Versi 0.3.57")
+                        Text("Versi 0.3.58")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Spacer()
@@ -3434,14 +3445,9 @@ struct SettingsView: View {
                     .navigationTitle("MJR Files")
                 } label: {
                     HStack(spacing: 12) {
-                        Image("MJRLogo")
-                            .resizable()
-                            .frame(width: 40, height: 40)
-                            .clipShape(Circle())
-                            .overlay(Circle().stroke(
-                                Color.primary.opacity(0.18),
-                                lineWidth: 1))
-                            .accessibilityHidden(true)
+                        MJRIconTile(systemName: "info.circle",
+                                    accent: MJRAccent.gray,
+                                    size: 36)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("MJR Files")
                             Text("File manager + terminal + VPS")
@@ -3457,8 +3463,7 @@ struct SettingsView: View {
 
     func settingRow(_ icon: String, _ color: Color,
                     _ title: String, _ subtitle: String) -> some View {
-        // Mono Ring Opsi F: cincin tipis + glyph monokrom +
-        // titik aksen (color = warna titik, bukan tile gradien).
+        // Tile squircle gradien NeoServer (color = warna tile).
         MJRMenuRow(systemName: icon, accent: color,
                    title: title, subtitle: subtitle)
     }
@@ -4826,7 +4831,7 @@ struct ScriptEditor: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section(header: MJRSectionHeader(title: "Nama", systemName: "tag", accent: MJRAccent.teal)) {
+                Section(header: MJRSectionHeader(title: "Nama", systemName: "tag", accent: MJRAccent.green)) {
                     HStack(spacing: 10) {
                         MJRPlainIcon(systemName: "scroll",
                                      accent: MJRAccent.green)
@@ -5253,7 +5258,7 @@ struct RemotePathPickerView: View {
                 } header: {
                     HStack(spacing: 5) {
                         MJRPlainIcon(systemName: "server.rack",
-                                     accent: MJRAccent.teal, size: 11)
+                                     accent: MJRAccent.green, size: 11)
                         Text("\(profile.name) · \(path)")
                             .font(.caption.monospaced())
                     }
@@ -5560,8 +5565,8 @@ struct ScriptRunView: View {
             if servers.isEmpty {
                 MJREmptyState(
                     title: "Belum ada akun",
-                    systemName: "server.rack",
-                    accent: MJRAccent.teal,
+                    systemName: "internaldrive",
+                    accent: MJRAccent.magenta,
                     message: "Belum ada akun SFTP/VPS. "
                         + "Tambah akun di tab SFTP dulu.")
             }
@@ -6075,7 +6080,7 @@ struct PrivateKeysView: View {
                 MJREmptyState(
                     title: "Belum ada private key",
                     systemName: "key",
-                    accent: MJRAccent.teal,
+                    accent: MJRAccent.green,
                     message: "Ketuk + untuk generate Ed25519 baru "
                         + "atau impor PEM yang sudah ada.")
             }
@@ -6089,13 +6094,13 @@ struct PrivateKeysView: View {
                 } label: {
                     HStack(spacing: 12) {
                         MJRIconTile(systemName: "key",
-                                    accent: MJRAccent.teal, size: 48)
+                                    accent: MJRAccent.green, size: 48)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(key.name).font(.headline)
                             HStack(spacing: 8) {
                                 HStack(spacing: 3) {
                                     MJRPlainIcon(systemName: "key",
-                                                 accent: MJRAccent.teal,
+                                                 accent: MJRAccent.green,
                                                  size: 10)
                                     Text("ED25519 · 256")
                                         .font(.caption2.bold())
@@ -6119,7 +6124,7 @@ struct PrivateKeysView: View {
                             UIPasteboard.general.string = key.publicKey
                         } label: {
                             MJRIconTile(systemName: "doc.on.doc",
-                                        accent: MJRAccent.teal,
+                                        accent: MJRAccent.green,
                                         size: 38)
                         }
                         .buttonStyle(.plain)
@@ -6178,7 +6183,7 @@ struct AddKeyView: View {
                 Section {
                     HStack(spacing: 10) {
                         MJRPlainIcon(systemName: "tag",
-                                     accent: MJRAccent.teal, size: 20)
+                                     accent: MJRAccent.green, size: 20)
                         TextField("mis. muse.ai", text: $name)
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
@@ -6186,13 +6191,13 @@ struct AddKeyView: View {
                 } header: {
                     MJRSectionHeader(title: "Nama",
                                      systemName: "tag",
-                                     accent: MJRAccent.teal)
+                                     accent: MJRAccent.green)
                 }
                 if mode == 1 {
                     Section {
                         HStack(alignment: .top, spacing: 10) {
                             MJRPlainIcon(systemName: "key",
-                                         accent: MJRAccent.teal,
+                                         accent: MJRAccent.green,
                                          size: 20)
                             TextEditor(text: $pem)
                                 .font(.caption.monospaced())
@@ -6203,7 +6208,7 @@ struct AddKeyView: View {
                     } header: {
                         MJRSectionHeader(title: "Private key PEM",
                                          systemName: "key",
-                                         accent: MJRAccent.teal)
+                                         accent: MJRAccent.green)
                     }
                 } else {
                     Section {
@@ -6213,7 +6218,7 @@ struct AddKeyView: View {
                     } header: {
                         MJRSectionHeader(title: "Generate",
                                          systemName: "sparkles",
-                                         accent: MJRAccent.teal)
+                                         accent: MJRAccent.green)
                     }
                 }
             }
@@ -6260,7 +6265,7 @@ struct PrivateKeyDetailView: View {
             Section {
                 HStack(spacing: 14) {
                     MJRIconTile(systemName: "key",
-                                accent: MJRAccent.teal, size: 64)
+                                accent: MJRAccent.green, size: 64)
                     VStack(alignment: .leading, spacing: 6) {
                         Text(key.name).font(.title2.bold())
                         HStack(spacing: 8) {
@@ -6321,7 +6326,7 @@ struct PrivateKeyDetailView: View {
             } header: {
                 MJRSectionHeader(title: "Public Key",
                                  systemName: "key",
-                                 accent: MJRAccent.teal)
+                                 accent: MJRAccent.green)
             }
 
             Section {
@@ -6464,7 +6469,7 @@ struct AddKeyToServersView: View {
                                         selected.contains(profile.id)
                                             ? .green : .secondary)
                                 MJRPlainIcon(systemName: "server.rack",
-                                             accent: MJRAccent.teal,
+                                             accent: MJRAccent.green,
                                              size: 18)
                                 Text(profile.name).foregroundStyle(.primary)
                                 Spacer()
@@ -6479,7 +6484,7 @@ struct AddKeyToServersView: View {
                         title: "Pasang public key + pakai key ini "
                             + "untuk login",
                         systemName: "key",
-                        accent: MJRAccent.teal)
+                        accent: MJRAccent.green)
                 }
                 if done {
                     Text("Terpasang. Server terpilih sekarang login pakai key ini.")
