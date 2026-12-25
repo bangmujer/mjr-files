@@ -10,8 +10,10 @@ import QuickLook
 //
 // Agen OpenAI-compatible dengan alat run_script (dieksekusi
 // lewat Remote(profile target) yang sudah ada (SSH untuk SFTP/VPS,
-// /api/exec untuk Backend). API key hanya di Keychain, tidak pernah
-// ditampilkan ulang penuh atau di-log.
+// /api/exec untuk Backend), atau target lokal di HP sendiri:
+// Local Native (shell Darwin/Safe via AILocalRunner) dan
+// Local Alpine (Alpine i386 emulasi iSH). API key hanya di
+// Keychain, tidak pernah ditampilkan ulang penuh atau di-log.
 
 struct AISkill: Identifiable, Codable, Equatable {
     var id = UUID().uuidString
@@ -58,6 +60,22 @@ struct AIItem: Identifiable, Codable, Equatable {
     // "Eksekutor · model" / "Reviewer · model". Opsional
     // supaya sesi lama tetap terbaca; nil = chat satu model.
     var roleLabel: String? = nil
+    // Environment run_script yang benar-benar menjalankan
+    // kartu ini: nama server, "Local Native · /bin/sh",
+    // "Local Native · Safe", "Local Native · ROOT · …",
+    // atau "Local Alpine". Opsional supaya kartu sesi lama
+    // tetap terbaca; Retry kembali ke environment asal ini.
+    var environment: String? = nil
+}
+
+// Nama tampil target lokal AI ("native"/"alpine"), nil
+// untuk server/nilai tidak dikenal (sesi lama = server).
+func aiLocalTargetName(_ localTarget: String?) -> String? {
+    switch localTarget {
+    case "native": return "Local Native"
+    case "alpine": return "Local Alpine"
+    default: return nil
+    }
 }
 
 // Satu peran Multi Agent. provider kosong = ikut provider+
@@ -171,6 +189,11 @@ struct AIPendingTool: Codable, Equatable {
     var argsJSON: String
     var state: String = "pending"
     var mutating: Bool = true
+    // Environment run_script saat tool diminta model, supaya
+    // resume checkpoint kembali ke target asal walau user
+    // sempat ganti target. Opsional: checkpoint lama nil =
+    // ikut target sesi saat ini.
+    var environment: String? = nil
 }
 
 // Checkpoint loop AI, ditulis persisten tiap langkah: sesudah
@@ -262,6 +285,15 @@ struct AISession: Identifiable, Codable, Equatable {
     // = pakai created.
     var pinned: Bool? = nil
     var updatedAt: Double? = nil
+    // Target run_script chat ini: nil = server (sesi lama /
+    // belum pernah memilih lokal), "native" = Local Native,
+    // "alpine" = Local Alpine. Persisten per chat; memilih
+    // lokal mengabaikan serverId/serverName untuk
+    // run_script (disimpan supaya kembali ke server
+    // memulihkan pilihan lama), memilih server mengosongkan
+    // field ini lagi. AI Root TIDAK di sini: state engine
+    // non-persisten, reset ganti target/chat/restart app.
+    var localTarget: String? = nil
 }
 
 // Angka token HANYA dari field usage resmi respons server.
@@ -1225,6 +1257,13 @@ final class AIChatEngine: ObservableObject {
     // Label peran Multi Agent yang sedang jalan
     // ("Perencana · model"); kosong di mode satu model.
     @Published var activeRoleLabel: String = ""
+    // AI Root Native: hanya target Local Native, default
+    // OFF, TIDAK persisten (tidak masuk AISession).
+    // Menyalakan wajib konfirmasi keras UI per chat/sesi;
+    // ganti target/chat baru/restart app reset OFF
+    // (loadSession/setLocalTarget/setServerTarget).
+    // Approval tool tetap berlaku walau root aktif.
+    @Published var aiRootEnabled = false
 
     // Engine bersama, TIDAK terikat lifecycle view: pindah tab,
     // keluar layar chat, atau masuk background tidak membatalkan
@@ -1265,6 +1304,47 @@ final class AIChatEngine: ObservableObject {
         var config = multiAgent
         config.enabled = on
         setMultiAgent(config)
+    }
+
+    // Target efektif run_script sesi ini dari
+    // session.localTarget (nil/server lama = server).
+    var localTargetName: String? {
+        aiLocalTargetName(session.localTarget)
+    }
+    var isLocalTarget: Bool { localTargetName != nil }
+
+    // Label environment run_script saat ini untuk kartu +
+    // approval + checkpoint.
+    func environmentLabel(server: HostProfile?) -> String {
+        switch session.localTarget {
+        case "native":
+            return aiRootEnabled
+                ? "Local Native · ROOT" : "Local Native"
+        case "alpine":
+            return "Local Alpine"
+        default:
+            return server?.name ?? session.serverName
+        }
+    }
+
+    // Pilih target lokal ("native"/"alpine") atau kembali
+    // server (nil). Ganti target selalu mematikan AI Root.
+    func setLocalTarget(_ target: String?) {
+        if session.localTarget != target {
+            aiRootEnabled = false
+        }
+        session.localTarget = target
+        persist()
+    }
+
+    // Pilih server dari picker: kembali target server,
+    // AI Root reset OFF.
+    func setServerTarget(_ profile: HostProfile) {
+        aiRootEnabled = false
+        session.localTarget = nil
+        session.serverId = profile.id
+        session.serverName = profile.name
+        persist()
     }
 
     // Like/dislike eksklusif per pesan; tap yang sama = batal.
@@ -1476,6 +1556,9 @@ final class AIChatEngine: ObservableObject {
     // supaya loop yang jalan tidak kehilangan sesinya.
     func loadSession(_ picked: AISession) {
         guard !isRunning else { return }
+        // Ganti chat (termasuk chat baru): AI Root reset OFF,
+        // konfirmasi keras berlaku lagi per chat/sesi.
+        aiRootEnabled = false
         session = picked
         streamingText = ""
         streamingReasoning = ""
@@ -1521,11 +1604,13 @@ final class AIChatEngine: ObservableObject {
             guard !isRunning else { return }
             AIStore.sessions = AIStore.sessions
                 .filter { $0.id != id }
+            aiRootEnabled = false
             session = AISession(
                 serverId: session.serverId,
                 serverName: session.serverName,
                 model: AIStore.model,
-                multiAgent: AIStore.multiAgentTemplate)
+                multiAgent: AIStore.multiAgentTemplate,
+                localTarget: session.localTarget)
             streamingText = ""
             streamingReasoning = ""
             persist()
@@ -1571,7 +1656,8 @@ final class AIChatEngine: ObservableObject {
                     + "Lanjutkan untuk konfirmasi dulu.",
                 state: "failed", callId: pending.callId,
                 argsJSON: pending.argsJSON,
-                failureKind: "network"))
+                failureKind: "network",
+                environment: pending.environment))
         }
         persist()
     }
@@ -1703,6 +1789,9 @@ final class AIChatEngine: ObservableObject {
     }
 
     private func systemPrompt(server: HostProfile?) -> String {
+        if isLocalTarget {
+            return localSystemPrompt()
+        }
         var text = """
         Kamu asisten server di aplikasi MJR Files. Target server: \
         \(server?.name ?? "-") (\(server?.detail ?? "-")). Kamu punya \
@@ -1765,6 +1854,93 @@ final class AIChatEngine: ObservableObject {
         return text
     }
 
+    // System prompt target lokal: environment disebut apa
+    // adanya supaya model tidak mengarang kemampuan server.
+    private func localSystemPrompt() -> String {
+        let environment: String
+        if session.localTarget == "alpine" {
+            environment = "Local Alpine: Alpine Linux i386 "
+                + "diemulasi iSH di HP user. apk memasang paket "
+                + "Alpine i386 beneran; binary ARM/x86_64 tidak "
+                + "jalan. uid 0 di sini root EMULASI, bukan root "
+                + "iOS, dan tidak bisa menyentuh sistem iPhone. "
+                + "Folder bersama /mnt/mjr = Documents/MJR Files "
+                + "di HP; tiap run_script mulai di /mnt/mjr "
+                + "sebagai subshell sh (cd/env tidak persisten "
+                + "antar panggilan). Lampiran user ada di "
+                + "/mnt/mjr/AI/attachments/."
+        } else if aiRootEnabled {
+            environment = "Local Native dengan AI ROOT AKTIF: "
+                + "shell Darwin iOS di HP user jalan sebagai "
+                + "root (uid 0 terverifikasi persona-mgmt) "
+                + "karena user menyalakan AI Root untuk chat "
+                + "ini. Root bisa menghapus/merusak sistem: "
+                + "hati-hati ekstra, jangan perintah destruktif "
+                + "tanpa diminta eksplisit. cwd awal "
+                + "Documents/MJR Files, tiap run_script "
+                + "one-shot (cd/env tidak persisten). Lampiran "
+                + "user ada di Documents/MJR Files/AI/"
+                + "attachments/."
+        } else {
+            environment = "Local Native: shell Darwin iOS di "
+                + "HP user hasil probe runtime (kandidat "
+                + "/var/jb/bin/sh, /bin/sh, /bin/zsh) sebagai "
+                + "user mobile, cwd Documents/MJR Files, tiap "
+                + "run_script one-shot (cd/env tidak "
+                + "persisten). Bila spawn shell ditolak "
+                + "sandbox, run_script jatuh ke Safe interpreter "
+                + "in-process yang dikurung di Documents/MJR "
+                + "Files (perintah dasar ls/cat/grep/pipe/"
+                + "redirect, dilabeli Safe di output) — baca "
+                + "label environment hasil tool sebelum "
+                + "menyimpulkan kemampuan. Root HANYA bila AI "
+                + "Root aktif (sekarang OFF); jangan klaim root, "
+                + "jangan sudo (password interaktif tidak "
+                + "dipakai untuk AI). Lampiran user ada di "
+                + "Documents/MJR Files/AI/attachments/."
+        }
+        var text = "Kamu asisten di aplikasi MJR Files. "
+            + "Target run_script: " + environment + " "
+            + "Kamu punya alat run_script untuk menjalankan "
+            + "perintah shell non-interaktif di environment "
+            + "itu (stdin tertutup, batas 300 detik; jangan "
+            + "perintah yang menunggu input/password/editor/"
+            + "pager, jangan exit), alat save_file untuk "
+            + "menulis file teks ke Files di HP user (folder "
+            + "MJR Files/AI), alat save_script untuk menyimpan "
+            + "script ke menu Script app (tidak auto-run), "
+            + "plus alat browser web_search/web_fetch/"
+            + "browser_action dari HP untuk info terkini. "
+            + "Alat panel server (cpanel/directadmin/plesk/"
+            + "cloudflare) TIDAK jalan di target lokal. Pakai "
+            + "alat untuk memeriksa dan mengerjakan "
+            + "permintaan user, jangan mengarang isi file "
+            + "atau hasil perintah. Jawab dalam bahasa yang "
+            + "dipakai user, ringkas dan jelas. Jangan "
+            + "menulis reasoning/monolog internal di jawaban "
+            + "akhir."
+        if AIStore.frugalCommands {
+            text += "\n\nHemat token: selalu batasi output "
+                + "perintah. Pakai head/tail/grep -n/wc -l/"
+                + "sed -n rentang baris, cek ukuran/jumlah "
+                + "baris dulu sebelum membaca isi. Hindari cat "
+                + "file besar dan dump direktori utuh. Bila "
+                + "output ditandai dipotong, minta potongan "
+                + "spesifik berikutnya."
+        }
+        let active = activeSkills
+        if !active.isEmpty {
+            text += "\n\nSkills aktif:\n" + active
+                .map { "- \($0.name): \($0.instruction)" }
+                .joined(separator: "\n")
+        }
+        if planMode {
+            text += "\n\nMode Plan: susun rencana langkah "
+                + "saja, jangan menjalankan alat apa pun."
+        }
+        return text
+    }
+
     func send(_ rawText: String,
               attachments: [AIUploadedAttachment] = [],
               server: HostProfile?) {
@@ -1774,12 +1950,19 @@ final class AIChatEngine: ObservableObject {
         if session.items.isEmpty {
             session.title = String(text.prefix(48))
         }
-        session.serverId = server?.id ?? ""
-        session.serverName = server?.name ?? ""
+        // Target lokal: server diabaikan untuk run_script,
+        // pilihan server lama disimpan apa adanya supaya
+        // kembali ke server memulihkannya.
+        if !isLocalTarget {
+            session.serverId = server?.id ?? ""
+            session.serverName = server?.name ?? ""
+        }
         session.model = AIStore.model
         var display = text
         if !attachments.isEmpty {
-            display += "\n\nLampiran di AI workdir:"
+            display += isLocalTarget
+                ? "\n\nLampiran lokal:"
+                : "\n\nLampiran di AI workdir:"
             for att in attachments {
                 display += "\n- \(att.path)"
             }
@@ -2006,7 +2189,8 @@ final class AIChatEngine: ObservableObject {
                     tool: pending.tool, script: pending.detail,
                     serverName: pending.tool == "save_file"
                         ? "Files (di HP)"
-                        : (server?.name ?? "-"))
+                        : (pending.environment
+                            ?? environmentLabel(server: server)))
                 let ok = await withCheckedContinuation { cont in
                     rerunContinuation = cont
                 }
@@ -2038,7 +2222,8 @@ final class AIChatEngine: ObservableObject {
                 args: args, server: server,
                 callId: pending.callId,
                 argsJSON: pending.argsJSON,
-                bypassApproval: pending.state != "pending")
+                bypassApproval: pending.state != "pending",
+                originEnvironment: pending.environment)
             if Task.isCancelled {
                 // Stop di tengah tool: kartu + pending unknown
                 // disimpan, Lanjutkan akan minta konfirmasi.
@@ -2395,7 +2580,10 @@ final class AIChatEngine: ObservableObject {
                     callId: callId, tool: toolName,
                     detail: toolDetail(toolName, args: args),
                     argsJSON: argsText, state: "pending",
-                    mutating: toolIsMutating(toolName, args: args))
+                    mutating: toolIsMutating(toolName, args: args),
+                    environment: toolName == "run_script"
+                        ? environmentLabel(server: server)
+                        : nil)
             }
             let signature = pending
                 .map { $0.tool + "|" + $0.argsJSON }
@@ -2552,11 +2740,31 @@ final class AIChatEngine: ObservableObject {
         }.joined(separator: "\n---\n")
     }
 
+    private func plannerTargetText(server: HostProfile?)
+        -> String {
+        guard let name = localTargetName else {
+            return "Target server: \(server?.name ?? "-") "
+                + "(\(server?.detail ?? "-")). "
+        }
+        var text = "Target run_script: " + name + " di HP user"
+        if session.localTarget == "native" && aiRootEnabled {
+            text += " dengan AI ROOT AKTIF (uid 0)"
+        }
+        if session.localTarget == "alpine" {
+            text += " (Alpine i386 emulasi, apk, /mnt/mjr "
+                + "bersama, root emulasi bukan root iOS)"
+        } else {
+            text += " (shell Darwin/Safe dikurung "
+                + "Documents/MJR Files bila sandbox)"
+        }
+        return text + ", non-interaktif. "
+    }
+
     private func plannerSystemPrompt(server: HostProfile?)
         -> String {
         "Kamu Perencana dalam mode Multi Agent MJR Files. "
-            + "Target server: \(server?.name ?? "-") "
-            + "(\(server?.detail ?? "-")). Tugasmu HANYA menyusun "
+            + plannerTargetText(server: server)
+            + "Tugasmu HANYA menyusun "
             + "rencana langkah bernomor yang ringkas (maks 8 "
             + "langkah) untuk Eksekutor yang punya tool "
             + "run_script, save_file, save_script, web_search, "
@@ -3150,7 +3358,8 @@ final class AIChatEngine: ObservableObject {
                 tool: tool, script: detail, args: args,
                 server: server, callId: callId,
                 argsJSON: argsJSON, bypassApproval: true,
-                existingItem: item)
+                existingItem: item,
+                originEnvironment: item.environment)
             if let i = self.session.items.firstIndex(
                 where: { $0.id == itemId }) {
                 self.session.items[i] = result
@@ -3195,13 +3404,115 @@ final class AIChatEngine: ObservableObject {
         }
     }
 
+    private func requireServerTarget(_ tool: String) throws {
+        if let name = localTargetName {
+            throw RemoteError.message(
+                "Alat \(tool) hanya untuk target server; "
+                + "target chat ini \(name) di HP. Ganti target "
+                + "ke server dari chip composer bila mau "
+                + "mengelola panel.")
+        }
+    }
+
+    // Hasil run_script seragam server/lokal.
+    private struct ScriptCapture {
+        var displayText: String
+        var exitCode: Int?
+        var environment: String?
+    }
+
+    // Routing run_script. originEnvironment (kartu retry /
+    // checkpoint) menang atas target sesi saat ini supaya
+    // retry kembali ke environment asal; nil = target
+    // efektif sesi. Root asal tapi AI Root sekarang OFF =
+    // error jujur, tidak jalan mobile diam-diam.
+    private func runScriptCaptured(
+        script: String, server: HostProfile?,
+        originEnvironment: String?) async throws -> ScriptCapture {
+        if let origin = originEnvironment, !origin.isEmpty {
+            if origin.hasPrefix("Local Alpine") {
+                let result = try await AILocalRunner
+                    .runAlpine(script: script)
+                return ScriptCapture(
+                    displayText: result.displayText,
+                    exitCode: result.exitCode,
+                    environment: result.environment)
+            }
+            if origin.hasPrefix("Local Native") {
+                let wantsRoot = origin.contains("ROOT")
+                if wantsRoot && !aiRootEnabled {
+                    throw RemoteError.message(
+                        "Kartu ini asalnya jalan dengan AI ROOT, "
+                        + "tapi AI Root sekarang OFF (reset ganti "
+                        + "target/chat/restart). Aktifkan AI Root "
+                        + "lagi dari picker target (konfirmasi "
+                        + "keras) untuk retry sebagai root; "
+                        + "script tidak dijalankan sebagai "
+                        + "mobile diam-diam.")
+                }
+                let result = try await AILocalRunner.runNative(
+                    script: script, root: wantsRoot)
+                return ScriptCapture(
+                    displayText: result.displayText,
+                    exitCode: result.exitCode,
+                    environment: result.environment)
+            }
+            // Environment asal = nama server.
+            guard let server, server.name == origin else {
+                throw RemoteError.message(
+                    "Kartu ini asalnya jalan di server "
+                    + "\(origin), tapi server target saat ini "
+                    + "\(server?.name ?? "belum dipilih"). Pilih "
+                    + "server \(origin) dari chip composer "
+                    + "untuk retry ke environment asal.")
+            }
+            let captured = try await Remote(profile: server)
+                .execRemoteCaptured(script)
+            return ScriptCapture(
+                displayText: captured.displayText,
+                exitCode: captured.exitCode,
+                environment: server.name)
+        }
+        switch session.localTarget {
+        case "native":
+            let result = try await AILocalRunner.runNative(
+                script: script, root: aiRootEnabled)
+            return ScriptCapture(
+                displayText: result.displayText,
+                exitCode: result.exitCode,
+                environment: result.environment)
+        case "alpine":
+            let result = try await AILocalRunner
+                .runAlpine(script: script)
+            return ScriptCapture(
+                displayText: result.displayText,
+                exitCode: result.exitCode,
+                environment: result.environment)
+        default:
+            guard let server else {
+                throw RemoteError.message(
+                    "Belum ada server target. Pilih server "
+                    + "atau Local Native/Local Alpine dari "
+                    + "chip di bawah composer.")
+            }
+            let captured = try await Remote(profile: server)
+                .execRemoteCaptured(script)
+            return ScriptCapture(
+                displayText: captured.displayText,
+                exitCode: captured.exitCode,
+                environment: server.name)
+        }
+    }
+
     private func execute(tool: String, script: String,
                          args: [String: Any] = [:],
                          server: HostProfile?,
                          callId: String = "",
                          argsJSON: String = "{}",
                          bypassApproval: Bool = false,
-                         existingItem: AIItem? = nil) async -> AIItem {
+                         existingItem: AIItem? = nil,
+                         originEnvironment: String? = nil)
+        async -> AIItem {
         var item = existingItem ?? AIItem(
             kind: "tool", tool: tool, script: script,
             callId: callId.isEmpty ? nil : callId,
@@ -3211,6 +3522,13 @@ final class AIChatEngine: ObservableObject {
         // mulai) tidak boleh bocor ke hasil baru.
         item.exitCode = nil
         item.startedAt = nil
+        // Environment kartu/approval: run_script memakai
+        // environment asal (retry/checkpoint) bila ada,
+        // selain itu target efektif sesi saat ini.
+        if tool == "run_script" {
+            item.environment = originEnvironment
+                ?? environmentLabel(server: server)
+        }
         liveTool = item
         if !bypassApproval && AIStore.approvalMode != "auto"
             && !AIStore.alwaysAllowedTools.contains(tool) {
@@ -3222,7 +3540,10 @@ final class AIChatEngine: ObservableObject {
                     ? "Browser (dari HP)"
                     : tool == "save_file" ? "Files (di HP)"
                     : tool == "save_script" ? "Menu Script"
-                    : (server?.name ?? "-"))
+                    : tool == "run_script"
+                        ? (item.environment
+                            ?? environmentLabel(server: server))
+                        : (server?.name ?? "-"))
             let ok = await withCheckedContinuation { cont in
                 approvalContinuation = cont
             }
@@ -3256,11 +3577,13 @@ final class AIChatEngine: ObservableObject {
                     .perform(args)
                 item.state = "done"
             case "cpanel_action":
+                try requireServerTarget(tool)
                 item.output = try await aiCPanelAction(
                     profile: server, args: args)
                 item.state = "done"
             case "directadmin_action", "plesk_action",
                  "cloudflare_action":
+                try requireServerTarget(tool)
                 item.output = try await aiPanelAction(
                     tool: tool, profile: server, args: args)
                 item.state = "done"
@@ -3294,13 +3617,15 @@ final class AIChatEngine: ObservableObject {
                     + " · id \(saved.id). Tidak dijalankan."
                 item.state = "done"
             default:
-                guard let server else {
-                    throw RemoteError.message(
-                        "Belum ada server target. Pilih server dari "
-                        + "chip di bawah composer (profil SFTP/Backend).")
+                // run_script: routing per environment asal
+                // (retry/checkpoint) atau target efektif sesi.
+                // Server existing Remote; lokal AILocalRunner.
+                let captured = try await runScriptCaptured(
+                    script: script, server: server,
+                    originEnvironment: originEnvironment)
+                if let environment = captured.environment {
+                    item.environment = environment
                 }
-                let captured = try await Remote(profile: server)
-                    .execRemoteCaptured(script)
                 // Output + marker [exit N] ke model persis
                 // seperti sebelumnya; exit code asli juga
                 // disimpan terpisah untuk chip. Nonzero =
@@ -3368,6 +3693,8 @@ final class AIChatEngine: ObservableObject {
             + "\(session.historyJSON.last?.count ?? 0)-"
             + "\(AIStore.toolOutputLimit)-\(AIStore.historyLimit)-"
             + "\(AIStore.frugalCommands)-\(server?.id ?? "")"
+            + "-\(session.localTarget ?? "server")"
+            + "-\(aiRootEnabled)"
         if key == estimateCacheKey { return estimateCacheValue }
         let value = aiNextRequestChars(
             historyJSON: session.historyJSON,
@@ -4060,6 +4387,41 @@ func aiWebFetchPlain(_ rawURL: String) async throws -> String {
 
 // MARK: - Layar AI Chat
 
+// Posisi sentinel pesan terbawah di ruang koordinat
+// scroll pesan (fallback iOS 17 untuk tombol lompat bawah).
+struct AIBottomSentinelKey: PreferenceKey {
+    static var defaultValue: CGFloat? = nil
+    static func reduce(value: inout CGFloat?,
+                       nextValue: () -> CGFloat?) {
+        value = nextValue() ?? value
+    }
+}
+
+// Jarak dari bawah isi scroll: iOS 18+ geometri scroll
+// asli; iOS 17 sentinel preference di atas yang bekerja.
+struct AIMessageScrollTracker: ViewModifier {
+    let onDistance: (CGFloat) -> Void
+    let onInteracting: (Bool) -> Void
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content
+                .onScrollPhaseChange { _, phase in
+                    onInteracting(phase == .interacting
+                                  || phase == .decelerating)
+                }
+                .onScrollGeometryChange(
+                    for: CGFloat.self) { geometry in
+                    geometry.contentSize.height
+                        - geometry.visibleRect.maxY
+                } action: { _, distance in
+                    onDistance(distance)
+                }
+        } else {
+            content
+        }
+    }
+}
+
 struct AIChatView: View {
     @Environment(\.colorScheme) var colorScheme
     @EnvironmentObject var store: Store
@@ -4095,6 +4457,20 @@ struct AIChatView: View {
     @State var editTarget: AIEditTarget? = nil
     // Banner chat panjang ditutup per sesi, tidak memaksa.
     @State var longBannerDismissedFor: String = ""
+    // AI Root: konfirmasi keras per chat/sesi (id sesi yang
+    // sudah konfirmasi di proses app ini).
+    @State var showAIRootConfirm = false
+    @State var aiRootConfirmedSessionId: String = ""
+    // Tombol lompat ke bawah: posisi scroll + badge pesan
+    // baru sejak meninggalkan bawah.
+    @State var isNearBottom = false
+    // Fase scroll user (iOS 18+): membedakan user scroll
+    // naik dari konten yang tumbuh saat streaming, supaya
+    // pertumbuhan konten tidak dianggap meninggalkan bawah.
+    // Default true = fallback iOS 17 perilaku sentinel.
+    @State var userScrolling = true
+    @State var newBelowCount = 0
+    @State var lastItemCount = 0
 
     init() {
         _serverId = State(
@@ -4104,6 +4480,92 @@ struct AIChatView: View {
     var server: HostProfile? {
         store.profiles.first { $0.id == serverId }
             ?? store.profiles.first
+    }
+
+    // Nama target efektif untuk header/chip/sidebar:
+    // lokal menang atas server yang sedang diabaikan.
+    private var targetName: String {
+        engine.localTargetName
+            ?? server?.name ?? "Belum ada server"
+    }
+    private var targetIcon: String {
+        switch engine.session.localTarget {
+        case "native": return "iphone"
+        case "alpine": return "shippingbox"
+        default: return "server.rack"
+        }
+    }
+    private var aiRootActive: Bool {
+        engine.session.localTarget == "native"
+            && engine.aiRootEnabled
+    }
+
+    // Toggle AI Root hanya target native; menyalakan wajib
+    // konfirmasi keras sekali per chat/sesi.
+    private var aiRootBinding: Binding<Bool> {
+        Binding(
+            get: { engine.aiRootEnabled },
+            set: { on in
+                if on {
+                    if aiRootConfirmedSessionId
+                        == engine.session.id {
+                        engine.aiRootEnabled = true
+                    } else {
+                        showAIRootConfirm = true
+                    }
+                } else {
+                    engine.aiRootEnabled = false
+                }
+            })
+    }
+
+    // Isi menu picker target (chip composer + popup header):
+    // Local Native, Local Alpine, server-server, dan toggle
+    // AI Root hanya saat target native. Diekstrak supaya
+    // closure Menu tidak kompleks.
+    @ViewBuilder
+    private var targetMenuItems: some View {
+        Button {
+            engine.setLocalTarget("native")
+        } label: {
+            Label("Local Native (di HP)",
+                  systemImage: engine.session.localTarget
+                      == "native" ? "checkmark" : "iphone")
+        }
+        Button {
+            engine.setLocalTarget("alpine")
+        } label: {
+            Label("Local Alpine (di HP)",
+                  systemImage: engine.session.localTarget
+                      == "alpine" ? "checkmark" : "shippingbox")
+        }
+        if engine.session.localTarget == "native" {
+            Toggle(isOn: aiRootBinding) {
+                Label("AI Root (uid 0)",
+                      systemImage: "exclamationmark.shield")
+            }
+            Text("AI Root default OFF, tidak persisten, "
+                 + "reset ganti target/chat/restart app. "
+                 + "Approval tool tetap berlaku.")
+        }
+        Divider()
+        ForEach(store.profiles) { profile in
+            Button {
+                serverId = profile.id
+                engine.setServerTarget(profile)
+            } label: {
+                Label(
+                    profile.name,
+                    systemImage: engine.session.localTarget
+                            == nil && profile.id == server?.id
+                        ? "checkmark"
+                        : mjrProfileIconSpec(profile.type)
+                            .symbol)
+            }
+        }
+        if store.profiles.isEmpty {
+            Text("Belum ada profil server")
+        }
     }
 
     private var sidebarAnimation: Animation? {
@@ -4226,6 +4688,24 @@ struct AIChatView: View {
             set: { if !$0 { attachError = "" } })) {
             Button("OK", role: .cancel) { attachError = "" }
         } message: { Text(attachError) }
+        .alert("Aktifkan AI Root?", isPresented: $showAIRootConfirm) {
+            Button("Batal", role: .cancel) {}
+            Button("Aktifkan AI Root", role: .destructive) {
+                aiRootConfirmedSessionId = engine.session.id
+                engine.aiRootEnabled = true
+            }
+        } message: {
+            Text("AI akan menjalankan run_script Local Native "
+                 + "sebagai root (uid 0 terverifikasi persona) "
+                 + "untuk chat ini. Root bisa menghapus dan "
+                 + "merusak sistem, dan perintah yang sudah "
+                 + "jalan tidak bisa dibatalkan. Approval tool "
+                 + "tetap berlaku. AI Root tidak persisten: "
+                 + "ganti target/chat atau restart app "
+                 + "mematikannya. Sudo berpassword tidak "
+                 + "dipakai; bila persona gagal, script root "
+                 + "tidak jalan sebagai mobile.")
+        }
         .sheet(isPresented: $showModelSettings) {
             AIModelSettingsView(modelName: $modelName)
         }
@@ -4352,8 +4832,7 @@ struct AIChatView: View {
                             showHistory = false
                         }
                     },
-                    targetName: server?.name
-                        ?? "Belum ada server",
+                    targetName: targetName,
                     onOpenSettings: {
                         withAnimation(sidebarAnimation) {
                             showHistory = false
@@ -4430,14 +4909,24 @@ struct AIChatView: View {
                     .truncationMode(.middle)
                     .minimumScaleFactor(0.85)
                 HStack(spacing: 4) {
-                    Circle().fill(Color.green)
+                    Circle().fill(aiRootActive
+                                  ? Color.red : Color.green)
                         .frame(width: 7, height: 7)
-                    Text(server?.name ?? "Belum ada server")
+                    Text(targetName)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .minimumScaleFactor(0.85)
+                    if aiRootActive {
+                        Text("ROOT AI")
+                            .font(.caption2.bold())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(Capsule()
+                                .fill(Color.red))
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -4446,9 +4935,9 @@ struct AIChatView: View {
         .buttonStyle(.plain)
         .layoutPriority(1)
         .accessibilityLabel(
-            "Model \(modelName), target "
-                + "\(server?.name ?? "belum ada server"). "
-                + "Ketuk untuk ganti model.")
+            "Model \(modelName), target \(targetName)"
+                + (aiRootActive ? ", AI Root aktif" : "")
+                + ". Ketuk untuk ganti model/target.")
     }
 
     // Multi Agent: tombol lingkaran ikon orang saja (pill
@@ -4542,11 +5031,14 @@ struct AIChatView: View {
         engine.stop()
         // Chat baru mengikuti Multi Agent terakhir yang
         // diatur (toggle + peran); belum pernah diatur = OFF.
+        // Chat baru mengikuti target saat ini (server atau
+        // lokal); AI Root tetap reset OFF di loadSession.
         engine.loadSession(AISession(
             serverId: server?.id ?? "",
             serverName: server?.name ?? "",
             model: AIStore.model,
-            multiAgent: AIStore.multiAgentTemplate))
+            multiAgent: AIStore.multiAgentTemplate,
+            localTarget: engine.session.localTarget))
     }
 
     private var lastAssistantIndex: Int? {
@@ -4615,81 +5107,251 @@ struct AIChatView: View {
                           actionsEnabled: !engine.isRunning)
     }
 
-    private var messages: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
-                    if engine.session.items.isEmpty && !engine.isRunning {
-                        MJREmptyState(
-                            title: "Mulai chat",
-                            systemName: "sparkles",
-                            accent: MJRAccent.purple,
-                            message: "Tanya apa saja tentang "
-                                + "\(server?.name ?? "server") — AI bisa "
-                                + "menjalankan perintah lewat "
-                                + "SFTP/Backend dengan persetujuanmu.")
-                    }
-                    ForEach(Array(engine.session.items.enumerated()),
-                            id: \.element.id) { pair in
-                        itemRow(offset: pair.offset, item: pair.element)
-                    }
-                    if let live = engine.liveTool {
-                        AIToolCard(item: live,
-                                   liveState: engine.liveToolState)
-                    }
-                    if !engine.streamingReasoning.isEmpty {
-                        AIReasoningView(
-                            text: engine.streamingReasoning,
-                            duration: 0, live: true)
-                    }
-                    if !engine.streamingText.isEmpty {
-                        VStack(alignment: .leading, spacing: 6) {
-                            if !engine.activeRoleLabel.isEmpty {
-                                AIRoleLabelView(
-                                    label: engine.activeRoleLabel)
-                            }
-                            AIMarkdownView(
-                                text: engine.streamingText)
-                        }
-                    }
-                    if engine.thinking
-                        && engine.streamingText.isEmpty
-                        && engine.streamingReasoning.isEmpty {
-                        HStack(spacing: 6) {
-                            MJRPlainIcon(systemName: "sparkles",
-                                         accent: MJRAccent.purple,
-                                         size: 14)
-                            ForEach(0..<3, id: \.self) { _ in
-                                Circle()
-                                    .fill(Color.primary.opacity(0.55))
-                                    .frame(width: 7, height: 7)
-                            }
-                            Text(engine.activeRoleLabel.isEmpty
-                                ? "Thinking..."
-                                : engine.activeRoleLabel
-                                    + " berpikir...")
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.vertical, 4)
-                    }
-                    Color.clear.frame(height: 1).id("ai-bottom")
+    private var emptyStateMessage: String {
+        switch engine.session.localTarget {
+        case "native":
+            return "Tanya apa saja tentang HP ini — AI bisa "
+                + "menjalankan perintah Local Native (shell "
+                + "Darwin/Safe) dengan persetujuanmu."
+        case "alpine":
+            return "Tanya apa saja tentang Alpine di HP ini "
+                + "— AI bisa menjalankan perintah Alpine "
+                + "i386 (apk, /mnt/mjr) dengan "
+                + "persetujuanmu."
+        default:
+            return "Tanya apa saja tentang "
+                + "\(server?.name ?? "server") — AI bisa "
+                + "menjalankan perintah lewat SFTP/Backend "
+                + "dengan persetujuanmu."
+        }
+    }
+
+    // Jarak sentinel bawah dari dasar viewport (iOS 17
+    // fallback; iOS 18+ memakai onScrollGeometryChange).
+    private func updateScrollDistance(_ distance: CGFloat) {
+        // Histeresis: dekat bawah <=80pt dianggap di bawah
+        // (badge reset), tombol muncul sesudah >160pt.
+        if distance <= 80 {
+            if !isNearBottom { isNearBottom = true }
+            if newBelowCount != 0 { newBelowCount = 0 }
+        } else if distance > 160, isNearBottom,
+                  userScrolling || !engine.isRunning {
+            isNearBottom = false
+        }
+    }
+
+    private func scrollToBottom(_ proxy: ScrollViewProxy,
+                                animated: Bool) {
+        if animated && !reduceMotion {
+            withAnimation(.easeInOut(duration: 0.3)) {
+                proxy.scrollTo("ai-bottom", anchor: .bottom)
+            }
+        } else {
+            proxy.scrollTo("ai-bottom", anchor: .bottom)
+        }
+    }
+
+    // Tombol melayang lompat ke pesan terbawah: lingkaran
+    // kaca konsisten header, di atas composer (overlay
+    // area pesan, tidak menutup chip Hemat Token/kirim),
+    // badge jumlah pesan baru sejak meninggalkan bawah.
+    private func jumpToBottomButton(_ proxy: ScrollViewProxy)
+        -> some View {
+        Button {
+            newBelowCount = 0
+            isNearBottom = true
+            scrollToBottom(proxy, animated: true)
+        } label: {
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: "arrow.down")
+                    .font(.headline.weight(.semibold))
+                    .foregroundStyle(Color.primary)
+                    .frame(width: 44, height: 44)
+                    .background(.ultraThinMaterial, in: Circle())
+                    .overlay(Circle().stroke(
+                        Color.primary.opacity(0.12), lineWidth: 1))
+                    .shadow(color: Color.black.opacity(0.12),
+                            radius: 10, x: 0, y: 4)
+                if newBelowCount > 0 {
+                    Text(newBelowCount > 99
+                         ? "99+" : "\(newBelowCount)")
+                        .font(.caption2.bold())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Color.red))
+                        .offset(x: 6, y: -6)
                 }
-                .padding(14)
             }
-            .tabBarScrollReporter()
-            .scrollDismissesKeyboard(.interactively)
-            .dismissKeyboardOnEmptyTap()
-            .onChange(of: engine.session.items.count) { _ in
-                withAnimation { proxy.scrollTo("ai-bottom", anchor: .bottom) }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Ke pesan terbawah")
+        .accessibilityValue(newBelowCount > 0
+            ? "\(newBelowCount) pesan baru" : "")
+        .transition(reduceMotion
+            ? .opacity
+            : .opacity.combined(
+                with: .scale(scale: 0.85,
+                             anchor: .bottomTrailing)))
+    }
+
+    private var messages: some View {
+        GeometryReader { viewport in
+            ScrollViewReader { proxy in
+                ZStack(alignment: .bottomTrailing) {
+                    messagesScroll(proxy: proxy,
+                                   viewportHeight:
+                                       viewport.size.height)
+                    if !isNearBottom
+                        && !engine.session.items.isEmpty {
+                        jumpToBottomButton(proxy)
+                            .padding(.trailing, 16)
+                            .padding(.bottom, 12)
+                    }
+                }
+                .animation(reduceMotion
+                           ? nil
+                           : .easeInOut(duration: 0.2),
+                           value: isNearBottom)
             }
-            .onChange(of: engine.thinking) { _ in
-                withAnimation { proxy.scrollTo("ai-bottom", anchor: .bottom) }
+        }
+    }
+
+    private func messagesScroll(proxy: ScrollViewProxy,
+                                viewportHeight: CGFloat)
+        -> some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 10) {
+                if engine.session.items.isEmpty
+                    && !engine.isRunning {
+                    MJREmptyState(
+                        title: "Mulai chat",
+                        systemName: "sparkles",
+                        accent: MJRAccent.purple,
+                        message: emptyStateMessage)
+                }
+                ForEach(Array(engine.session.items.enumerated()),
+                        id: \.element.id) { pair in
+                    itemRow(offset: pair.offset,
+                            item: pair.element)
+                }
+                if let live = engine.liveTool {
+                    AIToolCard(item: live,
+                               liveState: engine.liveToolState)
+                }
+                if !engine.streamingReasoning.isEmpty {
+                    AIReasoningView(
+                        text: engine.streamingReasoning,
+                        duration: 0, live: true)
+                }
+                if !engine.streamingText.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if !engine.activeRoleLabel.isEmpty {
+                            AIRoleLabelView(
+                                label: engine.activeRoleLabel)
+                        }
+                        AIMarkdownView(
+                            text: engine.streamingText)
+                    }
+                }
+                if engine.thinking
+                    && engine.streamingText.isEmpty
+                    && engine.streamingReasoning.isEmpty {
+                    HStack(spacing: 6) {
+                        MJRPlainIcon(systemName: "sparkles",
+                                     accent: MJRAccent.purple,
+                                     size: 14)
+                        ForEach(0..<3, id: \.self) { _ in
+                            Circle()
+                                .fill(Color.primary.opacity(0.55))
+                                .frame(width: 7, height: 7)
+                        }
+                        Text(engine.activeRoleLabel.isEmpty
+                            ? "Thinking..."
+                            : engine.activeRoleLabel
+                                + " berpikir...")
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 4)
+                }
+                Color.clear.frame(height: 1).id("ai-bottom")
+                    .background(GeometryReader { geo in
+                        Color.clear.preference(
+                            key: AIBottomSentinelKey.self,
+                            value: geo.frame(
+                                in: .named("aiMessagesScroll"))
+                                .minY)
+                    })
             }
-            .onChange(of: engine.streamingText) { _ in
-                proxy.scrollTo("ai-bottom", anchor: .bottom)
+            .padding(14)
+        }
+        .coordinateSpace(name: "aiMessagesScroll")
+        .modifier(AIMessageScrollTracker(
+            onDistance: updateScrollDistance,
+            onInteracting: { userScrolling = $0 }))
+        .onPreferenceChange(AIBottomSentinelKey.self) { minY in
+            if let minY {
+                updateScrollDistance(minY - viewportHeight)
             }
-            .onChange(of: engine.streamingReasoning) { _ in
-                proxy.scrollTo("ai-bottom", anchor: .bottom)
+        }
+        .tabBarScrollReporter()
+        .scrollDismissesKeyboard(.interactively)
+        .dismissKeyboardOnEmptyTap()
+        .onAppear {
+            lastItemCount = engine.session.items.count
+        }
+        .onChange(of: engine.session.id) { _, _ in
+            // Ganti chat: mulai dari pesan terbawah, badge
+            // dan status scroll chat lama tidak terbawa.
+            lastItemCount = engine.session.items.count
+            newBelowCount = 0
+            isNearBottom = true
+            DispatchQueue.main.async {
+                scrollToBottom(proxy, animated: false)
+            }
+        }
+        .onChange(of: engine.session.items.count) {
+            _, newCount in
+            let delta = newCount - lastItemCount
+            lastItemCount = newCount
+            guard delta > 0 else {
+                if isNearBottom {
+                    scrollToBottom(proxy, animated: true)
+                }
+                return
+            }
+            // Pesan user sendiri selalu lompat bawah; pesan/
+            // tool baru saat user membaca riwayat di atas
+            // TIDAK memaksa scroll, hanya badge bertambah.
+            // Auto-scroll hanya bila user memang di bawah.
+            if engine.session.items.last?.kind == "user" {
+                newBelowCount = 0
+                isNearBottom = true
+                scrollToBottom(proxy, animated: true)
+            } else if isNearBottom {
+                scrollToBottom(proxy, animated: true)
+            } else {
+                newBelowCount += delta
+            }
+        }
+        .onChange(of: engine.thinking) { _, _ in
+            if isNearBottom {
+                scrollToBottom(proxy, animated: true)
+            }
+        }
+        .onChange(of: engine.liveTool?.id) { _, _ in
+            if isNearBottom {
+                scrollToBottom(proxy, animated: true)
+            }
+        }
+        .onChange(of: engine.streamingText) { _, _ in
+            if isNearBottom {
+                scrollToBottom(proxy, animated: false)
+            }
+        }
+        .onChange(of: engine.streamingReasoning) { _, _ in
+            if isNearBottom {
+                scrollToBottom(proxy, animated: false)
             }
         }
     }
@@ -4864,7 +5526,7 @@ struct AIChatView: View {
                     }
                 }
             }
-            TextField("Ask about \(server?.name ?? "server")...",
+            TextField("Ask about \(targetName)...",
                       text: $input, axis: .vertical)
                 .lineLimit(1...5)
                 .textFieldStyle(.plain)
@@ -4921,26 +5583,21 @@ struct AIChatView: View {
                             active: !engine.activeSkills.isEmpty)
                     }
                     Menu {
-                        ForEach(store.profiles) { profile in
-                            Button {
-                                serverId = profile.id
-                            } label: {
-                                Label(
-                                    profile.name,
-                                    systemImage: profile.id == server?.id
-                                        ? "checkmark"
-                                        : mjrProfileIconSpec(profile.type)
-                                            .symbol)
-                            }
-                        }
-                        if store.profiles.isEmpty {
-                            Text("Belum ada profil server")
-                        }
+                        targetMenuItems
                     } label: {
                         HStack(spacing: 5) {
-                            Image(systemName: "server.rack")
-                            Text(server?.name ?? "Pilih server")
+                            Image(systemName: targetIcon)
+                            Text(targetName)
                                 .lineLimit(1)
+                            if aiRootActive {
+                                Text("ROOT")
+                                    .font(.caption2.bold())
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(Capsule()
+                                        .fill(Color.red))
+                            }
                             Image(systemName: "chevron.down")
                                 .font(.caption2)
                         }
@@ -4951,8 +5608,15 @@ struct AIChatView: View {
                         .background(Capsule()
                             .fill(Color.primary.opacity(0.06)))
                         .overlay(Capsule().stroke(
-                            Color.primary.opacity(0.18), lineWidth: 1))
+                            aiRootActive
+                                ? Color.red.opacity(0.55)
+                                : Color.primary.opacity(0.18),
+                            lineWidth: 1))
                     }
+                    .accessibilityLabel(
+                        "Target \(targetName)"
+                        + (aiRootActive ? ", AI Root aktif" : "")
+                        + ". Ketuk untuk ganti target.")
                     Button { showUsage = true } label: {
                         chipLabel(engine.usage.chipText, icon: "gauge")
                     }
@@ -5061,6 +5725,10 @@ struct AIChatView: View {
             engine.send(text, server: server)
             return
         }
+        if engine.isLocalTarget {
+            submitLocalAttachments(text: text)
+            return
+        }
         guard let server else {
             attachError = "Pilih server target dulu dari chip di bawah "
                 + "composer, lampiran diupload ke AI workdir server itu."
@@ -5094,6 +5762,58 @@ struct AIChatView: View {
             } catch {
                 uploading = false
                 attachError = "Upload lampiran ke AI workdir gagal: "
+                    + error.localizedDescription
+                    + " Lampiran tetap di composer, coba lagi."
+            }
+        }
+    }
+
+    // Lampiran target lokal disimpan di HP
+    // (Documents/MJR Files/AI/attachments), bukan diupload
+    // ke server yang sedang diabaikan. Path yang disebut ke
+    // model sesuai environment: Alpine /mnt/mjr/…,
+    // Native path relatif Documents/MJR Files.
+    private func submitLocalAttachments(text: String) {
+        let pending = attachments
+        uploading = true
+        Task {
+            do {
+                let dir = LocalTerminalPaths.root
+                    .appendingPathComponent("AI", isDirectory: true)
+                    .appendingPathComponent("attachments",
+                                            isDirectory: true)
+                try FileManager.default.createDirectory(
+                    at: dir, withIntermediateDirectories: true)
+                var uploaded: [AIUploadedAttachment] = []
+                for att in pending {
+                    let name = aiWorkdirName(att.name)
+                    let target = aiUniqueFileURL(
+                        dir.appendingPathComponent(name))
+                    try att.data.write(to: target, options: .atomic)
+                    let shownPath = engine.session.localTarget
+                            == "alpine"
+                        ? "/mnt/mjr/AI/attachments/"
+                            + target.lastPathComponent
+                        : "AI/attachments/"
+                            + target.lastPathComponent
+                    var dataURL: String? = nil
+                    if att.kind == "photo" {
+                        dataURL = "data:\(att.mime);base64,"
+                            + att.data.base64EncodedString()
+                    }
+                    uploaded.append(AIUploadedAttachment(
+                        name: target.lastPathComponent,
+                        path: shownPath, kind: att.kind,
+                        imageDataURL: dataURL))
+                }
+                attachments = []
+                input = ""
+                uploading = false
+                engine.send(text, attachments: uploaded,
+                            server: server)
+            } catch {
+                uploading = false
+                attachError = "Simpan lampiran lokal gagal: "
                     + error.localizedDescription
                     + " Lampiran tetap di composer, coba lagi."
             }
@@ -5278,18 +5998,12 @@ struct AIChatView: View {
                 }
                 Section {
                     Menu {
-                        ForEach(store.profiles) { profile in
-                            Button { serverId = profile.id } label: {
-                                Label(
-                                    profile.name,
-                                    systemImage:
-                                        mjrProfileIconSpec(profile.type)
-                                            .symbol)
-                            }
-                        }
+                        targetMenuItems
                     } label: {
-                        Label("Target Server: \(server?.name ?? "-")",
-                              systemImage: "server.rack")
+                        Label("Target: \(targetName)"
+                              + (aiRootActive
+                                  ? " · ROOT AI" : ""),
+                              systemImage: targetIcon)
                     }
                     Button {
                         showModelPopup = false
@@ -6161,6 +6875,30 @@ struct AIToolCard: View {
         .accessibilityLabel(statusText(elapsed: elapsed))
     }
     private var toolName: String { item.tool ?? "run_script" }
+    // Chip environment run_script (server/Local Native/
+    // Safe/ROOT/Local Alpine), diekstrak dari header kartu.
+    @ViewBuilder
+    private var environmentChip: some View {
+        if toolName == "run_script",
+           let environment = item.environment,
+           !environment.isEmpty {
+            let isRoot = environment.contains("ROOT")
+            Text(environment)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(isRoot
+                    ? Color.white
+                    : Color.white.opacity(0.75))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(isRoot
+                    ? Color.red
+                    : Color.white.opacity(0.14)))
+                .accessibilityLabel(
+                    "Environment " + environment)
+        }
+    }
     private var title: String {
         switch toolName {
         case "web_search": return "Browser"
@@ -6244,6 +6982,7 @@ struct AIToolCard: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
+                    environmentChip
                     Spacer(minLength: 6)
                     statusChip
                 }
@@ -6481,6 +7220,8 @@ struct AIHistorySidebar: View {
                         .contains(needle)
                     || session.serverName.lowercased()
                         .contains(needle)
+                    || (aiLocalTargetName(session.localTarget)
+                        ?? "").lowercased().contains(needle)
             }
         // Disematkan di atas dalam grupnya, lalu aktivitas
         // terakhir.

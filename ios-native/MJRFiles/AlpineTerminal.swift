@@ -51,6 +51,11 @@ enum AlpinePaths {
 
 final class AlpineTerminalController: NSObject, ObservableObject,
     SwiftTerm.TerminalViewDelegate {
+    // Satu kernel/sesi emulasi untuk layar Local Terminal
+    // DAN AI Chat target Local Alpine: AI menjalankan
+    // perintah di sesi yang sama yang user lihat, bukan
+    // kernel kedua (iSH hanya boot sekali per proses).
+    static let shared = AlpineTerminalController()
     @Published var status = "Alpine belum dimulai."
     @Published var sessionAlive = false
     @Published var booted = false
@@ -68,12 +73,23 @@ final class AlpineTerminalController: NSObject, ObservableObject,
     private let bridgeQueue = DispatchQueue(
         label: "com.bangmujer.mjrFiles.alpine-bridge")
     private var keepAliveReleaseWork: DispatchWorkItem?
+    // Tap output untuk AI Chat: salinan byte mentah yang
+    // sama dengan yang di-feed ke terminal, supaya runner
+    // AI bisa menangkap hasil + marker selesai tanpa
+    // membaca layar SwiftTerm. Satu run AI pada satu waktu.
+    private let aiTapLock = NSLock()
+    private var aiTap: (([UInt8]) -> Void)?
+    private var aiRunActive = false
 
     var coreAvailable: Bool { mjr_alpine_core_available() }
 
     func feed(_ text: String) { feedBytes(Array(text.utf8)) }
 
     func feedBytes(_ bytes: [UInt8]) {
+        aiTapLock.lock()
+        let tap = aiTap
+        aiTapLock.unlock()
+        tap?(bytes)
         DispatchQueue.main.async {
             if let view = self.view {
                 view.feed(byteArray: ArraySlice(bytes))
@@ -314,6 +330,221 @@ final class AlpineTerminalController: NSObject, ObservableObject,
         BackgroundKeepAlive.shared.release("alpine")
     }
 
+    // MARK: - AI Chat run_script (target Local Alpine)
+    //
+    // Script dikirim base64 satu baris:
+    //   cd /mnt/mjr; echo <b64> | base64 -d | sh;
+    //   echo __MJR_AI_DONE_<uuid>:$?
+    // Subshell sh: `exit`/cd/env di script tidak membunuh
+    // atau mengubah sesi terminal user, stdin pipe =
+    // non-interaktif. Output ditangkap dari tap feedBytes
+    // sampai marker akhir; echo perintah (termasuk wrap
+    // baris terminal), prompt, dan marker dibuang sebisa
+    // mungkin. Core/rootfs belum siap = throw pesan setup
+    // jujur, tidak pindah target diam-diam.
+    func runAIScript(_ script: String) async throws
+        -> (output: String, exitCode: Int) {
+        aiTapLock.lock()
+        if aiRunActive {
+            aiTapLock.unlock()
+            throw RemoteError.message(
+                "Local Alpine sedang menjalankan perintah AI "
+                + "lain; tunggu selesai dulu.")
+        }
+        aiRunActive = true
+        aiTapLock.unlock()
+        defer {
+            aiTapLock.lock()
+            aiRunActive = false
+            aiTap = nil
+            aiTapLock.unlock()
+        }
+        guard coreAvailable else {
+            throw RemoteError.message(
+                "Local Alpine belum siap: core Alpine (iSH) "
+                + "tidak tertanam di build ini. Build CI resmi "
+                + "menanamnya; target tidak dipindah diam-diam "
+                + "— pilih Local Native/server bila mau jalan "
+                + "sekarang.")
+        }
+        try await ensureSessionAliveForAI()
+        let token = UUID().uuidString
+            .replacingOccurrences(of: "-", with: "")
+        let marker = "__MJR_AI_DONE_" + token
+        let encoded = Data(script.utf8).base64EncodedString()
+        let command = "cd /mnt/mjr 2>/dev/null || cd /root; "
+            + "echo " + encoded + " | base64 -d | sh; "
+            + "echo " + marker + ":$?"
+        let capture = AlpineAICapture()
+        aiTapLock.lock()
+        aiTap = { bytes in capture.append(bytes) }
+        aiTapLock.unlock()
+        noteActivity()
+        sendInput(Array((command + "\n").utf8))
+        let deadline = Date().addingTimeInterval(
+            AILocalRunner.timeoutSeconds)
+        while true {
+            let raw = capture.text
+            if let exitCode = Self.parseAIMarker(raw,
+                                                 marker: marker) {
+                return (Self.cleanAIOutput(raw, command: command,
+                                           marker: marker),
+                        exitCode)
+            }
+            if Task.isCancelled {
+                sendCtrlC()
+                throw CancellationError()
+            }
+            if Date() >= deadline {
+                sendCtrlC()
+                let partial = Self.cleanAIOutput(
+                    raw, command: command, marker: marker)
+                throw RemoteError.message(
+                    "Local Alpine timeout "
+                    + "\(Int(AILocalRunner.timeoutSeconds)) "
+                    + "detik, Ctrl-C dikirim ke sesi Alpine. "
+                    + "Output parsial:\n"
+                    + String(partial.suffix(2000)))
+            }
+            if !sessionAlive {
+                // Sesi mati di tengah (mis. user Restart Sesi
+                // / init keluar): marker tidak akan datang.
+                throw RemoteError.message(
+                    "Sesi Local Alpine berakhir di tengah "
+                    + "perintah AI, hasilnya tidak diketahui. "
+                    + status)
+            }
+            do {
+                try await Task.sleep(nanoseconds: 100_000_000)
+            } catch {
+                sendCtrlC()
+                throw CancellationError()
+            }
+        }
+    }
+
+    // Boot bila perlu lalu tunggu sessionAlive. Sesi yang
+    // pernah berakhir sesudah boot dimulai ulang; boot yang
+    // gagal dilaporkan dari status apa adanya.
+    private func ensureSessionAliveForAI() async throws {
+        if sessionAlive { return }
+        if booted {
+            restartSession()
+        } else {
+            startIfNeeded()
+        }
+        let deadline = Date().addingTimeInterval(120)
+        while Date() < deadline {
+            if sessionAlive { return }
+            if Task.isCancelled { throw CancellationError() }
+            let current = status
+            if current.contains("tidak tertanam")
+                || current.contains("gagal") {
+                throw RemoteError.message(
+                    "Local Alpine belum siap: " + current
+                    + " Target tidak dipindah diam-diam.")
+            }
+            try await Task.sleep(nanoseconds: 250_000_000)
+        }
+        throw RemoteError.message(
+            "Local Alpine belum siap: sesi tidak hidup dalam "
+            + "120 detik (status terakhir: " + status + "). "
+            + "Buka Local Terminal segment Alpine untuk "
+            + "melihat/memperbaiki setup-nya; target tidak "
+            + "dipindah diam-diam.")
+    }
+
+    // Marker akhir persis `__MJR_AI_DONE_<uuid>:<exit>`.
+    // Echo perintah hanya berisi `...:$?` (bukan angka),
+    // jadi tidak pernah cocok pola ini.
+    private static func parseAIMarker(_ raw: String,
+                                      marker: String) -> Int? {
+        var search = raw.startIndex
+        while let range = raw.range(of: marker + ":",
+                                    range: search..<raw.endIndex) {
+            var digits = ""
+            var index = range.upperBound
+            if index < raw.endIndex, raw[index] == "-" {
+                digits.append("-")
+                index = raw.index(after: index)
+            }
+            while index < raw.endIndex, raw[index].isNumber {
+                digits.append(raw[index])
+                index = raw.index(after: index)
+            }
+            if digits.count > (digits.hasPrefix("-") ? 1 : 0),
+               let code = Int(digits) {
+                return code
+            }
+            search = range.upperBound
+        }
+        return nil
+    }
+
+    // Bersihkan tangkapan terminal: buang ANSI/CR, echo
+    // perintah (baris utuh maupun potongan wrap-nya adalah
+    // substring perintah yang dikirim), baris marker, dan
+    // prompt Alpine di awal/akhir. Output user yang persis
+    // sama dengan potongan perintah bisa ikut terbuang —
+    // batas tangkapan terminal bersama, disebut di laporan.
+    private static func cleanAIOutput(_ raw: String,
+                                      command: String,
+                                      marker: String) -> String {
+        var text = raw.replacingOccurrences(of: "\r", with: "")
+        if let regex = try? NSRegularExpression(
+            pattern: "\u{1B}\\[0-9;?]*[ -/]*[@-~]") {
+            text = regex.stringByReplacingMatches(
+                in: text,
+                range: NSRange(text.startIndex..., in: text),
+                withTemplate: "")
+        }
+        var lines: [String] = []
+        for rawLine in text.components(separatedBy: "\n") {
+            var line = rawLine
+            // Prompt menempel di depan echo/output pertama.
+            if let hash = line.range(of: "# "),
+               line.distance(from: line.startIndex,
+                             to: hash.lowerBound) <= 40,
+               command.contains(
+                   String(line[hash.upperBound...])
+                       .trimmingCharacters(in: .whitespaces)) {
+                line = String(line[hash.upperBound...])
+            }
+            let trimmed = line.trimmingCharacters(
+                in: .whitespaces)
+            if trimmed.isEmpty { continue }
+            if trimmed.contains(marker) { continue }
+            if trimmed.count >= 6,
+               command.contains(trimmed) { continue }
+            if Self.isAlpinePromptLine(trimmed) { continue }
+            lines.append(line)
+        }
+        while lines.first?.trimmingCharacters(
+            in: .whitespaces).isEmpty == true {
+            lines.removeFirst()
+        }
+        while lines.last?.trimmingCharacters(
+            in: .whitespaces).isEmpty == true {
+            lines.removeLast()
+        }
+        return lines.joined(separator: "\n")
+            + (lines.isEmpty ? "" : "\n")
+    }
+
+    // Prompt busybox Alpine: "~ #", "/mnt/mjr #",
+    // "localhost:~#" dan sejenisnya (satu baris pendek
+    // berakhir #/$ tanpa spasi isi lain).
+    private static func isAlpinePromptLine(_ line: String)
+        -> Bool {
+        guard line.count <= 48,
+              line.hasSuffix("#") || line.hasSuffix("$")
+        else { return false }
+        let body = line.dropLast()
+            .trimmingCharacters(in: .whitespaces)
+        return !body.contains(" ")
+            || body.hasSuffix("~") || body.hasSuffix("/")
+    }
+
     func sendCommand(_ command: String) {
         let trimmed = command.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return }
@@ -378,4 +609,25 @@ final class AlpineTerminalController: NSObject, ObservableObject,
     func iTermContent(source: SwiftTerm.TerminalView,
                       content: ArraySlice<UInt8>) {}
     func bell(source: SwiftTerm.TerminalView) {}
+}
+
+// Buffer tangkapan output AI Alpine, ditulis dari thread
+// callback bridge dan dibaca polling runner.
+private final class AlpineAICapture: @unchecked Sendable {
+    private let lock = NSLock()
+    private var buffer = ""
+    func append(_ bytes: [UInt8]) {
+        lock.lock()
+        buffer += String(decoding: bytes, as: UTF8.self)
+        // Jaga buffer tetap terbatas untuk output raksasa;
+        // marker akhir selalu di ekor.
+        if buffer.count > 2_000_000 {
+            buffer = String(buffer.suffix(1_500_000))
+        }
+        lock.unlock()
+    }
+    var text: String {
+        lock.lock(); defer { lock.unlock() }
+        return buffer
+    }
 }

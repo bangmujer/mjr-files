@@ -1473,7 +1473,9 @@ struct LocalTerminalRepresentable: UIViewRepresentable {
 
 struct LocalTerminalView: View {
     @StateObject var controller = LocalTerminalController()
-    @StateObject var alpine = AlpineTerminalController()
+    // Shared dengan AI Chat target Local Alpine: satu
+    // kernel/sesi emulasi, bukan dua.
+    @StateObject var alpine = AlpineTerminalController.shared
     @State var segment: LocalTerminalSegment = .native
     @State var showAlpineResetConfirm = false
     @State var command = ""
@@ -1561,7 +1563,11 @@ struct LocalTerminalView: View {
         }
         .onDisappear {
             controller.stopSession()
-            alpine.stopSession()
+            // Alpine shared dengan AI Chat: sesi tidak
+            // dihentikan saat keluar layar supaya perintah
+            // AI yang jalan tidak terputus; shell emulasi
+            // idle tidak menguras baterai (keep-alive
+            // dilepas sesudah 15 detik tanpa output).
         }
     }
 
