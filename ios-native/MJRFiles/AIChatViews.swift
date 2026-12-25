@@ -4321,8 +4321,8 @@ struct AIChatView: View {
     }
 
     // Sidebar riwayat gaya macOS: panel blur tembus cahaya
-    // dari kiri (maks ±340pt), backdrop redup ketuk-untuk-
-    // tutup. Memilih chat menutup sidebar.
+    // ramping dari kiri (74% layar, maks 300pt), backdrop
+    // redup ketuk-untuk-tutup. Memilih chat menutup sidebar.
     private var historySidebarOverlay: some View {
         GeometryReader { geometry in
             ZStack(alignment: .leading) {
@@ -4352,13 +4352,16 @@ struct AIChatView: View {
                             showHistory = false
                         }
                     },
-                    onClose: {
+                    targetName: server?.name
+                        ?? "Belum ada server",
+                    onOpenSettings: {
                         withAnimation(sidebarAnimation) {
                             showHistory = false
                         }
+                        showChatSettings = true
                     })
-                .frame(width: min(340,
-                                  geometry.size.width * 0.86))
+                .frame(width: min(300,
+                                  geometry.size.width * 0.74))
                 .transition(.move(edge: .leading))
             }
         }
@@ -6443,16 +6446,19 @@ struct AIToolCard: View {
 // MARK: - History / Sent / Settings / Skills / Usage
 
 // Sidebar riwayat gaya macOS (pengganti sheet Chat History
-// lama): panel blur tembus cahaya, pencarian, grup Hari
-// ini/Kemarin/Lebih lama, sorotan terpilih membulat,
-// judul + model/target/waktu, aksi sematkan/ganti nama/
-// hapus (context menu + swipe), tombol Chat Baru di atas.
-// Memilih chat menutup sidebar (ditangani pemanggil).
+// lama): panel blur ramping, pencarian paling atas, grup
+// Hari ini/Kemarin/Lebih lama, baris ikon chat + judul +
+// model/waktu dengan titik biru dan sorotan biru muda untuk
+// chat aktif, aksi sematkan/ganti nama/hapus (context menu
+// + swipe), tombol Chat Baru biru besar di bawah, footer
+// target aktif + gear Chat Settings. Memilih chat menutup
+// sidebar (ditangani pemanggil).
 struct AIHistorySidebar: View {
     let currentSessionId: String
     let onPick: (AISession) -> Void
     let onNewChat: () -> Void
-    let onClose: () -> Void
+    let targetName: String
+    let onOpenSettings: () -> Void
 
     @ObservedObject var engine = AIChatEngine.shared
     @State var sessions: [AISession] = AIStore.sessions
@@ -6525,9 +6531,9 @@ struct AIHistorySidebar: View {
     }
 
     private func subtitleText(_ session: AISession) -> String {
-        let parts = [session.model, session.serverName]
-            .filter { !$0.isEmpty }
-        return parts.isEmpty ? "—" : parts.joined(separator: " · ")
+        let model = session.model.isEmpty
+            ? "Model belum dipilih" : session.model
+        return model + " · " + timeText(session)
     }
 
     private func reload() {
@@ -6535,14 +6541,14 @@ struct AIHistorySidebar: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            sidebarHeader
-            newChatButton
+        VStack(alignment: .leading, spacing: 12) {
             searchField
             sessionList
+            newChatButton
+            sidebarFooter
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 12)
+        .padding(.horizontal, 12)
+        .padding(.top, 14)
         .padding(.bottom, 10)
         .frame(maxHeight: .infinity, alignment: .top)
         .background(.ultraThinMaterial)
@@ -6572,39 +6578,58 @@ struct AIHistorySidebar: View {
         }
     }
 
-    private var sidebarHeader: some View {
-        HStack {
-            Text("Chat")
-                .font(.title3.bold())
-            Spacer()
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.caption.bold())
-                    .foregroundStyle(.secondary)
-                    .frame(width: 30, height: 30)
-                    .background(Circle().fill(
-                        Color.primary.opacity(0.07)))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Tutup riwayat chat")
-        }
-    }
-
     private var newChatButton: some View {
         Button(action: onNewChat) {
-            HStack(spacing: 7) {
-                Image(systemName: "square.and.pencil")
+            HStack(spacing: 8) {
+                Image(systemName: "plus")
+                    .font(.subheadline.weight(.semibold))
                 Text("Chat Baru")
                     .font(.subheadline.weight(.semibold))
-                Spacer()
             }
             .foregroundStyle(Color.white)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(Capsule().fill(MJRAccent.purple))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 13)
+            .background(RoundedRectangle(cornerRadius: 14)
+                .fill(MJRAccent.blue))
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Mulai chat baru")
+    }
+
+    // Footer bukan profil palsu: target yang sedang aktif
+    // dan gear yang benar-benar membuka Chat Settings.
+    private var sidebarFooter: some View {
+        VStack(spacing: 10) {
+            Divider()
+            HStack(spacing: 9) {
+                ZStack {
+                    Circle()
+                        .fill(MJRAccent.blue.opacity(0.14))
+                        .frame(width: 34, height: 34)
+                    Image(systemName: "server.rack")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(MJRAccent.blue)
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Target aktif")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Text(targetName)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.primary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Button(action: onOpenSettings) {
+                    Image(systemName: "gearshape")
+                        .font(.body)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 34, height: 34)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Buka Chat Settings")
+            }
+        }
     }
 
     private var searchField: some View {
@@ -6612,8 +6637,7 @@ struct AIHistorySidebar: View {
             Image(systemName: "magnifyingglass")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
-            TextField("Cari chat, model, atau server",
-                      text: $query)
+            TextField("Cari chat", text: $query)
                 .textFieldStyle(.plain)
                 .autocorrectionDisabled()
             if !query.isEmpty {
@@ -6626,9 +6650,9 @@ struct AIHistorySidebar: View {
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(Capsule().fill(
-            Color.primary.opacity(0.07)))
+        .padding(.vertical, 10)
+        .background(RoundedRectangle(cornerRadius: 12)
+            .fill(Color.primary.opacity(0.07)))
     }
 
     @ViewBuilder
@@ -6679,8 +6703,9 @@ struct AIHistorySidebar: View {
         } header: {
             Text(title)
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.primary.opacity(0.78))
                 .textCase(nil)
+                .padding(.top, 6)
         }
     }
 
@@ -6688,19 +6713,31 @@ struct AIHistorySidebar: View {
         let selected = session.id == currentSessionId
         let pinned = session.pinned ?? false
         return Button { onPick(session) } label: {
-            HStack(alignment: .top, spacing: 8) {
+            HStack(alignment: .center, spacing: 9) {
+                ZStack {
+                    Circle()
+                        .fill(selected
+                            ? Color.white.opacity(0.72)
+                            : Color.primary.opacity(0.07))
+                        .frame(width: 34, height: 34)
+                    Image(systemName: "bubble.left")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(selected
+                            ? MJRAccent.blue : Color.secondary)
+                }
                 VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 5) {
-                        if pinned {
-                            Image(systemName: "pin.fill")
-                                .font(.caption2)
-                                .foregroundStyle(MJRAccent.purple)
-                        }
+                    HStack(spacing: 4) {
                         Text(session.title)
                             .font(.subheadline.weight(
                                 selected ? .semibold : .regular))
                             .foregroundStyle(Color.primary)
                             .lineLimit(1)
+                        if pinned {
+                            Image(systemName: "pin.fill")
+                                .font(.system(size: 8))
+                                .foregroundStyle(Color.secondary
+                                    .opacity(0.72))
+                        }
                     }
                     Text(subtitleText(session))
                         .font(.caption)
@@ -6708,24 +6745,24 @@ struct AIHistorySidebar: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
-                Spacer(minLength: 6)
-                Text(timeText(session))
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
+                Spacer(minLength: 4)
+                if selected {
+                    Circle()
+                        .fill(MJRAccent.blue)
+                        .frame(width: 8, height: 8)
+                }
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 9)
             .padding(.vertical, 8)
-            .background(RoundedRectangle(cornerRadius: 12)
+            .background(RoundedRectangle(cornerRadius: 14)
                 .fill(selected
-                    ? MJRAccent.purple.opacity(0.16)
+                    ? MJRAccent.blue.opacity(0.15)
                     : Color.clear))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(
-            "\(session.title), \(subtitleText(session)), "
-                + "\(timeText(session))"
+            "\(session.title), \(subtitleText(session))"
                 + (selected ? ", chat aktif" : "")
                 + (pinned ? ", disematkan" : ""))
         .contextMenu {
@@ -6767,7 +6804,7 @@ struct AIHistorySidebar: View {
                 Label(pinned ? "Lepas" : "Sematkan",
                       systemImage: pinned ? "pin.slash" : "pin")
             }
-            .tint(MJRAccent.purple)
+            .tint(MJRAccent.blue)
         }
     }
 }

@@ -4207,12 +4207,12 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         // menutup saat diketuk.
         gesturesEnabled = true,
         drawerContent = {
-            // Responsif: 86% lebar layar, maks ~340dp
-            // (tablet tidak melebar tanpa batas).
+            // Responsif ramping seperti mockup: 74% lebar
+            // layar, maks 300dp (tablet tidak melebar).
             val drawerWidth = minOf(
-                340,
+                300,
                 (LocalConfiguration.current.screenWidthDp *
-                    0.86f).toInt()).dp
+                    0.74f).toInt()).dp
             ModalDrawerSheet(
                 modifier = Modifier.width(drawerWidth),
                 drawerShape = RoundedCornerShape(
@@ -4252,7 +4252,6 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                                     ?: newSession())
                         }
                     },
-                    onClose = { closeHistoryDrawer() }
                 )
             }
         }
@@ -4333,7 +4332,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                 Modifier.size(40.dp)
                     .background(
                         if (multiOnUi) {
-                            MJRAccent.Purple.copy(alpha = 0.18f)
+                            MJRAccent.Purple
                         } else {
                             MaterialTheme.colorScheme
                                 .surfaceVariant
@@ -4357,7 +4356,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                             "mengaktifkan, tahan untuk " +
                             "pengaturan peran"
                     },
-                    tint = if (multiOnUi) MJRAccent.Purple
+                    tint = if (multiOnUi) Color.White
                         else MJRAccent.Gray,
                     modifier = Modifier.size(21.dp))
             }
@@ -6523,12 +6522,13 @@ private fun aiHistoryTimeText(updatedAt: Long, now: Long): String {
 }
 
 // Drawer riwayat kiri gaya macOS: permukaan translucent
-// (di ModalDrawerSheet pemanggil), cari, grup Disematkan /
-// Hari ini / Kemarin / Lebih lama, baris terpilih
-// ter-highlight membulat, judul + model/target/waktu,
-// rename/pin/hapus lewat menu baris (atau tekan lama),
-// New Chat di atas dan bawah. Pilih = tutup drawer
-// (pemanggil yang menutup).
+// (di ModalDrawerSheet pemanggil), pencarian paling atas
+// tanpa judul/X, grup Disematkan / Hari ini / Kemarin /
+// Lebih lama, baris ikon chat + judul + model/waktu,
+// chat aktif highlight biru muda + titik biru, rename/pin/
+// hapus lewat menu baris subtil (atau tekan lama), tombol
+// Chat Baru biru filled besar di bawah. Pilih = tutup
+// drawer (pemanggil yang menutup).
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AIHistoryDrawer(
@@ -6538,8 +6538,7 @@ private fun AIHistoryDrawer(
     onNewChat: () -> Unit,
     onRename: (AISession, String) -> Unit,
     onTogglePin: (AISession) -> Unit,
-    onDelete: (AISession) -> Unit,
-    onClose: () -> Unit
+    onDelete: (AISession) -> Unit
 ) {
     var query by remember { mutableStateOf("") }
     var refresh by remember { mutableStateOf(0) }
@@ -6580,24 +6579,6 @@ private fun AIHistoryDrawer(
         ).filter { it.second.isNotEmpty() }
     }
     Column(Modifier.fillMaxHeight()) {
-        Row(
-            Modifier.fillMaxWidth()
-                .padding(start = 16.dp, end = 8.dp, top = 14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("Riwayat Chat",
-                fontWeight = FontWeight.Bold,
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.weight(1f))
-            IconButton(onClick = onNewChat) {
-                Icon(Icons.Outlined.ChatBubbleOutline,
-                    contentDescription = "New Chat")
-            }
-            IconButton(onClick = onClose) {
-                Icon(Icons.Outlined.Close,
-                    contentDescription = "Tutup riwayat")
-            }
-        }
         OutlinedTextField(
             value = query, onValueChange = { query = it },
             placeholder = { Text("Cari chat") },
@@ -6618,7 +6599,8 @@ private fun AIHistoryDrawer(
             singleLine = true,
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier.fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .padding(start = 12.dp, end = 12.dp,
+                    top = 14.dp, bottom = 8.dp)
         )
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth(),
@@ -6664,38 +6646,59 @@ private fun AIHistoryDrawer(
                         Modifier.fillMaxWidth()
                             .background(
                                 if (selected) {
-                                    MJRAccent.Purple.copy(
-                                        alpha = 0.14f)
+                                    MJRAccent.Blue.copy(
+                                        alpha = 0.15f)
                                 } else {
                                     Color.Transparent
                                 },
-                                RoundedCornerShape(12.dp))
+                                RoundedCornerShape(14.dp))
                             .combinedClickable(
                                 onClick = { onPick(session) },
                                 onLongClick = {
                                     menuOpen = true
                                 })
                             .padding(
-                                start = 10.dp, end = 2.dp,
+                                start = 9.dp, end = 2.dp,
                                 top = 8.dp, bottom = 8.dp),
                         verticalAlignment =
                             Alignment.CenterVertically
                     ) {
+                        Box(
+                            Modifier.size(34.dp)
+                                .background(
+                                    if (selected) {
+                                        Color.White.copy(
+                                            alpha = 0.72f)
+                                    } else {
+                                        MaterialTheme.colorScheme
+                                            .onSurface.copy(
+                                                alpha = 0.07f)
+                                    },
+                                    CircleShape),
+                            contentAlignment =
+                                Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Outlined
+                                    .ChatBubbleOutline,
+                                contentDescription = null,
+                                tint = if (selected) {
+                                    MJRAccent.Blue
+                                } else {
+                                    MaterialTheme.colorScheme
+                                        .onSurfaceVariant
+                                },
+                                modifier = Modifier.size(16.dp))
+                        }
+                        Spacer(Modifier.width(9.dp))
                         Column(Modifier.weight(1f)) {
                             Row(
                                 verticalAlignment =
                                     Alignment.CenterVertically
                             ) {
-                                if (session.pinned) {
-                                    Icon(Icons.Outlined.PushPin,
-                                        contentDescription =
-                                            "Disematkan",
-                                        tint = MJRAccent.Purple,
-                                        modifier =
-                                            Modifier.size(13.dp))
-                                    Spacer(Modifier.width(5.dp))
-                                }
                                 Text(session.title,
+                                    modifier = Modifier.weight(
+                                        1f, fill = false),
                                     maxLines = 1,
                                     overflow =
                                         TextOverflow.Ellipsis,
@@ -6706,15 +6709,25 @@ private fun AIHistoryDrawer(
                                     },
                                     style = MaterialTheme
                                         .typography.bodyMedium)
+                                if (session.pinned) {
+                                    Spacer(Modifier.width(4.dp))
+                                    Icon(Icons.Outlined.PushPin,
+                                        contentDescription =
+                                            "Disematkan",
+                                        tint = MaterialTheme
+                                            .colorScheme
+                                            .onSurfaceVariant
+                                            .copy(alpha = 0.72f),
+                                        modifier =
+                                            Modifier.size(10.dp))
+                                }
                             }
-                            val subtitle = listOf(
-                                session.model,
-                                session.serverName
-                            ).filter { it.isNotBlank() }
-                                .joinToString(" · ")
+                            val subtitle = session.model
+                                .ifBlank {
+                                    "Model belum dipilih"
+                                }
                             Text(
-                                (if (subtitle.isEmpty()) ""
-                                else "$subtitle · ") +
+                                "$subtitle · " +
                                     aiHistoryTimeText(
                                         session.updatedAt, now),
                                 style = MaterialTheme
@@ -6726,17 +6739,28 @@ private fun AIHistoryDrawer(
                                 overflow =
                                     TextOverflow.Ellipsis)
                         }
+                        if (selected) {
+                            Box(
+                                Modifier.size(8.dp)
+                                    .background(
+                                        MJRAccent.Blue,
+                                        CircleShape))
+                        }
                         Box {
                             IconButton(
                                 onClick = { menuOpen = true },
-                                modifier = Modifier.size(36.dp)
+                                modifier = Modifier.size(32.dp)
                             ) {
                                 Icon(Icons.Outlined.MoreVert,
                                     contentDescription =
                                         "Opsi chat " +
                                             session.title,
+                                    tint = MaterialTheme
+                                        .colorScheme
+                                        .onSurfaceVariant
+                                        .copy(alpha = 0.62f),
                                     modifier =
-                                        Modifier.size(18.dp))
+                                        Modifier.size(16.dp))
                             }
                             DropdownMenu(
                                 expanded = menuOpen,
@@ -6796,20 +6820,23 @@ private fun AIHistoryDrawer(
                 }
             }
         }
-        HorizontalDivider(
-            color = MaterialTheme.colorScheme.onSurface
-                .copy(alpha = 0.08f))
-        Row(
-            Modifier.fillMaxWidth()
-                .clickable { onNewChat() }
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically
+        Button(
+            onClick = onNewChat,
+            shape = RoundedCornerShape(14.dp),
+            colors = androidx.compose.material3
+                .ButtonDefaults.buttonColors(
+                    containerColor = MJRAccent.Blue,
+                    contentColor = Color.White),
+            modifier = Modifier.fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 12.dp)
         ) {
-            MJRPlainIcon(
-                Icons.Outlined.ChatBubbleOutline,
-                MJRAccent.Purple)
-            Spacer(Modifier.width(10.dp))
-            Text("New Chat", fontWeight = FontWeight.Bold)
+            Icon(Icons.Outlined.Add,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Chat Baru",
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(vertical = 4.dp))
         }
     }
     renameTarget?.let { target ->

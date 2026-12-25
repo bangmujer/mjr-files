@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.3.66
+
+- **Header/sidebar AI Chat persis mockup yang disetujui** (iOS + Android, hanya header/sidebar yang diubah): sidebar riwayat lebih ramping (74% lebar layar, maks 300pt/dp), pencarian **Cari chat** paling atas tanpa judul Chat/Riwayat Chat dan tombol X, grup **Hari ini / Kemarin / Lebih lama** (Android **Disematkan** tetap untuk fungsi pin), baris chat berikon lingkaran di kiri dengan judul + subtitle model · waktu, chat aktif highlight biru muda membulat + titik biru, pin kecil subtil, dan tombol **Chat Baru** biru filled besar di bawah. Footer iOS bukan profil palsu: target aktif + gear yang benar-benar membuka Chat Settings. Android tombol Multi aktif sekarang lingkaran ungu solid ikon putih dan menu titik tiga baris chat dibuat subtil. Urutan header iOS tidak diubah; tampilan chat/kartu/composer/tab bar/settings lain tidak disentuh.
+
 ## v0.3.65
 
 - **Tool loop tanpa batas 25 secara default** (iOS + Android): setting **Batas Langkah Tool** di Chat Settings > Hemat Token, pilihan **Tanpa batas** (default, termasuk user lama), 25, 50, atau 100. Mode tanpa batas menjalankan tool sampai model memberi jawaban final atau user menekan **Stop**, berlaku chat satu model dan Eksekutor Multi Agent; checkpoint tetap ditulis tiap langkah, background/audio senyap iOS/foreground service Android tetap jalan, dan banner batas hanya muncul bila user memilih batas finite. Reviewer Multi Agent dalam mode tanpa batas tidak lagi hard-stop di 2 putaran: lanjut sampai **LOLOS**, jawaban akhir, error, atau Stop. Pengulangan batch tool/argumen atau catatan reviewer yang identik persis memicu catatan sistem ke Eksekutor untuk mengubah pendekatan/verifikasi, bukan penghentian paksa. Catatan jujur: loop tanpa batas bisa memakai token terus sampai selesai atau dihentikan user.
