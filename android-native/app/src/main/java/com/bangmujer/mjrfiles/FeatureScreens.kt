@@ -2693,7 +2693,7 @@ private fun LocalTerminalRow(onClick: () -> Unit) {
                     style = MaterialTheme.typography.titleSmall
                 )
                 Text(
-                    "Android Local Shell (/system/bin/sh)",
+                    "Normal /system/bin/sh · Termux F-Droid",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -4157,6 +4157,46 @@ private fun AboutScreen(onBack: () -> Unit) {
                         "container Docker, script multi-server, dan private key manager.",
                     style = MaterialTheme.typography.bodyMedium
                 )
+            }
+            item {
+                Text(
+                    "Local Terminal mode Termux menjalankan perintah " +
+                        "di app Termux resmi (com.termux) lewat " +
+                        "RUN_COMMAND intent; bootstrap Termux tidak " +
+                        "ditanam di MJR Files. Termux adalah proyek " +
+                        "open-source berlisensi GPLv3. Install Termux " +
+                        "dari F-Droid/GitHub, bukan Play Store lama " +
+                        "yang tidak kompatibel plugin/paketnya.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Termux di F-Droid",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.clickable {
+                            openExternalUrl(
+                                context,
+                                TERMUX_FDROID_URL
+                            )
+                        }
+                    )
+                    Text(
+                        "Source Termux (GPLv3)",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.clickable {
+                            openExternalUrl(
+                                context,
+                                "https://github.com/termux/termux-app"
+                            )
+                        }
+                    )
+                }
             }
         }
     }

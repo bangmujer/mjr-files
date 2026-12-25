@@ -1464,11 +1464,95 @@ private fun handleTerminalKey(
 // Android tidak punya konsep entitlement TrollStore: shell lokal
 // beneran lewat ProcessBuilder /system/bin/sh di folder app.
 // Tanpa PTY (pipe), jadi Ctrl-C = restart proses shell, disebut
-// jujur di UI. Bukan Termux penuh: tidak ada apt/pkg Termux.
+// jujur di UI. Mode Normal tanpa apt/pkg; mode Termux di
+// TermuxBridge.kt menjalankan perintah di app Termux resmi.
 
+// Local Terminal Android dua mode: Normal (/system/bin/sh
+// existing) dan Termux (integrasi resmi app Termux F-Droid/
+// GitHub lewat RUN_COMMAND, lihat TermuxBridge.kt).
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LocalShellScreen(onBack: () -> Unit) {
+    var termuxMode by remember { mutableStateOf(false) }
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Local Terminal") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            Icons.AutoMirrored.Outlined.ArrowBack,
+                            contentDescription = "Kembali"
+                        )
+                    }
+                }
+            )
+        }
+    ) { padding ->
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(50))
+                    .background(
+                        MaterialTheme.colorScheme.surfaceVariant
+                    )
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                listOf(false to "Normal", true to "Termux")
+                    .forEach { (isTermux, label) ->
+                        val selected = termuxMode == isTermux
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(50))
+                                .background(
+                                    if (selected) {
+                                        MaterialTheme.colorScheme
+                                            .primary
+                                    } else {
+                                        Color.Transparent
+                                    }
+                                )
+                                .clickable { termuxMode = isTermux }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                label,
+                                style = MaterialTheme.typography
+                                    .labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.onPrimary
+                                } else {
+                                    MaterialTheme.colorScheme
+                                        .onSurfaceVariant
+                                }
+                            )
+                        }
+                    }
+            }
+            Box(Modifier.fillMaxSize()) {
+                if (termuxMode) {
+                    TermuxPanel()
+                } else {
+                    NormalLocalShellPanel()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NormalLocalShellPanel() {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
@@ -1567,192 +1651,174 @@ fun LocalShellScreen(onBack: () -> Unit) {
     }
     LaunchedEffect(output) { scroll.scrollTo(scroll.maxValue) }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Local Terminal") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            Icons.AutoMirrored.Outlined.ArrowBack,
-                            contentDescription = "Kembali"
-                        )
-                    }
+    Column(
+        Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "Android Local Shell",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFF2E7D32),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(Color(0xFF2E7D32).copy(alpha = 0.15f))
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            )
+            Text(
+                "/system/bin/sh",
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                "Cek Ulang",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.clickable {
+                    stopShell()
+                    append("\n— Cek ulang —\n")
+                    startShell()
                 }
             )
         }
-    ) { padding ->
-        Column(
-            Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    "Android Local Shell",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = Color(0xFF2E7D32),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(Color(0xFF2E7D32).copy(alpha = 0.15f))
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                )
-                Text(
-                    "/system/bin/sh",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.weight(1f))
-                Text(
-                    "Cek Ulang",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.clickable {
-                        stopShell()
-                        append("\n— Cek ulang —\n")
-                        startShell()
-                    }
-                )
-            }
+        Text(
+            "Mode Normal: shell lokal Android sebagai user app, " +
+                "tanpa apt/pkg. Untuk bash/pkg/python pakai mode " +
+                "Termux di atas. Tanpa PTY: " +
+                "Ctrl-C me-restart proses shell.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            if (showLog) "Sembunyikan log probe" else "Log probe",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.clickable { showLog = !showLog }
+        )
+        if (showLog) {
             Text(
-                "Shell lokal Android sebagai user app. Bukan TrollStore, " +
-                    "bukan Termux penuh (tidak ada apt/pkg). Tanpa PTY: " +
-                    "Ctrl-C me-restart proses shell.",
+                probeLog.ifEmpty { "Probe belum jalan." },
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                fontFamily = FontFamily.Monospace
             )
             Text(
-                if (showLog) "Sembunyikan log probe" else "Log probe",
+                "Salin Log Probe",
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold,
-                modifier = Modifier.clickable { showLog = !showLog }
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.clickable {
+                    clipboard.setText(AnnotatedString(probeLog))
+                }
             )
-            if (showLog) {
+        }
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .clip(RoundedCornerShape(10.dp))
+                .background(TERM_BG)
+                .padding(10.dp)
+        ) {
+            Text(
+                output,
+                color = TERM_FG,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 13.sp,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(scroll)
+            )
+        }
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf("id", "pwd", "ls /", "uname -a", "help").forEach { cmd ->
                 Text(
-                    probeLog.ifEmpty { "Probe belum jalan." },
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace
-                )
-                Text(
-                    "Salin Log Probe",
+                    cmd,
                     style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.clickable {
-                        clipboard.setText(AnnotatedString(probeLog))
-                    }
-                )
-            }
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(TERM_BG)
-                    .padding(10.dp)
-            ) {
-                Text(
-                    output,
-                    color = TERM_FG,
                     fontFamily = FontFamily.Monospace,
-                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
                     modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(scroll)
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            MaterialTheme.colorScheme.surfaceVariant)
+                        .clickable { submit(cmd) }
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
                 )
             }
-            Row(
-                Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf("id", "pwd", "ls /", "uname -a", "help").forEach { cmd ->
-                    Text(
-                        cmd,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(
-                                MaterialTheme.colorScheme.surfaceVariant)
-                            .clickable { submit(cmd) }
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                    )
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = {
+                if (history.isNotEmpty()) {
+                    val next = ((historyIndex ?: history.size) - 1)
+                        .coerceAtLeast(0)
+                    historyIndex = next
+                    command = history[next]
                 }
+            }) {
+                Icon(
+                    Icons.Outlined.KeyboardArrowUp,
+                    contentDescription = "Riwayat sebelumnya"
+                )
             }
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = {
-                    if (history.isNotEmpty()) {
-                        val next = ((historyIndex ?: history.size) - 1)
-                            .coerceAtLeast(0)
-                        historyIndex = next
-                        command = history[next]
-                    }
-                }) {
-                    Icon(
-                        Icons.Outlined.KeyboardArrowUp,
-                        contentDescription = "Riwayat sebelumnya"
-                    )
+            IconButton(onClick = {
+                val index = historyIndex
+                if (index != null && index + 1 < history.size) {
+                    historyIndex = index + 1
+                    command = history[index + 1]
                 }
-                IconButton(onClick = {
-                    val index = historyIndex
-                    if (index != null && index + 1 < history.size) {
-                        historyIndex = index + 1
-                        command = history[index + 1]
-                    }
-                }) {
-                    Icon(
-                        Icons.Outlined.KeyboardArrowDown,
-                        contentDescription = "Riwayat berikutnya"
-                    )
+            }) {
+                Icon(
+                    Icons.Outlined.KeyboardArrowDown,
+                    contentDescription = "Riwayat berikutnya"
+                )
+            }
+            OutlinedTextField(
+                value = command,
+                onValueChange = { command = it },
+                placeholder = { Text("Perintah…") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None,
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Send
+                ),
+                keyboardActions = KeyboardActions(
+                    onSend = { submit(command) }),
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                "Ctrl-C",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.clickable {
+                    append("^C (restart shell, tanpa PTY)\n")
+                    stopShell()
+                    startShell()
                 }
-                OutlinedTextField(
-                    value = command,
-                    onValueChange = { command = it },
-                    placeholder = { Text("Perintah…") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        capitalization = KeyboardCapitalization.None,
-                        autoCorrectEnabled = false,
-                        imeAction = ImeAction.Send
-                    ),
-                    keyboardActions = KeyboardActions(
-                        onSend = { submit(command) }),
-                    modifier = Modifier.weight(1f)
+            )
+            Text(
+                "Clear",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.clickable { output = "" }
+            )
+            IconButton(onClick = { submit(command) }) {
+                Icon(
+                    Icons.AutoMirrored.Outlined.Send,
+                    contentDescription = "Kirim perintah"
                 )
-                Text(
-                    "Ctrl-C",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.clickable {
-                        append("^C (restart shell, tanpa PTY)\n")
-                        stopShell()
-                        startShell()
-                    }
-                )
-                Text(
-                    "Clear",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.clickable { output = "" }
-                )
-                IconButton(onClick = { submit(command) }) {
-                    Icon(
-                        Icons.AutoMirrored.Outlined.Send,
-                        contentDescription = "Kirim perintah"
-                    )
-                }
             }
         }
     }

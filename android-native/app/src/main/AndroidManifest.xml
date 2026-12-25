@@ -11,6 +11,19 @@
          (More > Pembaruan); user tetap harus mengizinkan install
          dari app ini di pengaturan Android. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Local Terminal mode Termux: menjalankan perintah di app
+         Termux resmi (com.termux, F-Droid/GitHub) lewat
+         RUN_COMMAND intent. Izin ini didefinisikan Termux;
+         user memberikannya ke MJR Files (Additional
+         permissions > Run commands in Termux environment),
+         dan di Termux sendiri allow-external-apps=true wajib. -->
+    <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
+    <!-- Package visibility targetSdk 35: tanpa queries ini
+         deteksi com.termux terpasang dan RUN_COMMAND intent
+         ke RunCommandService tidak terlihat sistem. -->
+    <queries>
+        <package android:name="com.termux" />
+    </queries>
     <!-- allowBackup=false: SharedPreferences terenkripsi berisi
          password/token; file backup tanpa master key Keystore
          tidak bisa didekripsi di perangkat lain dan kredensial
@@ -38,6 +51,11 @@
             android:name=".AIChatService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <!-- Penerima hasil RUN_COMMAND Termux lewat
+             PendingIntent yang dibuat MJR Files sendiri. -->
+        <service
+            android:name=".TermuxResultService"
+            android:exported="false" />
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

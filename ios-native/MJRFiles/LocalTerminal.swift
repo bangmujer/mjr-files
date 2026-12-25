@@ -1424,29 +1424,58 @@ final class LocalTerminalController: NSObject, ObservableObject,
     func bell(source: SwiftTerm.TerminalView) {}
 }
 
+enum LocalTerminalSegment: String, CaseIterable {
+    case native = "Native"
+    case alpine = "Alpine"
+}
+
 struct LocalTerminalRepresentable: UIViewRepresentable {
     let controller: LocalTerminalController
+    let alpine: AlpineTerminalController
+    let segment: LocalTerminalSegment
 
     func makeUIView(context: Context) -> SwiftTerm.TerminalView {
         let tv = SwiftTerm.TerminalView(frame: .zero)
-        tv.terminalDelegate = controller
         tv.font = UIFont.monospacedSystemFont(ofSize: 13, weight: .regular)
         tv.nativeBackgroundColor = UIColor(red: 0.03, green: 0.04,
                                            blue: 0.06, alpha: 1)
         tv.nativeForegroundColor = UIColor(red: 0.85, green: 0.92,
                                            blue: 0.88, alpha: 1)
         tv.backgroundColor = tv.nativeBackgroundColor
-        controller.attach(view: tv)
+        applyDelegate(tv)
         return tv
     }
 
-    func updateUIView(_ uiView: SwiftTerm.TerminalView, context: Context) {}
+    func updateUIView(_ uiView: SwiftTerm.TerminalView, context: Context) {
+        applyDelegate(uiView)
+    }
+
+    // Satu terminal view, delegate berganti per segment. Sesi
+    // Native dan Alpine hidup sendiri-sendiri; pindah segment
+    // tidak membunuh sesi segment lain.
+    private func applyDelegate(_ tv: SwiftTerm.TerminalView) {
+        switch segment {
+        case .native:
+            if tv.terminalDelegate !== controller {
+                tv.terminalDelegate = controller
+                controller.attach(view: tv)
+            }
+        case .alpine:
+            if tv.terminalDelegate !== alpine {
+                tv.terminalDelegate = alpine
+                alpine.attach(view: tv)
+            }
+        }
+    }
 }
 
 // MARK: - Layar Local Terminal
 
 struct LocalTerminalView: View {
     @StateObject var controller = LocalTerminalController()
+    @StateObject var alpine = AlpineTerminalController()
+    @State var segment: LocalTerminalSegment = .native
+    @State var showAlpineResetConfirm = false
     @State var command = ""
     @State var history: [String] = []
     @State var historyIndex: Int? = nil
@@ -1458,8 +1487,27 @@ struct LocalTerminalView: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            modeHeader
-            LocalTerminalRepresentable(controller: controller)
+            Picker("Mode Local Terminal", selection: $segment) {
+                ForEach(LocalTerminalSegment.allCases, id: \.self) {
+                    Text($0.rawValue).tag($0)
+                }
+            }
+            .pickerStyle(.segmented)
+            .onChange(of: segment) { _, newSegment in
+                if newSegment == .alpine {
+                    alpine.startIfNeeded()
+                } else {
+                    controller.startProbeIfNeeded()
+                }
+            }
+            if segment == .native {
+                modeHeader
+            } else {
+                alpineHeader
+            }
+            LocalTerminalRepresentable(controller: controller,
+                                       alpine: alpine,
+                                       segment: segment)
                 .clipShape(RoundedRectangle(cornerRadius: 10))
             quickChips
             commandBar
@@ -1491,8 +1539,70 @@ struct LocalTerminalView: View {
                  + "terverifikasi. Lanjut hanya bila kamu paham "
                  + "risikonya.")
         }
-        .onAppear { controller.startProbeIfNeeded() }
-        .onDisappear { controller.stopSession() }
+        .alert("Reset Alpine?", isPresented: $showAlpineResetConfirm) {
+            Button("Batal", role: .cancel) {}
+            Button("Reset Alpine", role: .destructive) {
+                alpine.resetAlpine()
+            }
+        } message: {
+            Text("Semua paket apk dan file di dalam Alpine dihapus, "
+                 + "rootfs dipasang ulang bersih dari bundle. File "
+                 + "di /mnt/mjr (Documents/MJR Files) tidak ikut "
+                 + "terhapus. Bila Alpine sudah boot di sesi app "
+                 + "ini, reset berlaku sesudah app ditutup dan "
+                 + "dibuka lagi.")
+        }
+        .onAppear {
+            if segment == .alpine {
+                alpine.startIfNeeded()
+            } else {
+                controller.startProbeIfNeeded()
+            }
+        }
+        .onDisappear {
+            controller.stopSession()
+            alpine.stopSession()
+        }
+    }
+
+    private var alpineHeader: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text("Alpine Linux i386 · emulasi iSH")
+                    .font(.caption.bold())
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(SwiftUI.Color.blue.opacity(0.2),
+                                in: Capsule())
+                    .foregroundStyle(.blue)
+                Text("root emulasi, bukan root iOS")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer()
+                if alpine.installing {
+                    ProgressView()
+                }
+            }
+            Text(alpine.status)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            HStack(spacing: 12) {
+                Button(alpine.sessionAlive
+                       ? "Restart Sesi" : "Mulai Sesi") {
+                    alpine.restartSession()
+                }
+                .font(.caption.bold())
+                Button("Reset Alpine", role: .destructive) {
+                    showAlpineResetConfirm = true
+                }
+                .font(.caption.bold())
+                Spacer()
+                Text("/mnt/mjr = Documents/MJR Files")
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
     }
 
     private var modeHeader: some View {
@@ -1604,7 +1714,10 @@ struct LocalTerminalView: View {
     private var quickChips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                ForEach(["id", "pwd", "ls /", "uname -a", "help"],
+                ForEach(segment == .alpine
+                        ? ["uname -a", "cat /etc/alpine-release",
+                           "apk --version", "id", "ls /mnt/mjr"]
+                        : ["id", "pwd", "ls /", "uname -a", "help"],
                         id: \.self) { cmd in
                     Button(cmd) { submit(cmd) }
                         .font(.caption.monospaced().bold())
@@ -1634,9 +1747,13 @@ struct LocalTerminalView: View {
                 .padding(.horizontal, 10).padding(.vertical, 8)
                 .background(SwiftUI.Color.secondary.opacity(0.12),
                             in: RoundedRectangle(cornerRadius: 8))
-            Button("Ctrl-C") { controller.sendCtrlC() }
+            Button("Ctrl-C") {
+                if segment == .alpine { alpine.sendCtrlC() } else { controller.sendCtrlC() }
+            }
                 .font(.caption.bold())
-            Button("Clear") { controller.clearScreen() }
+            Button("Clear") {
+                if segment == .alpine { alpine.clearScreen() } else { controller.clearScreen() }
+            }
                 .font(.caption.bold())
             Button {
                 submit(command)
@@ -1651,7 +1768,11 @@ struct LocalTerminalView: View {
         history.append(trimmed)
         historyIndex = nil
         command = ""
-        controller.sendCommand(trimmed)
+        if segment == .alpine {
+            alpine.sendCommand(trimmed)
+        } else {
+            controller.sendCommand(trimmed)
+        }
     }
 
     private func moveHistory(_ delta: Int) {
@@ -1709,6 +1830,24 @@ struct LocalTerminalView: View {
                             + "Mematikan toggle me-restart shell "
                             + "mobile, keluar layar root reset OFF. "
                             + "Safe shell tidak pernah root.")
+                    helpBlock(
+                        title: "Alpine: Linux i386 diemulasi iSH",
+                        body: "Segment Alpine menjalankan Alpine "
+                            + "Linux i386 di emulator x86 + syscall "
+                            + "translation iSH, di dalam sandbox app, "
+                            + "jadi jalan juga hasil install "
+                            + "eSign/KSign. apk memasang paket Alpine "
+                            + "i386 beneran. uid 0 di sini root "
+                            + "emulasi, bukan root iOS, dan tidak bisa "
+                            + "menyentuh sistem iPhone. Rootfs "
+                            + "persisten di Documents/MJR "
+                            + "Files/Alpine, upgrade app tidak "
+                            + "menghapus paket/file, Reset Alpine "
+                            + "memasang ulang bersih. Folder "
+                            + "Documents/MJR Files dimount ke "
+                            + "/mnt/mjr. Emulasi lebih lambat dari "
+                            + "shell native dan tidak ada kernel "
+                            + "Linux/systemd/Docker.")
                     helpBlock(
                         title: "Mode tidak ditebak dari installer",
                         body: "App tidak bisa membaca entitlement-nya sendiri "
