@@ -5,3 +5,13 @@ devices.json
 # OS / editor
 .DS_Store
 .idea/
+
+# Binary proot/loader hasil build CI dari source termux/proot;
+# tidak pernah di-commit, CI yang generate ke jniLibs
+android-native/app/src/main/jniLibs/
+
+# Artefak CI mode Alpine (clone iSH + rootfs hasil fakefsify)
+ios-native/ish-core/
+ios-native/ish-host/
+ios-native/AlpineRootFS/
+ios-native/ish-cross.ini

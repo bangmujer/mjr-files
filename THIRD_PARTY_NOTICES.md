@@ -48,18 +48,46 @@ fakefsify (`/ish/version`, `/ish/apk-version`,
 `/etc/apk/repositories` v3.19 main+community, `/etc/hostname`,
 `/mnt/mjr`, `/root/.profile`); isi paket Alpine tidak diubah.
 
-## Termux (mode Termux Local Terminal Android)
+## Termux (mode Tertanam + F-Droid Local Terminal Android)
 
-Mode **Termux** di Local Terminal Android menjalankan perintah di
-app **Termux** resmi yang terpasang terpisah di perangkat
-(`com.termux`, build F-Droid/GitHub) lewat `RUN_COMMAND` intent
-ke `RunCommandService` Termux, dengan izin
-`com.termux.permission.RUN_COMMAND` yang diberikan user dan
-`allow-external-apps=true` di konfigurasi Termux user sendiri.
+Local Terminal Android punya dua mode Termux:
 
-Bootstrap, binary, dan paket Termux **tidak** ditanam, disalin,
-atau didistribusikan bersama MJR Files; yang ada di MJR Files
-hanya kode klien intent-nya sendiri (`TermuxBridge.kt`).
+1. **Tertanam** — lingkungan Termux di dalam MJR Files sendiri,
+   dijalankan lewat proot (lihat bagian proot di bawah).
+   Bootstrap Termux **tidak dibundel di APK dan tidak
+   didistribusikan bersama MJR Files**: saat user memilih mode
+   ini pertama kali, app mengunduh bootstrap resmi aarch64
+   langsung dari rilis resmi termux-packages, memverifikasi
+   SHA-256-nya, lalu mengekstraknya ke folder app sendiri.
+   Pin yang dipakai:
+
+   - Release: `bootstrap-2026.12.20-r1+apt.android-7`
+   - Artifact: `bootstrap-aarch64.zip`
+   - URL:
+     <https://github.com/termux/termux-packages/releases/download/bootstrap-2026.12.20-r1%2Bapt.android-7/bootstrap-aarch64.zip>
+   - Size: 36,684,317 bytes
+   - SHA-256:
+     `72825dd591bf09d412bc0f0f1f911c2971a121d9aa8c67e4651d4a595f651309`
+   - Source (resep paket bootstrap):
+     <https://github.com/termux/termux-packages>
+
+   Paket-paket di dalam bootstrap (bash, apt, coreutils, dst.)
+   mempertahankan lisensinya masing-masing (antara lain GPLv3,
+   GPLv2, MIT, BSD) sebagaimana di upstream Termux; source
+   paket yang bersesuaian tersedia di repo termux-packages di
+   atas. Paket tambahan yang user install sendiri lewat
+   `pkg`/`apt` di mode Tertanam diunduh dari repo Termux oleh
+   user dan bukan distribusi MJR Files.
+
+2. **F-Droid** — menjalankan perintah di app **Termux** resmi
+   yang terpasang terpisah di perangkat (`com.termux`, build
+   F-Droid/GitHub) lewat `RUN_COMMAND` intent ke
+   `RunCommandService` Termux, dengan izin
+   `com.termux.permission.RUN_COMMAND` yang diberikan user dan
+   `allow-external-apps=true` di konfigurasi Termux user
+   sendiri. Yang ada di MJR Files untuk mode ini hanya kode
+   klien intent-nya sendiri (`TermuxBridge.kt`); bootstrap dan
+   paket mode F-Droid milik instalasi Termux user.
 
 - Project: Termux — <https://termux.dev>
 - F-Droid: <https://f-droid.org/packages/com.termux/>
@@ -72,4 +100,52 @@ hanya kode klien intent-nya sendiri (`TermuxBridge.kt`).
 
 Catatan kompatibilitas: build Termux Play Store lama tidak
 kompatibel dengan plugin/paket build F-Droid/GitHub; UI MJR
-Files mengarahkan install ke F-Droid/GitHub releases.
+Files mengarahkan install mode F-Droid ke F-Droid/GitHub
+releases.
+
+## proot (mode Termux Tertanam Android)
+
+Mode **Tertanam** menjalankan bootstrap Termux lewat **proot**
+(userspace chroot/bind-mount via ptrace). Binary
+`libproot.so` + `libproot-loader.so` (+ `libproot-loader32.so`
+bila dibangun) di dalam APK dibuild CI dari source upstream
+pada pin berikut; binary hasil build tidak di-commit ke repo
+ini, CI yang men-generate-nya tiap build:
+
+- Project: proot (fork Termux) —
+  <https://github.com/termux/proot>
+- Version: v5.1.107.105
+- Source:
+  <https://github.com/termux/proot/archive/v5.1.107.105.zip>
+- Source SHA-256:
+  `d41ccba799f2998b19f13b89cf1bcc756cdd1f264f8d74f41fbf6bcf77990971`
+  (sama dengan `TERMUX_PKG_SHA256` recipe proot di
+  termux-packages)
+- License: GNU General Public License version 2 (GPL-2.0):
+  <https://www.gnu.org/licenses/old-licenses/gpl-2.0.html>
+- Copyright: the PRoot contributors (see `COPYING`/`AUTHORS`
+  in the source tree above).
+
+Sesuai GPL-2.0, penerima app berhak atas source code yang
+bersesuaian untuk binary proot/loader di APK, yaitu source
+pin di atas; build-nya tidak memodifikasi source proot
+(konfigurasi hanya lewat flag compiler/linker di workflow CI
+repo ini).
+
+## talloc (dependensi proot, link statis)
+
+proot di-link statis dengan **talloc** single-file
+(`talloc.c`, shim `replace.h` minimal ditulis di workflow CI;
+source talloc sendiri tidak diubah):
+
+- Project: talloc (Samba) — <https://talloc.samba.org>
+- Version: 2.4.2
+- Source: <https://www.samba.org/ftp/talloc/talloc-2.4.2.tar.gz>
+- Source SHA-256:
+  `85ecf9e465e20f98f9950a52e9a411e14320bc555fa257d87697b7e7a9b1d8a6`
+- License: GNU Lesser General Public License version 3 or
+  later (LGPLv3+):
+  <https://www.gnu.org/licenses/lgpl-3.0.html>
+- Copyright: Andrew Tridgell, Stefan Metzmacher, and the Samba
+  contributors (see the header of `talloc.c` in the source
+  tarball above).
