@@ -6,32 +6,104 @@ on:
       runner:
         required: true
         type: string
+      # Wajib beda antar pemanggil dalam satu run: upload-artifact v4
+      # immutable per nama, jadi job utama dan fallback tidak boleh
+      # sama-sama memakai nama artifact yang sama.
+      artifact-name:
+        required: false
+        type: string
+        default: mjr-files-ipa
 
 jobs:
   build-ipa:
     runs-on: ${{ inputs.runner }}
+    # Timeout job yang macet membatalkan job ini (result cancelled)
+    # sehingga fallback di build.yml jalan, bukan menunggu default
+    # 6 jam. Antre runner tidak dihitung sebagai waktu jalan job.
+    timeout-minutes: 90
     defaults:
       run:
         working-directory: ios-native
     steps:
       - uses: actions/checkout@v4
-      - run: xcodebuild -version
-      - run: brew install xcodegen
+      - run: |
+          xcodebuild -version
+          uname -m
+      # XcodeGen dari brew tidak ter-pin versinya (brew tidak
+      # menyediakan formula versi lama yang stabil untuk ini);
+      # HOMEBREW_NO_AUTO_UPDATE menghindari brew update penuh yang
+      # lambat/rapuh di runner, dan versi yang terpasang dicetak ke
+      # log supaya perubahan perilaku bisa dilacak dari log run.
+      - name: Install XcodeGen
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+          xcodegen --version
       - run: xcodegen generate
+      # Resolve eksplisit + cetak Package.resolved ke log. Versi
+      # package di project.yml masih float (from:), dan file
+      # Package.resolved hasil generate tidak ter-commit (xcodeproj
+      # juga hasil generate), jadi build tidak sepenuhnya
+      # reproduksibel: minor baru Citadel/NIO/dll bisa masuk sendiri.
+      # Log ini bukti versi yang benar-benar dipakai run tersebut;
+      # pin exactVersion di project.yml hanya sesudah diverifikasi
+      # build-nya, jangan menebak turun ke batas bawah from:.
+      - name: Resolve Swift packages
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project MJRFiles.xcodeproj -scheme MJRFiles \
+            -derivedDataPath build
+          RESOLVED="MJRFiles.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+          if [ -f "$RESOLVED" ]; then
+            echo "== $RESOLVED"
+            cat "$RESOLVED"
+          else
+            echo "::warning::Package.resolved tidak ditemukan di $RESOLVED"
+          fi
       - run: |
           xcodebuild -project MJRFiles.xcodeproj -scheme MJRFiles \
             -configuration Release -sdk iphoneos \
-            -derivedDataPath build -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO build
+            -derivedDataPath build -skipPackagePluginValidation \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            CODE_SIGNING_ALLOWED=NO build
       - name: Package IPA
         run: |
-          APP=$(find build -name "MJRFiles.app" -type d | head -1)
-          echo "$APP"
-          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist"
-          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist"
+          APP="build/Build/Products/Release-iphoneos/MJRFiles.app"
+          if [ ! -d "$APP" ]; then
+            echo "::error::MJRFiles.app tidak ada di $APP"
+            find build -name "*.app" -maxdepth 6 || true
+            exit 1
+          fi
+          VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist")
+          BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Info.plist")
+          BUNDLE_ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist")
+          EXPECTED_VERSION=$(grep -o 'MARKETING_VERSION: "[^"]*"' project.yml | head -1 | cut -d'"' -f2)
+          EXPECTED_BUILD=$(grep -o 'CURRENT_PROJECT_VERSION: "[^"]*"' project.yml | head -1 | cut -d'"' -f2)
+          echo "App $BUNDLE_ID versi $VERSION ($BUILD); project.yml $EXPECTED_VERSION ($EXPECTED_BUILD)"
+          if [ "$VERSION" != "$EXPECTED_VERSION" ] || [ "$BUILD" != "$EXPECTED_BUILD" ]; then
+            echo "::error::Versi di Info.plist tidak sama dengan project.yml."
+            exit 1
+          fi
+          rm -rf Payload ../MJR-Files.ipa
           mkdir -p Payload
           cp -r "$APP" Payload/
-          zip -r ../MJR-Files.ipa Payload
+          zip -qry ../MJR-Files.ipa Payload
+          test -s ../MJR-Files.ipa
+          python3 - <<'PY'
+          import zipfile
+          z = zipfile.ZipFile("../MJR-Files.ipa")
+          names = z.namelist()
+          assert "Payload/MJRFiles.app/Info.plist" in names, "Info.plist tidak ada di IPA"
+          print("IPA ok", len(names), "entri")
+          PY
+          ls -lh ../MJR-Files.ipa
+      # path relatif terhadap root workspace (bukan working-directory
+      # step run), jadi MJR-Files.ipa di root memang yang dimaksud.
       - uses: actions/upload-artifact@v4
         with:
-          name: mjr-files-ipa
+          name: ${{ inputs.artifact-name }}
           path: MJR-Files.ipa
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
