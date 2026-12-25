@@ -164,6 +164,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.zIndex
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -4148,6 +4152,198 @@ private fun wrapPythonScript(text: String): String {
 }
 
 
+
+// Impor script dari Files (daftar + editor, logika sama dengan iOS).
+// Batas ukuran per file; di atas ini ditolak per file dengan nama +
+// alasannya, file lain dalam batch tetap jalan.
+private const val SCRIPT_IMPORT_MAX_BYTES = 2_000_000
+private val SCRIPT_IMPORT_EXTENSIONS =
+    setOf("sh", "bash", "zsh", "py", "md", "txt")
+
+private enum class ScriptImportKind { SHELL, PYTHON, MARKDOWN }
+
+private data class ParsedScriptImport(
+    val fileName: String,
+    val kind: ScriptImportKind,
+    val suggestedName: String,
+    val group: String,
+    // Code siap Run (shell apa adanya / Python terbungkus heredoc);
+    // kosong untuk .md Timpa yang isinya di fileContent.
+    val code: String,
+    val fileContent: String,
+    // Hanya .md: komentar target menang, tebakan model_refusal
+    // cadangan, selain itu kosong (editor mencari di server).
+    val targetPath: String,
+    val hasCommentTarget: Boolean
+)
+
+private data class ScriptImportRead(
+    val parsed: ParsedScriptImport?,
+    // Pesan lengkap "namafile: alasan" untuk laporan per file.
+    val failure: String?
+)
+
+// ".bashrc" = tanpa ekstensi, bukan ekstensi "bashrc".
+private fun scriptImportExtension(name: String): String {
+    if (name.startsWith(".") && !name.drop(1).contains('.')) {
+        return ""
+    }
+    return name.substringAfterLast('.', "").lowercase()
+}
+
+private fun scriptImportBaseName(name: String): String {
+    val ext = scriptImportExtension(name)
+    if (ext.isEmpty()) return name
+    val base = name.dropLast(ext.length + 1)
+    return base.ifEmpty { name }
+}
+
+// Shebang baris pertama: python -> Python, shell lazim -> shell.
+// Selain itu null (pemanggil memakai shell sebagai bawaan).
+private fun scriptImportShebangKind(
+    text: String
+): ScriptImportKind? {
+    val firstLine = text.lineSequence().firstOrNull() ?: return null
+    if (!firstLine.startsWith("#!")) return null
+    val line = firstLine.lowercase()
+    if (line.contains("python")) return ScriptImportKind.PYTHON
+    val shells = listOf(
+        "bash", "zsh", "dash", "ash", "ksh", "fish", "/sh", " sh"
+    )
+    if (shells.any { line.contains(it) }) {
+        return ScriptImportKind.SHELL
+    }
+    return null
+}
+
+// Klasifikasi satu file teks yang sudah terbaca. Ekstensi menang
+// atas shebang (.py/.md/.sh/.bash/.zsh); .txt dan tanpa ekstensi
+// mengikuti shebang, selain itu shell. Isi shell/Python dinormalkan
+// CRLF -> LF dan BOM dibuang (keduanya merusak shebang di server);
+// isi .md Timpa dipertahankan apa adanya selain BOM.
+private fun parseScriptImport(
+    fileName: String,
+    rawText: String
+): ParsedScriptImport {
+    val text = rawText.removePrefix("\uFEFF")
+    val kind = when (scriptImportExtension(fileName)) {
+        "md" -> ScriptImportKind.MARKDOWN
+        "py" -> ScriptImportKind.PYTHON
+        "sh", "bash", "zsh" -> ScriptImportKind.SHELL
+        else -> scriptImportShebangKind(text)
+            ?: ScriptImportKind.SHELL
+    }
+    val codeText = text.replace("\r\n", "\n").replace("\r", "\n")
+    return when (kind) {
+        ScriptImportKind.MARKDOWN -> {
+            val commentTarget = parseMdTargetComment(text)
+            val guess = if (fileName.contains("model_refusal")) {
+                MODEL_REFUSAL_TARGET
+            } else ""
+            ParsedScriptImport(
+                fileName = fileName, kind = kind,
+                suggestedName = "Timpa $fileName", group = "VM",
+                code = "", fileContent = text,
+                targetPath = commentTarget ?: guess,
+                hasCommentTarget = commentTarget != null
+            )
+        }
+        ScriptImportKind.PYTHON -> ParsedScriptImport(
+            fileName = fileName, kind = kind,
+            suggestedName = scriptImportBaseName(fileName),
+            group = "Python",
+            code = wrapPythonScript(codeText), fileContent = "",
+            targetPath = "", hasCommentTarget = false
+        )
+        ScriptImportKind.SHELL -> ParsedScriptImport(
+            fileName = fileName, kind = kind,
+            suggestedName = scriptImportBaseName(fileName),
+            group = "VM", code = codeText, fileContent = "",
+            targetPath = "", hasCommentTarget = false
+        )
+    }
+}
+
+// Nama duplikat (daftar lama maupun sesama batch) diberi " (2)" dst.
+private fun uniqueScriptName(
+    base: String,
+    existing: Set<String>
+): String {
+    val name = base.trim().ifEmpty { "Script" }
+    if (name !in existing) return name
+    var suffix = 2
+    while ("$name ($suffix)" in existing) suffix += 1
+    return "$name ($suffix)"
+}
+
+// Baca + validasi satu file pilihan SAF. Stream dibaca terbatas
+// (berhenti begitu melewati 2 MB, tidak memuat file raksasa penuh),
+// binary (byte NUL) dan non-UTF8 ditolak dengan decode ketat
+// (String(bytes, UTF_8) biasa diam-diam mengganti byte rusak).
+private fun readScriptImport(
+    context: Context,
+    uri: Uri
+): ScriptImportRead {
+    val name = displayNameOf(context, uri)
+    val ext = scriptImportExtension(name)
+    if (ext.isNotEmpty() && ext !in SCRIPT_IMPORT_EXTENSIONS) {
+        return ScriptImportRead(
+            null,
+            "$name: ekstensi .$ext tidak didukung " +
+                "(pakai .sh/.bash/.zsh/.py/.md/.txt " +
+                "atau file teks tanpa ekstensi)"
+        )
+    }
+    val bytes = try {
+        val input = context.contentResolver.openInputStream(uri)
+            ?: return ScriptImportRead(
+                null, "$name: gagal dibaca (stream kosong)"
+            )
+        input.use { stream ->
+            val out = ByteArrayOutputStream()
+            val buffer = ByteArray(8192)
+            var total = 0
+            while (true) {
+                val read = stream.read(buffer)
+                if (read < 0) break
+                total += read
+                if (total > SCRIPT_IMPORT_MAX_BYTES) break
+                out.write(buffer, 0, read)
+            }
+            if (total > SCRIPT_IMPORT_MAX_BYTES) {
+                return ScriptImportRead(
+                    null,
+                    "$name: lebih dari 2 MB, melebihi batas " +
+                        "per file"
+                )
+            }
+            out.toByteArray()
+        }
+    } catch (e: Exception) {
+        return ScriptImportRead(
+            null,
+            "$name: gagal dibaca " +
+                "(${e.message ?: e.javaClass.simpleName})"
+        )
+    }
+    if (bytes.contains(0)) {
+        return ScriptImportRead(
+            null, "$name: file binary, bukan teks script"
+        )
+    }
+    val text = try {
+        Charsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+            .decode(ByteBuffer.wrap(bytes)).toString()
+    } catch (e: CharacterCodingException) {
+        return ScriptImportRead(
+            null, "$name: bukan teks UTF-8 yang valid"
+        )
+    }
+    return ScriptImportRead(parseScriptImport(name, text), null)
+}
+
 // Target otomatis impor .md (komentar target + cari di server).
 // Komentar <!-- target: /path --> atau <!-- target=/path --> di awal
 // file dibaca untuk mengisi path; isi file tidak diubah.
@@ -4471,93 +4667,63 @@ private data class ImportResult(
     val importNotes: Map<String, String> = emptyMap()
 )
 
-private fun importScriptFiles(context: Context, uris: List<Uri>): ImportResult {
+private fun importScriptFiles(
+    context: Context,
+    uris: List<Uri>,
+    existingNames: Set<String>
+): ImportResult {
+    if (uris.isEmpty()) {
+        return ImportResult(emptyList(), "Tidak ada file terpilih.")
+    }
     val imported = mutableListOf<SavedScript>()
-    val failed = mutableListOf<String>()
+    val lines = mutableListOf<String>()
     val notes = mutableMapOf<String, String>()
+    val takenNames = existingNames.toMutableSet()
     var autoSearchId: String? = null
+    var firstFileSeen = false
     for (uri in uris) {
-        val name = displayNameOf(context, uri)
-        val text = try {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                val bytes = input.readBytes()
-                if (bytes.size > 2_000_000 || bytes.contains(0)) null
-                else String(bytes, Charsets.UTF_8)
-            }
-        } catch (e: Exception) {
-            null
-        }
-        if (text == null) {
-            failed.add(name)
+        val read = readScriptImport(context, uri)
+        val parsed = read.parsed
+        if (parsed == null) {
+            lines.add("\u2717 " + (read.failure ?: "gagal dibaca"))
             continue
         }
-        if (name.lowercase().endsWith(".md")) {
-            // File .md = script Timpa. Path target otomatis: komentar
-            // <!-- target: /path --> menang; tanpa itu editor mencari
-            // nama file ini di server. Tebakan model_refusal hanya
-            // cadangan bila pencarian tidak menemukan apa-apa.
-            val commentTarget = parseMdTargetComment(text)
-            val guess = if (name.contains("model_refusal")) {
-                MODEL_REFUSAL_TARGET
-            } else ""
-            val script = SavedScript(
-                id = newScriptId(),
-                name = "Timpa $name",
-                code = "",
-                group = "VM",
-                fileName = name,
-                targetPath = commentTarget ?: guess,
-                fileContent = text,
-                isFolder = false,
-                folderFiles = emptyList()
-            )
-            if (commentTarget != null) {
+        val name = uniqueScriptName(parsed.suggestedName, takenNames)
+        takenNames.add(name)
+        val script = SavedScript(
+            id = newScriptId(),
+            name = name,
+            code = parsed.code,
+            group = parsed.group,
+            fileName = if (parsed.kind == ScriptImportKind.MARKDOWN) {
+                parsed.fileName
+            } else "",
+            targetPath = parsed.targetPath,
+            fileContent = parsed.fileContent,
+            isFolder = false,
+            folderFiles = emptyList()
+        )
+        imported.add(script)
+        lines.add(
+            "\u2713 ${parsed.fileName} -> $name " +
+                "(grup ${parsed.group})"
+        )
+        if (parsed.kind == ScriptImportKind.MARKDOWN &&
+            !firstFileSeen
+        ) {
+            firstFileSeen = true
+            if (parsed.hasCommentTarget) {
                 notes[script.id] =
                     "Path target dari komentar target di file .md."
-            } else if (autoSearchId == null) {
+            } else {
                 autoSearchId = script.id
             }
-            imported.add(script)
-        } else if (name.lowercase().endsWith(".py")) {
-            // File .py = script Python: bungkus heredoc supaya
-            // bisa langsung Run, masuk grup Python.
-            val base = name.dropLast(3)
-            imported.add(
-                SavedScript(
-                    id = newScriptId(),
-                    name = base.ifEmpty { name },
-                    code = wrapPythonScript(text),
-                    group = "Python",
-                    fileName = "",
-                    targetPath = "",
-                    fileContent = "",
-                    isFolder = false,
-                    folderFiles = emptyList()
-                )
-            )
-        } else {
-            imported.add(
-                SavedScript(
-                    id = newScriptId(),
-                    name = name,
-                    code = text,
-                    group = "VM",
-                    fileName = "",
-                    targetPath = "",
-                    fileContent = "",
-                    isFolder = false,
-                    folderFiles = emptyList()
-                )
-            )
         }
     }
-    val message = when {
-        failed.isNotEmpty() ->
-            "Gagal dibaca (bukan teks / >2 MB): " + failed.joinToString(", ")
-        imported.isEmpty() -> "Tidak ada file terpilih."
-        else -> null
-    }
-    return ImportResult(imported, message, autoSearchId, notes)
+    val failedCount = uris.size - imported.size
+    val summary = "Impor selesai: ${imported.size} berhasil, " +
+        "$failedCount gagal.\n" + lines.joinToString("\n")
+    return ImportResult(imported, summary, autoSearchId, notes)
 }
 
 // Jalan rekursif folder SAF manual lewat DocumentsContract
@@ -4678,7 +4844,10 @@ fun ScriptScreen(store: AppStore, onBack: () -> Unit) {
         if (uris.isNotEmpty()) {
             scope.launch {
                 val result = withContext(Dispatchers.IO) {
-                    importScriptFiles(context, uris)
+                    importScriptFiles(
+                        context, uris,
+                        store.scripts.map { it.name }.toSet()
+                    )
                 }
                 store.scripts.addAll(result.scripts)
                 store.saveScripts()
@@ -4796,7 +4965,7 @@ fun ScriptScreen(store: AppStore, onBack: () -> Unit) {
                                     }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("Impor File (.md/.sh/.py)") },
+                                    text = { Text("Impor dari Files (.sh/.bash/.zsh/.py/.md/.txt)") },
                                     leadingIcon = { Icon(Icons.Outlined.UploadFile, null) },
                                     onClick = {
                                         addMenu = false
@@ -4870,7 +5039,12 @@ fun ScriptScreen(store: AppStore, onBack: () -> Unit) {
                                     MJRAccent.Green,
                                     "Save commands you run often and execute them on many servers with one tap.",
                                     actionTitle = "Add Script",
-                                    actionIcon = Icons.Outlined.Add
+                                    actionIcon = Icons.Outlined.Add,
+                                    secondaryActionTitle = "Impor dari Files",
+                                    secondaryActionIcon = Icons.Outlined.UploadFile,
+                                    onSecondaryAction = {
+                                        fileLauncher.launch(arrayOf("*/*"))
+                                    }
                                 ) { addingTemplate = "shell" }
                             }
                         } else if (filtered.isEmpty()) {
@@ -5084,7 +5258,22 @@ private fun ScriptEditorScreen(
     var code by remember(initial.id) { mutableStateOf(initial.code) }
     var targetPath by remember(initial.id) { mutableStateOf(initial.targetPath) }
     var fileContent by remember(initial.id) { mutableStateOf(initial.fileContent) }
+    var editorFileName by remember(initial.id) {
+        mutableStateOf(initial.fileName)
+    }
+    var editorIsFolder by remember(initial.id) {
+        mutableStateOf(initial.isFolder)
+    }
     val editorScope = rememberCoroutineScope()
+    val editorContext = LocalContext.current
+    var pendingImport by remember(initial.id) {
+        mutableStateOf<ParsedScriptImport?>(null)
+    }
+    var importError by remember(initial.id) {
+        mutableStateOf<String?>(null)
+    }
+
+
     var searchingTarget by remember(initial.id) { mutableStateOf(false) }
     var targetCandidates by remember(initial.id) {
         mutableStateOf<List<MdTargetCandidate>>(emptyList())
@@ -5109,7 +5298,12 @@ private fun ScriptEditorScreen(
         onTargetResolved(
             initial.copy(
                 name = name.trim(), group = group.trim(),
-                targetPath = candidate.path, fileContent = fileContent
+                fileName = editorFileName,
+                targetPath = candidate.path, fileContent = fileContent,
+                isFolder = editorIsFolder,
+                folderFiles = if (editorIsFolder) {
+                    folderFiles.toList()
+                } else emptyList()
             )
         )
     }
@@ -5135,8 +5329,13 @@ private fun ScriptEditorScreen(
                         initial.copy(
                             name = name.trim(),
                             group = group.trim(),
+                            fileName = editorFileName,
                             targetPath = only.path,
-                            fileContent = fileContent
+                            fileContent = fileContent,
+                            isFolder = editorIsFolder,
+                            folderFiles = if (editorIsFolder) {
+                                folderFiles.toList()
+                            } else emptyList()
                         )
                     )
                 } else {
@@ -5150,7 +5349,7 @@ private fun ScriptEditorScreen(
             found.isEmpty() -> {
                 targetSearchNote = notePrefix +
                     "Pencarian di ${profile.name} tidak " +
-                    "menemukan ${initial.fileName}. " +
+                    "menemukan ${editorFileName}. " +
                     if (targetPath.isBlank()) {
                         "Isi path target manual."
                     } else {
@@ -5161,7 +5360,7 @@ private fun ScriptEditorScreen(
             else -> {
                 targetSearchNote = notePrefix +
                     "Ketemu ${found.size} file bernama " +
-                    "${initial.fileName} di ${profile.name} — " +
+                    "${editorFileName} di ${profile.name} — " +
                     "pilih yang benar."
             }
         }
@@ -5194,11 +5393,11 @@ private fun ScriptEditorScreen(
         searchingTarget = true
         targetCandidates = emptyList()
         targetSearchNote = if (isShell) {
-            "Mencari ${initial.fileName} di seluruh " +
+            "Mencari ${editorFileName} di seluruh " +
                 "filesystem ${profile.name} mulai / (locate " +
                 "dulu, lalu find penuh; bisa dibatalkan)…"
         } else {
-            "Mencari ${initial.fileName} terbatas di panel " +
+            "Mencari ${editorFileName} terbatas di panel " +
                 "${profile.name} (maks 400 folder; bisa " +
                 "dibatalkan)…"
         }
@@ -5206,7 +5405,7 @@ private fun ScriptEditorScreen(
             try {
                 if (isPanelSearchable && !isShell) {
                     val found = mdPanelSearch(
-                        profile, initial.fileName
+                        profile, editorFileName
                     ) { generation == searchGeneration }
                     if (generation != searchGeneration) {
                         return@launch
@@ -5225,7 +5424,7 @@ private fun ScriptEditorScreen(
                 try {
                     val output = Remote(profile).run(
                         mdTargetSearchCommand(
-                            initial.fileName, "locate"),
+                            editorFileName, "locate"),
                         timeoutSeconds = 30)
                     val located = parseMdTargetSearch(output)
                     if (located != null) {
@@ -5254,7 +5453,7 @@ private fun ScriptEditorScreen(
                 // Tahap 2: find/walk penuh dari /.
                 val output = Remote(profile).run(
                     mdTargetSearchCommand(
-                        initial.fileName, "full"),
+                        editorFileName, "full"),
                     timeoutSeconds = 140)
                 if (generation != searchGeneration) return@launch
                 searchingTarget = false
@@ -5308,7 +5507,7 @@ private fun ScriptEditorScreen(
     }
 
     LaunchedEffect(initial.id) {
-        if (autoSearchTarget && initial.isFileScript && !initial.isFolder) {
+        if (autoSearchTarget && editorIsFileScript() && !editorIsFolder) {
             startTargetSearch()
         }
     }
@@ -5318,9 +5517,78 @@ private fun ScriptEditorScreen(
     }
     var editingFileIndex by remember(initial.id) { mutableStateOf<Int?>(null) }
 
+    fun editorIsFileScript(): Boolean = editorFileName.isNotEmpty()
+
+    fun editorIsEmpty(): Boolean =
+        folderFiles.isEmpty() &&
+            fileContent.isBlank() &&
+            (code.isBlank() || code == PYTHON_SCRIPT_TEMPLATE)
+
+    fun applyEditorImport(parsed: ParsedScriptImport) {
+        pendingImport = null
+        if (name.isBlank() ||
+            name.trim() in listOf("Add Script", "Edit Script", "Script")
+        ) {
+            name = parsed.suggestedName
+        }
+        editorIsFolder = false
+        when (parsed.kind) {
+            ScriptImportKind.MARKDOWN -> {
+                code = ""
+                editorFileName = parsed.fileName
+                fileContent = parsed.fileContent
+                // Target lama milik file lain tidak dipertahankan;
+                // komentar target/tebakan file baru yang berlaku.
+                targetPath = parsed.targetPath
+                if (group.isBlank()) group = parsed.group
+                targetSearchNote = if (parsed.hasCommentTarget) {
+                    "Path target dari komentar target di file .md."
+                } else {
+                    "File .md diimpor ke editor. Isi path target " +
+                        "manual atau pakai Cari path di server."
+                }
+            }
+            ScriptImportKind.PYTHON -> {
+                code = parsed.code
+                editorFileName = ""
+                fileContent = ""
+                targetPath = ""
+                group = parsed.group
+            }
+            ScriptImportKind.SHELL -> {
+                code = parsed.code
+                editorFileName = ""
+                fileContent = ""
+                targetPath = ""
+                if (group.isBlank()) group = parsed.group
+            }
+        }
+    }
+
+    // Impor dari Files di editor: satu file SAF, mengganti isi
+    // editor sesudah konfirmasi bila editor tidak kosong. Belum
+    // tersimpan sampai Simpan ditekan; tidak langsung dijalankan.
+    val editorImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            editorScope.launch {
+                val read = withContext(Dispatchers.IO) {
+                    readScriptImport(editorContext, uri)
+                }
+                val parsed = read.parsed
+                when {
+                    parsed == null ->
+                        importError = read.failure ?: "gagal dibaca"
+                    editorIsEmpty() -> applyEditorImport(parsed)
+                    else -> pendingImport = parsed
+                }
+            }
+        }
+    }
     val valid = name.isNotBlank() && when {
-        initial.isFolder -> targetPath.isNotBlank() && folderFiles.isNotEmpty()
-        initial.isFileScript -> targetPath.isNotBlank() && fileContent.isNotEmpty()
+        editorIsFolder -> targetPath.isNotBlank() && folderFiles.isNotEmpty()
+        editorIsFileScript() -> targetPath.isNotBlank() && fileContent.isNotEmpty()
         else -> code.isNotBlank()
     }
 
@@ -5338,9 +5606,13 @@ private fun ScriptEditorScreen(
                                 name = name.trim(),
                                 group = group.trim(),
                                 code = code,
+                                fileName = editorFileName,
                                 targetPath = targetPath.trim(),
                                 fileContent = fileContent,
-                                folderFiles = folderFiles.toList()
+                                isFolder = editorIsFolder,
+                                folderFiles = if (editorIsFolder) {
+                                    folderFiles.toList()
+                                } else emptyList()
                             )
                         )
                     }
@@ -5372,7 +5644,41 @@ private fun ScriptEditorScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
             }
-            if (initial.isFolder) {
+            item {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            editorImportLauncher.launch(
+                                arrayOf("*/*")
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            Icons.Outlined.UploadFile,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Impor dari Files")
+                    }
+                    Text(
+                        "Satu file .sh/.bash/.zsh/.py/.md/.txt atau " +
+                            "teks tanpa ekstensi, maks 2 MB. Isi " +
+                            "editor diganti isi file (konfirmasi " +
+                            "dulu bila editor tidak kosong); .py " +
+                            "masuk grup Python terbungkus heredoc, " +
+                            ".md jadi script Timpa. Tidak langsung " +
+                            "dijalankan.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme
+                            .onSurfaceVariant
+                    )
+                }
+            }
+            if (editorIsFolder) {
                 item {
                     Card(shape = RoundedCornerShape(12.dp)) {
                         Column(
@@ -5382,13 +5688,13 @@ private fun ScriptEditorScreen(
                             MJRSectionHeader("Folder Restore/Timpa", Icons.Outlined.Folder, MJRAccent.Orange)
                             Text(
                                 "Folder dari HP sudah diimpor. Run menulis copy ke " +
-                                    "~/workspace/bindmount/${initial.fileName}/ lalu " +
+                                    "~/workspace/bindmount/${editorFileName}/ lalu " +
                                     "bind-mount menimpa folder target EROFS di VM terpilih.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            StatRow("Folder", initial.fileName)
-                            StatRow("Copy di VM", "~/workspace/bindmount/${initial.fileName}/")
+                            StatRow("Folder", editorFileName)
+                            StatRow("Copy di VM", "~/workspace/bindmount/${editorFileName}/")
                             Text(
                                 "${folderFiles.size} file termasuk subfolder. Ketuk file untuk edit isinya.",
                                 style = MaterialTheme.typography.bodySmall,
@@ -5454,7 +5760,7 @@ private fun ScriptEditorScreen(
                         }
                     }
                 }
-            } else if (initial.isFileScript) {
+            } else if (editorIsFileScript()) {
                 item {
                     Card(shape = RoundedCornerShape(12.dp)) {
                         Column(
@@ -5462,8 +5768,8 @@ private fun ScriptEditorScreen(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             MJRSectionHeader("File Timpa", Icons.Outlined.Article, MJRAccent.Purple)
-                            StatRow("File", initial.fileName)
-                            StatRow("Copy di VM", "~/workspace/bindmount/${initial.fileName}")
+                            StatRow("File", editorFileName)
+                            StatRow("Copy di VM", "~/workspace/bindmount/${editorFileName}")
                         }
                     }
                 }
@@ -5497,7 +5803,7 @@ private fun ScriptEditorScreen(
                                     strokeWidth = 2.dp
                                 )
                                 Text(
-                                    "Mencari ${initial.fileName} di " +
+                                    "Mencari ${editorFileName} di " +
                                         (searchProfile()?.name ?: "server") +
                                         "…",
                                     style = MaterialTheme.typography.bodySmall,
@@ -5715,6 +6021,44 @@ private fun ScriptEditorScreen(
                 }
             }
         }
+    }
+
+    val pending = pendingImport
+    if (pending != null) {
+        AlertDialog(
+            onDismissRequest = { pendingImport = null },
+            title = { Text("Ganti isi editor?") },
+            text = {
+                Text(
+                    "Isi editor sekarang akan diganti isi " +
+                        "${pending.fileName}. Hasil impor belum " +
+                        "tersimpan sampai kamu tap Simpan."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { applyEditorImport(pending) }
+                ) { Text("Ganti dengan ${pending.fileName}") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingImport = null }) {
+                    Text("Batal")
+                }
+            }
+        )
+    }
+    val importErrorText = importError
+    if (importErrorText != null) {
+        AlertDialog(
+            onDismissRequest = { importError = null },
+            title = { Text("Impor dari Files") },
+            text = { Text(importErrorText) },
+            confirmButton = {
+                TextButton(onClick = { importError = null }) {
+                    Text("OK")
+                }
+            }
+        )
     }
 
     val fileIndex = editingFileIndex

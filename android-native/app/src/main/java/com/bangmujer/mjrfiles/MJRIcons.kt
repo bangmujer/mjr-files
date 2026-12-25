@@ -56,6 +56,7 @@ import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.VpnKey
 import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -351,6 +352,9 @@ fun MJREmptyState(
     message: String? = null,
     actionTitle: String? = null,
     actionIcon: ImageVector? = null,
+    secondaryActionTitle: String? = null,
+    secondaryActionIcon: ImageVector? = null,
+    onSecondaryAction: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     onAction: (() -> Unit)? = null
 ) {
@@ -382,6 +386,18 @@ fun MJREmptyState(
                     Spacer(Modifier.size(6.dp))
                 }
                 Text(actionTitle)
+            }
+        }
+        if (secondaryActionTitle != null && onSecondaryAction != null) {
+            OutlinedButton(onClick = onSecondaryAction) {
+                if (secondaryActionIcon != null) {
+                    Icon(
+                        secondaryActionIcon, contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.size(6.dp))
+                }
+                Text(secondaryActionTitle)
             }
         }
     }

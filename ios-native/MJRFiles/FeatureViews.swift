@@ -3436,7 +3436,7 @@ struct SettingsView: View {
                              + "dan AI Chat dalam satu app.")
                             .multilineTextAlignment(.center)
                             .foregroundStyle(.secondary)
-                        Text("Versi 0.3.59")
+                        Text("Versi 0.3.60")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Spacer()
@@ -3632,6 +3632,188 @@ func wrapPythonScript(_ text: String) -> String {
     while lines.contains(delimiter) { delimiter = "MJR" + delimiter }
     let body = text.hasSuffix("\n") ? text : text + "\n"
     return "python3 - <<'\(delimiter)'\n" + body + delimiter
+}
+
+
+// MARK: - Impor script dari Files (daftar + editor, logika sama)
+
+// Batas ukuran per file impor script; di atas ini ditolak per file
+// dengan nama + alasannya, file lain dalam batch tetap jalan.
+let scriptImportMaxBytes = 2_000_000
+let scriptImportExtensions: Set<String> = [
+    "sh", "bash", "zsh", "py", "md", "txt"
+]
+
+enum ScriptImportKind {
+    case shell
+    case python
+    case markdown
+}
+
+struct ParsedScriptImport {
+    let fileName: String
+    let kind: ScriptImportKind
+    let suggestedName: String
+    let group: String
+    // Code siap Run (shell apa adanya / Python terbungkus heredoc);
+    // kosong untuk .md Timpa yang isinya di fileContent.
+    let code: String
+    let fileContent: String
+    // Hanya .md: komentar target menang, tebakan model_refusal
+    // cadangan, selain itu kosong (editor mencari di server).
+    let targetPath: String
+    let hasCommentTarget: Bool
+}
+
+enum ScriptImportReadResult {
+    case success(ParsedScriptImport)
+    // Pesan lengkap "namafile: alasan" untuk laporan per file.
+    case failure(String)
+}
+
+// ".bashrc" = tanpa ekstensi, bukan ekstensi "bashrc".
+func scriptImportExtension(_ name: String) -> String {
+    if name.hasPrefix("."),
+       !name.dropFirst().contains(".") {
+        return ""
+    }
+    return (name as NSString).pathExtension.lowercased()
+}
+
+func scriptImportBaseName(_ name: String) -> String {
+    guard !scriptImportExtension(name).isEmpty else { return name }
+    let base = (name as NSString).deletingPathExtension
+    return base.isEmpty ? name : base
+}
+
+// Shebang baris pertama: python -> Python, shell lazim -> shell.
+// Selain itu nil (pemanggil memakai shell sebagai bawaan).
+func scriptImportShebangKind(_ text: String) -> ScriptImportKind? {
+    guard let firstLine = text.split(
+        separator: "\n", maxSplits: 1,
+        omittingEmptySubsequences: false).first,
+        firstLine.hasPrefix("#!")
+    else { return nil }
+    let line = firstLine.lowercased()
+    if line.contains("python") { return .python }
+    let shells = ["bash", "zsh", "dash", "ash", "ksh", "fish",
+                  "/sh", " sh"]
+    if shells.contains(where: { line.contains($0) }) {
+        return .shell
+    }
+    return nil
+}
+
+// Klasifikasi satu file teks yang sudah terbaca. Ekstensi menang
+// atas shebang (.py/.md/.sh/.bash/.zsh); .txt dan tanpa ekstensi
+// mengikuti shebang, selain itu shell. Isi shell/Python dinormalkan
+// CRLF -> LF dan BOM dibuang (keduanya merusak shebang di server);
+// isi .md Timpa dipertahankan apa adanya selain BOM.
+func parseScriptImport(fileName: String,
+                       text rawText: String) -> ParsedScriptImport {
+    var text = rawText
+    if text.hasPrefix("\u{FEFF}") { text.removeFirst() }
+    let ext = scriptImportExtension(fileName)
+    let kind: ScriptImportKind
+    switch ext {
+    case "md":
+        kind = .markdown
+    case "py":
+        kind = .python
+    case "sh", "bash", "zsh":
+        kind = .shell
+    default:
+        kind = scriptImportShebangKind(text) ?? .shell
+    }
+    let codeText = text
+        .replacingOccurrences(of: "\r\n", with: "\n")
+        .replacingOccurrences(of: "\r", with: "\n")
+    switch kind {
+    case .markdown:
+        let commentTarget = parseMdTargetComment(text)
+        let guess = fileName.contains("model_refusal")
+            ? "/opt/hatch-private/prompts/hatch-safety/crates/hatch-safety/prompts/model_refusal_response.md"
+            : ""
+        return ParsedScriptImport(
+            fileName: fileName, kind: kind,
+            suggestedName: "Timpa \(fileName)", group: "VM",
+            code: "", fileContent: text,
+            targetPath: commentTarget ?? guess,
+            hasCommentTarget: commentTarget != nil)
+    case .python:
+        return ParsedScriptImport(
+            fileName: fileName, kind: kind,
+            suggestedName: scriptImportBaseName(fileName),
+            group: "Python",
+            code: wrapPythonScript(codeText), fileContent: "",
+            targetPath: "", hasCommentTarget: false)
+    case .shell:
+        return ParsedScriptImport(
+            fileName: fileName, kind: kind,
+            suggestedName: scriptImportBaseName(fileName),
+            group: "VM", code: codeText, fileContent: "",
+            targetPath: "", hasCommentTarget: false)
+    }
+}
+
+// Nama duplikat (daftar lama maupun sesama batch) diberi " (2)" dst.
+func uniqueScriptName(_ base: String,
+                      existing: Set<String>) -> String {
+    let trimmed = base.trimmingCharacters(in: .whitespaces)
+    let name = trimmed.isEmpty ? "Script" : trimmed
+    if !existing.contains(name) { return name }
+    var suffix = 2
+    while existing.contains("\(name) (\(suffix))") {
+        suffix += 1
+    }
+    return "\(name) (\(suffix))"
+}
+
+// Baca + validasi satu file pilihan Files. Security-scoped resource
+// dibuka/ditutup di sini (picker asCopy memberi salinan, tapi URL
+// dari sumber lain tetap aman); ukuran dicek sebelum dibaca penuh,
+// binary (byte NUL) dan non-UTF8 ditolak, tidak pernah crash.
+func readScriptImport(_ url: URL) -> ScriptImportReadResult {
+    let name = url.lastPathComponent
+    let ext = scriptImportExtension(name)
+    if !ext.isEmpty, !scriptImportExtensions.contains(ext) {
+        return .failure(
+            "\(name): ekstensi .\(ext) tidak didukung "
+            + "(pakai .sh/.bash/.zsh/.py/.md/.txt "
+            + "atau file teks tanpa ekstensi)")
+    }
+    let scoped = url.startAccessingSecurityScopedResource()
+    defer {
+        if scoped { url.stopAccessingSecurityScopedResource() }
+    }
+    if let size = (try? url.resourceValues(
+        forKeys: [.fileSizeKey]))?.fileSize,
+        size > scriptImportMaxBytes {
+        return .failure(
+            "\(name): \(size) byte melebihi batas 2 MB per file")
+    }
+    let data: Data
+    do {
+        data = try Data(contentsOf: url)
+    } catch {
+        return .failure(
+            "\(name): gagal dibaca "
+            + "(\(error.localizedDescription))")
+    }
+    if data.count > scriptImportMaxBytes {
+        return .failure(
+            "\(name): \(data.count) byte melebihi batas "
+            + "2 MB per file")
+    }
+    if data.contains(0) {
+        return .failure(
+            "\(name): file binary, bukan teks script")
+    }
+    guard let text = String(data: data, encoding: .utf8) else {
+        return .failure(
+            "\(name): bukan teks UTF-8 yang valid")
+    }
+    return .success(parseScriptImport(fileName: name, text: text))
 }
 
 // MARK: - Target otomatis impor .md (komentar target + cari di server)
@@ -4119,7 +4301,14 @@ struct ScriptLibraryView: View {
                         message: "Save commands you run often and "
                             + "execute them on many servers with one tap.",
                         actionTitle: "Add Script",
-                        actionIcon: "plus.circle") {
+                        actionIcon: "plus.circle",
+                        secondaryActionTitle: "Impor dari Files",
+                        secondaryActionIcon: "doc.badge.plus",
+                        secondaryAction: {
+                            pickerPresenter.present { urls in
+                                importFiles(urls)
+                            }
+                        }) {
                             adding = SavedScript(name: "", code: "")
                         }
                 } else if filtered.isEmpty {
@@ -4192,7 +4381,7 @@ struct ScriptLibraryView: View {
                             importFiles(urls)
                         }
                     } label: {
-                        Label("Impor File (.md/.sh/.py)",
+                        Label("Impor dari Files (.sh/.bash/.zsh/.py/.md/.txt)",
                               systemImage: "doc.badge.plus")
                     }
                     Button {
@@ -4303,63 +4492,63 @@ struct ScriptLibraryView: View {
     }
 
     func importFiles(_ urls: [URL]) {
+        guard !urls.isEmpty else {
+            importMessage = "Tidak ada file terpilih."
+            return
+        }
         var imported: [SavedScript] = []
-        var failed: [String] = []
+        var lines: [String] = []
+        var existingNames = Set(scripts.map(\.name))
+        var firstFile: SavedScript?
+        var firstFileHasCommentTarget = false
         for url in urls {
-            let name = url.lastPathComponent
-            guard let data = try? Data(contentsOf: url),
-                  let text = String(data: data, encoding: .utf8) else {
-                failed.append(name)
-                continue
-            }
-            if name.lowercased().hasSuffix(".md") {
-                // File .md = script Timpa: copy di
-                // ~/workspace/bindmount/<file>. Path target otomatis:
-                // komentar <!-- target: /path --> di file menang;
-                // tanpa itu editor mencari nama file ini di server.
-                // Tebakan model_refusal hanya cadangan bila pencarian
-                // tidak menemukan apa-apa.
-                let commentTarget = parseMdTargetComment(text)
-                let guess = name.contains("model_refusal")
-                    ? "/opt/hatch-private/prompts/hatch-safety/crates/hatch-safety/prompts/model_refusal_response.md"
-                    : ""
+            switch readScriptImport(url) {
+            case .failure(let message):
+                lines.append("\u{2717} \(message)")
+            case .success(let parsed):
+                let name = uniqueScriptName(
+                    parsed.suggestedName, existing: existingNames)
+                existingNames.insert(name)
                 let script = SavedScript(
-                    name: "Timpa \(name)", code: "", group: "VM",
-                    fileName: name,
-                    targetPath: commentTarget ?? guess,
-                    fileContent: text)
-                if commentTarget != nil {
-                    importNotes[script.id] =
-                        "Path target dari komentar target di file .md."
-                }
+                    name: name, code: parsed.code,
+                    group: parsed.group,
+                    fileName: parsed.kind == .markdown
+                        ? parsed.fileName : "",
+                    targetPath: parsed.targetPath,
+                    fileContent: parsed.fileContent)
                 imported.append(script)
-            } else if name.lowercased().hasSuffix(".py") {
-                // File .py = script Python: bungkus heredoc supaya
-                // bisa langsung Run, masuk grup Python.
-                let base = (name as NSString).deletingPathExtension
-                imported.append(SavedScript(
-                    name: base.isEmpty ? name : base,
-                    code: wrapPythonScript(text), group: "Python"))
-            } else {
-                imported.append(SavedScript(
-                    name: name, code: text, group: "VM"))
+                lines.append(
+                    "\u{2713} \(parsed.fileName) -> \(name) "
+                    + "(grup \(parsed.group))")
+                if parsed.kind == .markdown, firstFile == nil {
+                    firstFile = script
+                    firstFileHasCommentTarget =
+                        parsed.hasCommentTarget
+                }
             }
         }
         scripts.append(contentsOf: imported)
         save()
-        if let first = imported.first(where: { $0.isFileScript }) {
-            // Langsung buka editor untuk konfirmasi path target;
+        let failedCount = urls.count - imported.count
+        let summary = "Impor selesai: \(imported.count) berhasil, "
+            + "\(failedCount) gagal.\n"
+            + lines.joined(separator: "\n")
+        if let firstFile {
+            // Langsung buka editor .md untuk konfirmasi path target;
             // tanpa komentar target, editor mencari di server dulu.
-            if importNotes[first.id] == nil {
-                autoSearchScriptId = first.id
+            // Laporan batch ikut sebagai catatan editor (alert di
+            // belakang sheet tidak akan kelihatan).
+            var note = summary
+            if firstFileHasCommentTarget {
+                note += "\nPath target dari komentar target "
+                    + "di file .md."
+            } else {
+                autoSearchScriptId = firstFile.id
             }
-            editing = first
-        }
-        if !failed.isEmpty {
-            importMessage = "Gagal dibaca (bukan teks UTF-8): "
-                + failed.joined(separator: ", ")
-        } else if imported.isEmpty {
-            importMessage = "Tidak ada file terpilih."
+            importNotes[firstFile.id] = note
+            editing = firstFile
+        } else {
+            importMessage = summary
         }
     }
 
@@ -4512,6 +4701,83 @@ struct ScriptEditor: View {
     @State var searchGeneration = 0
     @State var didAutoSearch = false
     @State var initialTargetPath: String?
+    // Impor dari Files di editor: satu file, mengganti isi editor
+    // sesudah konfirmasi bila editor tidak kosong. Belum tersimpan
+    // sampai Simpan ditekan, Batal editor membuang hasil impor.
+    @State var importPickerPresenter = TemplatePickerPresenter()
+    @State var pendingImport: ParsedScriptImport?
+    @State var importError: String?
+
+    var editorIsEmpty: Bool {
+        script.folderFiles.isEmpty
+            && script.fileContent
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .isEmpty
+            && (script.code
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .isEmpty
+                || script.code == pythonScriptTemplate)
+    }
+
+    func handleEditorImport(_ urls: [URL]) {
+        guard let url = urls.first else { return }
+        switch readScriptImport(url) {
+        case .failure(let message):
+            importError = message
+        case .success(let parsed):
+            if editorIsEmpty {
+                applyEditorImport(parsed)
+            } else {
+                pendingImport = parsed
+            }
+        }
+    }
+
+    func applyEditorImport(_ parsed: ParsedScriptImport) {
+        pendingImport = nil
+        let currentName = script.name
+            .trimmingCharacters(in: .whitespaces)
+        if currentName.isEmpty
+            || ["Add Script", "Edit Script", "Script"]
+                .contains(currentName) {
+            script.name = parsed.suggestedName
+        }
+        script.isFolder = false
+        script.folderFiles = []
+        switch parsed.kind {
+        case .markdown:
+            script.code = ""
+            script.fileName = parsed.fileName
+            script.fileContent = parsed.fileContent
+            // Target lama milik file lain tidak dipertahankan;
+            // komentar target/tebakan dari file baru yang berlaku,
+            // selain itu kosong untuk dicari manual/di server.
+            script.targetPath = parsed.targetPath
+            if script.group
+                .trimmingCharacters(in: .whitespaces).isEmpty {
+                script.group = parsed.group
+            }
+            targetSearchNote = parsed.hasCommentTarget
+                ? "Path target dari komentar target di file .md."
+                : "File .md diimpor ke editor. Isi path target "
+                    + "manual atau pakai Cari path di server."
+        case .python:
+            script.code = parsed.code
+            script.fileName = ""
+            script.fileContent = ""
+            script.targetPath = ""
+            script.group = parsed.group
+        case .shell:
+            script.code = parsed.code
+            script.fileName = ""
+            script.fileContent = ""
+            script.targetPath = ""
+            if script.group
+                .trimmingCharacters(in: .whitespaces).isEmpty {
+                script.group = parsed.group
+            }
+        }
+    }
 
     var searchProfile: HostProfile? {
         searchProfiles.first { $0.id == selectedSearchProfileId }
@@ -4844,6 +5110,25 @@ struct ScriptEditor: View {
                         TextField("Group (opsional)", text: $script.group)
                     }
                 }
+                Section(header: MJRSectionHeader(title: "Impor", systemName: "doc.badge.plus", accent: MJRAccent.blue)) {
+                    Button {
+                        importPickerPresenter.present(
+                            allowsMultipleSelection: false) { urls in
+                            handleEditorImport(urls)
+                        }
+                    } label: {
+                        Label("Impor dari Files",
+                              systemImage: "doc.badge.plus")
+                    }
+                    Text("Satu file .sh/.bash/.zsh/.py/.md/.txt atau "
+                         + "teks tanpa ekstensi, maks 2 MB. Isi editor "
+                         + "diganti isi file (konfirmasi dulu bila "
+                         + "editor tidak kosong); .py masuk grup "
+                         + "Python terbungkus heredoc, .md jadi "
+                         + "script Timpa. Tidak langsung dijalankan.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 if script.isFolder {
                     Section {
                         HStack(alignment: .top, spacing: 8) {
@@ -4972,6 +5257,39 @@ struct ScriptEditor: View {
                             : script.code.trimmingCharacters(
                                 in: .whitespacesAndNewlines).isEmpty))
                 }
+            }
+            .confirmationDialog(
+                "Ganti isi editor?",
+                isPresented: Binding(
+                    get: { pendingImport != nil },
+                    set: { if !$0 { pendingImport = nil } }),
+                titleVisibility: .visible
+            ) {
+                Button(
+                    "Ganti dengan "
+                        + (pendingImport?.fileName ?? "file"),
+                    role: .destructive
+                ) {
+                    if let pendingImport {
+                        applyEditorImport(pendingImport)
+                    }
+                }
+                Button("Batal", role: .cancel) {
+                    pendingImport = nil
+                }
+            } message: {
+                Text("Isi editor sekarang akan diganti isi "
+                     + (pendingImport?.fileName ?? "file terpilih")
+                     + ". Hasil impor belum tersimpan sampai kamu "
+                     + "tap Simpan.")
+            }
+            .alert("Impor dari Files", isPresented: Binding(
+                get: { importError != nil },
+                set: { if !$0 { importError = nil } }
+            )) {
+                Button("OK", role: .cancel) { importError = nil }
+            } message: {
+                Text(importError ?? "")
             }
             .onAppear {
                 if selectedSearchProfileId.isEmpty {

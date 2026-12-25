@@ -1522,12 +1522,13 @@ private enum TemplateImportKind {
 final class TemplatePickerPresenter: NSObject, UIDocumentPickerDelegate {
     private var onPick: (([URL]) -> Void)?
 
-    func present(onPick: @escaping ([URL]) -> Void) {
+    func present(allowsMultipleSelection: Bool = true,
+                 onPick: @escaping ([URL]) -> Void) {
         self.onPick = onPick
         let picker = UIDocumentPickerViewController(
             forOpeningContentTypes: [.item], asCopy: true)
         picker.delegate = self
-        picker.allowsMultipleSelection = true
+        picker.allowsMultipleSelection = allowsMultipleSelection
         guard let top = Self.topViewController() else {
             self.onPick = nil
             return

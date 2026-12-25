@@ -238,6 +238,11 @@ struct MJREmptyState: View {
     var message: String? = nil
     var actionTitle: String? = nil
     var actionIcon: String = "plus.circle"
+    var secondaryActionTitle: String? = nil
+    var secondaryActionIcon: String = "doc.badge.plus"
+    var secondaryAction: (() -> Void)? = nil
+    // action tetap parameter terakhir: caller lama memakai
+    // trailing closure untuk aksi utama.
     var action: (() -> Void)? = nil
 
     var body: some View {
@@ -258,6 +263,15 @@ struct MJREmptyState: View {
                     Label(actionTitle, systemImage: actionIcon)
                 }
                 .buttonStyle(.borderedProminent)
+            }
+            if let secondaryActionTitle, let secondaryAction {
+                Button {
+                    secondaryAction()
+                } label: {
+                    Label(secondaryActionTitle,
+                          systemImage: secondaryActionIcon)
+                }
+                .buttonStyle(.bordered)
             }
         }
         .frame(maxWidth: .infinity)
