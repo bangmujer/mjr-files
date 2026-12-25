@@ -2648,7 +2648,7 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.Download, MJRAccent.Blue) },
                                                     })
                                             }
                                             DropdownMenuItem(
-leadingIcon = { MJRPlainIcon(Icons.Outlined.DriveFileRenameOutline, MJRAccent.Blue) },
+leadingIcon = { MJRPlainIcon(Icons.Outlined.Edit, MJRAccent.Blue) },
                                                 text = { Text("Ganti Nama") },
                                                 onClick = {
                                                     menuFor = null

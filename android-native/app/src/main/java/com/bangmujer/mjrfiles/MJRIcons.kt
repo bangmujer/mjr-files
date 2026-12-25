@@ -243,6 +243,7 @@ fun MJREmptyState(
     accent: Color = MJRAccent.Blue,
     message: String? = null,
     actionTitle: String? = null,
+    actionIcon: ImageVector? = null,
     modifier: Modifier = Modifier,
     onAction: (() -> Unit)? = null
 ) {
@@ -265,7 +266,16 @@ fun MJREmptyState(
             )
         }
         if (actionTitle != null && onAction != null) {
-            Button(onClick = onAction) { Text(actionTitle) }
+            Button(onClick = onAction) {
+                if (actionIcon != null) {
+                    Icon(
+                        actionIcon, contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.size(6.dp))
+                }
+                Text(actionTitle)
+            }
         }
     }
 }

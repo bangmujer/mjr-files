@@ -3839,7 +3839,7 @@ private fun TextInputDialog(
                             Icons.Outlined.NoteAdd
                         title.contains("Rename", true) ||
                             title.contains("Ganti", true) ->
-                            Icons.Outlined.DriveFileRenameOutline
+                            Icons.Outlined.Edit
                         title.contains("chmod", true) ||
                             title.contains("Permission", true) ->
                             Icons.Outlined.Lock
@@ -3973,41 +3973,50 @@ private fun ActionSheetDialog(
                     ) {
                         val spec: Pair<ImageVector, Color> = when {
                             label.startsWith("Rename") ->
-                                Icons.Outlined.DriveFileRenameOutline to
-                                    MJRAccent.Blue
+                                Pair(Icons.Outlined.Edit, MJRAccent.Blue)
                             label.startsWith("Pindah") ->
-                                Icons.Outlined.DriveFileMoveOutline to
-                                    MJRAccent.Orange
+                                Pair(Icons.Outlined.SwapHoriz,
+                                     MJRAccent.Orange)
                             label.startsWith("Salin ke") ->
-                                Icons.Outlined.ContentCopy to MJRAccent.Teal
+                                Pair(Icons.Outlined.ContentCopy,
+                                     MJRAccent.Teal)
                             label.startsWith("Duplicate") ->
-                                Icons.Outlined.CopyAll to MJRAccent.Indigo
+                                Pair(Icons.Outlined.CopyAll,
+                                     MJRAccent.Indigo)
                             label.startsWith("Compress") ->
-                                Icons.Outlined.Archive to MJRAccent.Purple
+                                Pair(Icons.Outlined.Archive,
+                                     MJRAccent.Purple)
                             label.startsWith("Lihat Isi") ->
-                                Icons.Outlined.Visibility to MJRAccent.Cyan
+                                Pair(Icons.Outlined.Visibility,
+                                     MJRAccent.Cyan)
                             label.startsWith("Decompress") ->
-                                Icons.Outlined.Unarchive to MJRAccent.Purple
+                                Pair(Icons.Outlined.Unarchive,
+                                     MJRAccent.Purple)
                             label.startsWith("Restore") ->
-                                Icons.Outlined.Unarchive to MJRAccent.Purple
+                                Pair(Icons.Outlined.Unarchive,
+                                     MJRAccent.Purple)
                             label.startsWith("Get Info") ->
-                                Icons.Outlined.Info to MJRAccent.Gray
+                                Pair(Icons.Outlined.Info, MJRAccent.Gray)
                             label.startsWith("Permission") ->
-                                Icons.Outlined.Lock to MJRAccent.Amber
+                                Pair(Icons.Outlined.Lock, MJRAccent.Amber)
                             label.contains("bookmark", true) ->
-                                Icons.Outlined.BookmarkBorder to
-                                    MJRAccent.Cyan
+                                Pair(Icons.Outlined.BookmarkBorder,
+                                     MJRAccent.Cyan)
                             label.startsWith("Salin Path") ->
-                                Icons.Outlined.ContentCopy to MJRAccent.Gray
+                                Pair(Icons.Outlined.ContentCopy,
+                                     MJRAccent.Gray)
                             label.startsWith("Select") ->
-                                Icons.Outlined.CheckCircle to MJRAccent.Green
+                                Pair(Icons.Outlined.CheckCircle,
+                                     MJRAccent.Green)
                             label.contains("Bind Mount", true) ->
-                                Icons.Outlined.Link to MJRAccent.Teal
+                                Pair(Icons.Outlined.Link, MJRAccent.Teal)
                             label.startsWith("Download") ->
-                                Icons.Outlined.Download to MJRAccent.Blue
+                                Pair(Icons.Outlined.Download,
+                                     MJRAccent.Blue)
                             label == "Hapus" ->
-                                Icons.Outlined.Delete to MJRAccent.Red
-                            else -> Icons.Outlined.MoreVert to MJRAccent.Gray
+                                Pair(Icons.Outlined.Delete, MJRAccent.Red)
+                            else -> Pair(Icons.Outlined.MoreVert,
+                                         MJRAccent.Gray)
                         }
                         MJRPlainIcon(spec.first, spec.second)
                         Spacer(Modifier.width(10.dp))
