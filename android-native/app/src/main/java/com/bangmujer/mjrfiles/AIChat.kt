@@ -2857,24 +2857,6 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         AIChatService.stop(context)
     }
 
-    // Loop agen: checkpoint tiap langkah, backoff network hanya
-    // request model (3x), tool pending diselesaikan dulu saat
-    // resume. Berjalan di scope runtime + foreground service.
-    fun launchAgentLoop() {
-        if (AIChatRuntime.loopActiveState.value) return
-        ensureNotificationPermission()
-        AIChatService.start(context)
-        AIChatRuntime.loopActiveState.value = true
-        job = scope.launch {
-            try {
-                launchAgentLoopBody()
-            } finally {
-                AIChatRuntime.loopActiveState.value = false
-                AIChatService.stop(context)
-            }
-        }
-    }
-
     // Loop model+tool yang sudah ada, dipakai apa adanya
     // untuk chat satu model (Multi Agent OFF, roleId "",
     // finishCheckpoint true) dan untuk Eksekutor Multi
@@ -3631,6 +3613,24 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
     }
 
 
+
+    // Loop agen: checkpoint tiap langkah, backoff network hanya
+    // request model (3x), tool pending diselesaikan dulu saat
+    // resume. Berjalan di scope runtime + foreground service.
+    fun launchAgentLoop() {
+        if (AIChatRuntime.loopActiveState.value) return
+        ensureNotificationPermission()
+        AIChatService.start(context)
+        AIChatRuntime.loopActiveState.value = true
+        job = scope.launch {
+            try {
+                launchAgentLoopBody()
+            } finally {
+                AIChatRuntime.loopActiveState.value = false
+                AIChatService.stop(context)
+            }
+        }
+    }
 
     // Lanjutkan dari checkpoint: hanya request model terakhir /
     // tool belum selesai, history tidak dipotong.
@@ -5427,10 +5427,6 @@ object AISpeaker {
     }
 }
 
-// Bar aksi di bawah jawaban AI selesai, gaya ChatGPT: salin,
-// like/dislike, speaker, bagikan, titik 3 (reaksi emoji, buat
-// ulang, salin markdown, ekspor .md).
-@Composable
 // Nama usulan simpan jawaban: slug heading pertama, else
 // jawaban-ai.md.
 fun aiAnswerFileName(text: String): String {
@@ -5447,12 +5443,17 @@ fun aiAnswerFileName(text: String): String {
     return "jawaban-ai.md"
 }
 
+// Bar aksi di bawah jawaban AI selesai, gaya ChatGPT: salin,
+// like/dislike, speaker, bagikan, titik 3 (reaksi emoji, buat
+// ulang, salin markdown, ekspor .md).
+@Composable
 private fun AIAssistantActionBar(
     item: AIItem,
     onFeedback: (String) -> Unit,
     onReaction: (String) -> Unit,
     onRegenerate: (() -> Unit)?
 ) {
+    val context = LocalContext.current
     val saveAnswerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/markdown")
     ) { uri ->
@@ -5466,7 +5467,6 @@ private fun AIAssistantActionBar(
             } catch (e: Exception) { }
         }
     }
-    val context = LocalContext.current
     var copied by remember(item.id) { mutableStateOf(false) }
     var menuOpen by remember(item.id) { mutableStateOf(false) }
     val gray = MaterialTheme.colorScheme.onSurfaceVariant

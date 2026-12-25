@@ -65,7 +65,7 @@ final class BackgroundKeepAlive: ObservableObject {
             // engine bersih; sesudah interruption selesai,
             // nyalakan lagi bila
             // kerja masih jalan.
-            guard let raw = note.userInfo[
+            guard let raw = note.userInfo?[
                 AVAudioSessionInterruptionTypeKey] as? UInt,
                   let type = AVAudioSession.InterruptionType(
                     rawValue: raw) else { return }
