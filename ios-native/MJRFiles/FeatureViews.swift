@@ -3116,7 +3116,7 @@ struct VpsView: View {
                 }
             } header: {
                 MJRSectionHeader(title: "Service systemd",
-                                 systemImage: "gearshape",
+                                 systemName: "gearshape",
                                  accent: MJRAccent.green)
             }
             Section {
