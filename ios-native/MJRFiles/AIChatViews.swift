@@ -254,6 +254,35 @@ enum AIStore {
         get { defaults.string(forKey: "ai_approval_mode") ?? "ask" }
         set { defaults.set(newValue, forKey: "ai_approval_mode") }
     }
+    // Hemat Token (Chat Settings > Hemat Token). Default hemat
+    // berlaku juga untuk user lama yang belum pernah mengatur:
+    // output tool ke model maks 4.000 karakter, perintah hemat
+    // output ON, history terkirim terakhir 20 pesan.
+    static var toolOutputLimit: Int {
+        get {
+            let v = defaults.integer(forKey: "ai_tool_output_limit")
+            return [2000, 4000, 12000, 30000].contains(v) ? v : 4000
+        }
+        set { defaults.set(newValue, forKey: "ai_tool_output_limit") }
+    }
+    static var frugalCommands: Bool {
+        get {
+            defaults.object(forKey: "ai_frugal_commands") == nil
+                ? true
+                : defaults.bool(forKey: "ai_frugal_commands")
+        }
+        set { defaults.set(newValue, forKey: "ai_frugal_commands") }
+    }
+    // 0 = semua pesan dikirim.
+    static var historyLimit: Int {
+        get {
+            guard defaults.object(forKey: "ai_history_limit") != nil
+            else { return 20 }
+            let v = defaults.integer(forKey: "ai_history_limit")
+            return [0, 10, 20, 40].contains(v) ? v : 20
+        }
+        set { defaults.set(newValue, forKey: "ai_history_limit") }
+    }
     // Tool yang dipilih "Selalu izinkan tool ini" di kartu Run:
     // tool itu saja tidak ditanya lagi selamanya, tool lain tetap
     // tanya setiap kali (default). Dicabut di Chat Settings.
@@ -320,6 +349,204 @@ enum AIStore {
     static var providerHost: String {
         URL(string: baseURL)?.host ?? baseURL
     }
+}
+
+// MARK: - Hemat Token
+//
+// Kartu tool di layar selalu output utuh. Yang dipotong hanya
+// salinan yang dikirim ke model: head+tail (awal+akhir, tengah
+// dibuang) dengan penanda jelas supaya model minta potongan
+// spesifik (head/tail/grep/sed rentang), bukan dump ulang.
+func aiHeadTailTruncate(_ text: String, limit: Int) -> String {
+    guard limit > 0, text.count > limit else { return text }
+    let marker = "\n[output dipotong: \(limit) dari "
+        + "\(text.count) karakter, pakai head/tail/grep "
+        + "untuk bagian lain]\n"
+    let keep = max(0, limit - marker.count)
+    let headCount = keep * 2 / 3
+    let tailCount = keep - headCount
+    return String(text.prefix(headCount)) + marker
+        + String(text.suffix(tailCount))
+}
+
+func aiGroupedNumber(_ value: Int) -> String {
+    let digits = String(abs(value))
+    var out = ""
+    for (i, ch) in digits.enumerated() {
+        if i > 0 && (digits.count - i) % 3 == 0 { out += "." }
+        out.append(ch)
+    }
+    return (value < 0 ? "-" : "") + out
+}
+
+// Teks polos satu pesan history untuk ringkasan/perkiraan.
+// Gambar lampiran tidak dihitung dari base64-nya.
+private func aiHistoryPlainText(_ message: [String: Any]) -> String {
+    if let s = message["content"] as? String { return s }
+    if let parts = message["content"] as? [[String: Any]] {
+        return parts.compactMap { $0["text"] as? String }
+            .joined(separator: " ")
+    }
+    return ""
+}
+
+private func aiFlatShort(_ text: String, _ max: Int) -> String {
+    let flat = text.split(whereSeparator: { $0.isWhitespace })
+        .joined(separator: " ")
+    return flat.count <= max ? flat
+        : String(flat.prefix(max)) + "…"
+}
+
+// Ringkasan mekanis lokal pesan lama yang tidak dikirim:
+// daftar tool yang sudah dijalankan + hasil akhirnya pendek,
+// supaya model tidak mengulang tool. TIDAK memanggil model
+// (itu bakar token); ini perkiraan lokal, disebut apa adanya.
+private func aiLocalHistorySummary(
+    _ dropped: [[String: Any]]) -> String {
+    var lines: [String] = []
+    for message in dropped {
+        let role = (message["role"] as? String) ?? ""
+        switch role {
+        case "user":
+            let text = aiFlatShort(aiHistoryPlainText(message), 140)
+            if !text.isEmpty { lines.append("- User: " + text) }
+        case "assistant":
+            if let calls = message["tool_calls"]
+                as? [[String: Any]], !calls.isEmpty {
+                for call in calls {
+                    let fn = call["function"] as? [String: Any]
+                    let name = (fn?["name"] as? String) ?? "tool"
+                    let args = (fn?["arguments"] as? String) ?? ""
+                    lines.append("- Tool " + name + ": "
+                        + aiFlatShort(args, 140))
+                }
+            } else {
+                let text = aiFlatShort(
+                    aiHistoryPlainText(message), 140)
+                if !text.isEmpty { lines.append("- AI: " + text) }
+            }
+        case "tool":
+            let text = aiFlatShort(aiHistoryPlainText(message), 180)
+            if !text.isEmpty {
+                lines.append("- Hasil tool: " + text)
+            }
+        default:
+            break
+        }
+    }
+    // Ambil yang paling baru, total dibatasi supaya ringkasan
+    // sendiri tidak jadi beban token.
+    var kept: [String] = []
+    var total = 0
+    for line in lines.suffix(30).reversed() {
+        if total + line.count > 3000 { break }
+        kept.insert(line, at: 0)
+        total += line.count
+    }
+    return "[Ringkasan lokal otomatis \(dropped.count) pesan lama "
+        + "yang tidak dikirim demi hemat token. Ini ringkasan "
+        + "mekanis lokal (perkiraan), bukan dari model. Tool "
+        + "berikut sudah dijalankan, jangan ulangi tanpa alasan "
+        + "baru; minta potongan spesifik bila perlu detail:]\n"
+        + kept.joined(separator: "\n")
+}
+
+// History yang benar-benar dikirim ke model request ini:
+// terakhir N pesan (batas aman: tidak mulai dari pesan tool
+// yatim tanpa tool_calls pasangannya, provider menolak itu),
+// pesan lama diganti ringkasan lokal, output tool lama
+// dipotong maks 1.000 karakter kecuali tool terakhir yang
+// mengikuti batas output tool. Argumen besar tool lama
+// (content/code save_file/save_script) juga dipotong supaya
+// tidak terkirim ulang utuh tiap request.
+func aiHistoryForModel(_ historyJSON: [String],
+                       toolLimit: Int = AIStore.toolOutputLimit,
+                       historyLimit: Int = AIStore.historyLimit)
+    -> [[String: Any]] {
+    var all: [[String: Any]] = []
+    for raw in historyJSON {
+        if let obj = try? JSONSerialization.jsonObject(
+            with: Data(raw.utf8)) as? [String: Any] {
+            all.append(obj)
+        }
+    }
+    let limit = historyLimit
+    var start = 0
+    if limit > 0 && all.count > limit {
+        start = all.count - limit
+        while start < all.count
+            && (all[start]["role"] as? String) == "tool" {
+            start += 1
+        }
+    }
+    var out: [[String: Any]] = []
+    if start > 0 {
+        out.append(["role": "user",
+                    "content": aiLocalHistorySummary(
+                        Array(all[..<start]))])
+    }
+    let kept = Array(all[start...])
+    let lastToolIndex = kept.lastIndex(
+        where: { ($0["role"] as? String) == "tool" })
+    let lastAssistantIndex = kept.lastIndex(
+        where: { ($0["role"] as? String) == "assistant" })
+    for (index, message) in kept.enumerated() {
+        var msg = message
+        let role = (msg["role"] as? String) ?? ""
+        if role == "tool", let content = msg["content"] as? String {
+            let cap = index == lastToolIndex
+                ? toolLimit : 1000
+            msg["content"] = aiHeadTailTruncate(content, limit: cap)
+        }
+        if role == "assistant", index != lastAssistantIndex,
+           var calls = msg["tool_calls"] as? [[String: Any]] {
+            for i in calls.indices {
+                guard var fn = calls[i]["function"]
+                        as? [String: Any],
+                      let argsText = fn["arguments"] as? String,
+                      argsText.count > 1000,
+                      var args = (try? JSONSerialization.jsonObject(
+                        with: Data(argsText.utf8)))
+                        as? [String: Any]
+                else { continue }
+                for key in ["content", "code", "script"] {
+                    if let value = args[key] as? String,
+                       value.count > 1000 {
+                        args[key] = aiHeadTailTruncate(
+                            value, limit: 1000)
+                    }
+                }
+                if let data = try? JSONSerialization.data(
+                    withJSONObject: args),
+                   let raw = String(data: data, encoding: .utf8) {
+                    fn["arguments"] = raw
+                    calls[i]["function"] = fn
+                }
+            }
+            msg["tool_calls"] = calls
+        }
+        out.append(msg)
+    }
+    return out
+}
+
+// Perkiraan kasar ukuran request berikutnya (karakter history
+// terkirim + system prompt). Labelnya perkiraan lokal di UI;
+// usage resmi tetap hanya angka server.
+func aiNextRequestChars(historyJSON: [String],
+                        systemChars: Int,
+                        toolLimit: Int = AIStore.toolOutputLimit,
+                        historyLimit: Int = AIStore.historyLimit) -> Int {
+    var total = systemChars
+    for message in aiHistoryForModel(
+        historyJSON, toolLimit: toolLimit,
+        historyLimit: historyLimit) {
+        if let data = try? JSONSerialization.data(
+            withJSONObject: message) {
+            total += data.count
+        }
+    }
+    return total
 }
 
 struct AIPendingApproval: Identifiable {
@@ -1050,6 +1277,17 @@ final class AIChatEngine: ObservableObject {
         check...") di jawaban akhir; langsung sampaikan hasil atau \
         tindakanmu.
         """
+        if AIStore.frugalCommands {
+            text += "\n\nHemat token: selalu batasi output "
+                + "perintah. Pakai head/tail/grep -n/wc -l/"
+                + "sed -n rentang baris, cek ukuran/jumlah "
+                + "baris dulu (wc -l, ls -la, du -sh) sebelum "
+                + "membaca isi. Hindari cat file besar, "
+                + "journalctl tanpa -n, find tanpa head, dan "
+                + "dump direktori/log utuh. Bila output "
+                + "ditandai dipotong, minta potongan spesifik "
+                + "berikutnya, jangan ulangi dump yang sama."
+        }
         let active = activeSkills
         if !active.isEmpty {
             text += "\n\nSkills aktif:\n" + active
@@ -1207,7 +1445,11 @@ final class AIChatEngine: ObservableObject {
     // kartu), hasil gagal lama tidak ikut terkirim dobel.
     private func upsertToolHistory(callId: String,
                                    output: String) {
-        let content = String(output.prefix(12000))
+        // Disimpan lebih longgar dari batas kirim supaya
+        // menaikkan batas di setting berlaku untuk output
+        // baru; pemotongan ke model terjadi di
+        // aiHistoryForModel, kartu layar tetap utuh.
+        let content = aiHeadTailTruncate(output, limit: 60000)
         for i in session.historyJSON.indices {
             guard let data = session.historyJSON[i]
                     .data(using: .utf8),
@@ -1770,15 +2012,33 @@ final class AIChatEngine: ObservableObject {
         return item
     }
 
+    // Perkiraan karakter request berikutnya untuk composer/
+    // banner chat panjang (perkiraan lokal, bukan server).
+    func systemPromptChars(server: HostProfile?) -> Int {
+        systemPrompt(server: server).count
+    }
+
+    private var estimateCacheKey: String = ""
+    private var estimateCacheValue: Int = 0
+    func nextRequestChars(server: HostProfile?) -> Int {
+        // Cache per bentuk history+setting: composer/banner
+        // membaca ini tiap render, termasuk saat streaming.
+        let key = "\(session.id)-\(session.historyJSON.count)-"
+            + "\(session.historyJSON.last?.count ?? 0)-"
+            + "\(AIStore.toolOutputLimit)-\(AIStore.historyLimit)-"
+            + "\(AIStore.frugalCommands)-\(server?.id ?? "")"
+        if key == estimateCacheKey { return estimateCacheValue }
+        let value = aiNextRequestChars(
+            historyJSON: session.historyJSON,
+            systemChars: systemPrompt(server: server).count)
+        estimateCacheKey = key
+        estimateCacheValue = value
+        return value
+    }
+
     private func callModel(server: HostProfile?,
                            key: String) async throws -> [String: Any] {
-        var history: [[String: Any]] = []
-        for raw in session.historyJSON {
-            if let obj = try? JSONSerialization.jsonObject(
-                with: Data(raw.utf8)) as? [String: Any] {
-                history.append(obj)
-            }
-        }
+        let history = aiHistoryForModel(session.historyJSON)
         streamingText = ""
         streamingReasoning = ""
         let callStart = Date()
@@ -2439,6 +2699,8 @@ struct AIChatView: View {
     @State var pickerPresenter = TemplatePickerPresenter()
     // Pesan user yang sedang diedit (sheet Edit pesan).
     @State var editTarget: AIEditTarget? = nil
+    // Banner chat panjang ditutup per sesi, tidak memaksa.
+    @State var longBannerDismissedFor: String = ""
 
     init() {
         _serverId = State(
@@ -2454,6 +2716,7 @@ struct AIChatView: View {
         VStack(spacing: 0) {
             header
             messages
+            longChatBanner
             checkpointBanner
             composer
         }
@@ -2535,7 +2798,12 @@ struct AIChatView: View {
         .sheet(isPresented: $showModelSettings) {
             AIModelSettingsView(modelName: $modelName)
         }
-        .sheet(isPresented: $showChatSettings) { AIChatSettingsView() }
+        .sheet(isPresented: $showChatSettings) {
+            AIChatSettingsView(
+                historyJSON: engine.session.historyJSON,
+                systemChars: engine.systemPromptChars(
+                    server: server))
+        }
         .sheet(isPresented: $showSkills) {
             AISkillsView(
                 activeIds: engine.session.skillIds
@@ -2850,6 +3118,44 @@ struct AIChatView: View {
         }
     }
 
+    // Perkiraan request berikutnya + pengingat chat panjang.
+    private var nextChars: Int {
+        engine.nextRequestChars(server: server)
+    }
+
+    @ViewBuilder
+    private var longChatBanner: some View {
+        if nextChars > 60000
+            && longBannerDismissedFor != engine.session.id
+            && !engine.isRunning {
+            HStack(spacing: 10) {
+                Image(systemName: "gauge")
+                    .foregroundStyle(Color.orange)
+                Text("Chat sudah panjang: request berikut "
+                    + "±\(aiGroupedNumber(nextChars)) karakter. "
+                    + "Pertimbangkan chat baru biar hemat token.")
+                    .font(.caption)
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 0)
+                Button("Chat Baru") { newChat() }
+                    .font(.subheadline.weight(.semibold))
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                Button {
+                    longBannerDismissedFor = engine.session.id
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption.bold())
+                        .foregroundStyle(.secondary)
+                }
+                .accessibilityLabel("Tutup pengingat chat panjang")
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(Color.orange.opacity(0.12))
+        }
+    }
+
     // Status checkpoint: berjalan (aman pindah layar, batas
     // background iOS disebut jujur) atau terputus + Lanjutkan.
     @ViewBuilder
@@ -2897,6 +3203,18 @@ struct AIChatView: View {
 
     private var composer: some View {
         VStack(spacing: 8) {
+            HStack(spacing: 6) {
+                Text("Request berikut ±"
+                    + "\(aiGroupedNumber(nextChars)) karakter · "
+                    + "±\(aiGroupedNumber((nextChars + 3) / 4)) "
+                    + "token (perkiraan lokal, bukan angka server)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                Button("Hemat Token") { showChatSettings = true }
+                    .font(.caption2.weight(.semibold))
+            }
             if !attachments.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
@@ -4699,8 +5017,21 @@ struct AIModelSettingsView: View {
 
 struct AIChatSettingsView: View {
     @Environment(\.dismiss) var dismiss
+    var historyJSON: [String] = []
+    var systemChars: Int = 0
+    // Hidup mengikuti picker di layar ini, bukan nilai statis
+    // saat sheet dibuka.
+    private var nextRequestChars: Int {
+        aiNextRequestChars(
+            historyJSON: historyJSON, systemChars: systemChars,
+            toolLimit: toolOutputLimit,
+            historyLimit: historyLimit)
+    }
     @State var approvalMode: String = AIStore.approvalMode
     @State var alwaysAllowed: [String] = AIStore.alwaysAllowedTools
+    @State var toolOutputLimit: Int = AIStore.toolOutputLimit
+    @State var frugalCommands: Bool = AIStore.frugalCommands
+    @State var historyLimit: Int = AIStore.historyLimit
 
     var body: some View {
         NavigationStack {
@@ -4751,6 +5082,80 @@ struct AIChatSettingsView: View {
                                   systemImage: "arrow.uturn.backward")
                         }
                     }
+                }
+                Section(header: MJRSectionHeader(title: "Hemat Token", systemName: "gauge", accent: MJRAccent.purple)) {
+                    Picker("Batas output tool ke model",
+                           selection: $toolOutputLimit) {
+                        Text("2.000").tag(2000)
+                        Text("4.000").tag(4000)
+                        Text("12.000").tag(12000)
+                        Text("30.000").tag(30000)
+                    }
+                    .pickerStyle(.segmented)
+                    .onChange(of: toolOutputLimit) { value in
+                        AIStore.toolOutputLimit = value
+                    }
+                    Text("Karakter per hasil tool yang dikirim ke "
+                        + "model (run_script, web_fetch, panel, "
+                        + "browser). Kartu di layar tetap output "
+                        + "utuh; yang dikirim dipotong awal+akhir "
+                        + "dengan penanda, model bisa minta "
+                        + "potongan spesifik. Default hemat 4.000 "
+                        + "berlaku juga bila belum pernah diatur.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Toggle("Perintah hemat output",
+                           isOn: $frugalCommands)
+                        .onChange(of: frugalCommands) { value in
+                            AIStore.frugalCommands = value
+                        }
+                    Text("System prompt menyuruh model selalu "
+                        + "membatasi output perintah: head/tail/"
+                        + "grep -n/wc -l/sed rentang, cek ukuran "
+                        + "dulu, hindari cat file besar dan "
+                        + "journalctl tanpa -n.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Picker("History terkirim ke model",
+                           selection: $historyLimit) {
+                        Text("10 pesan").tag(10)
+                        Text("20 pesan").tag(20)
+                        Text("40 pesan").tag(40)
+                        Text("Semua").tag(0)
+                    }
+                    .pickerStyle(.segmented)
+                    .onChange(of: historyLimit) { value in
+                        AIStore.historyLimit = value
+                    }
+                    Text("Pesan lebih lama tidak dikirim; "
+                        + "diganti ringkasan mekanis lokal "
+                        + "(perkiraan, dibuat di HP tanpa memanggil "
+                        + "model) berisi tool yang sudah dijalankan "
+                        + "+ hasil akhirnya pendek, supaya model "
+                        + "tidak mengulang tool. Output tool lama "
+                        + "yang masih terkirim dipotong maks 1.000 "
+                        + "karakter kecuali tool terakhir. Default "
+                        + "20 pesan.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    if nextRequestChars > 0 {
+                        Text("Perkiraan request berikutnya: ±"
+                            + "\(aiGroupedNumber(nextRequestChars)) "
+                            + "karakter · ±"
+                            + "\(aiGroupedNumber((nextRequestChars + 3) / 4)) "
+                            + "token. Ini perkiraan lokal kasar "
+                            + "(karakter/4); usage resmi tetap "
+                            + "hanya angka dari server.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    Text("Semua berlaku request berikutnya tanpa "
+                        + "restart. Chat baru untuk topik baru "
+                        + "tetap cara paling hemat; tombol Chat "
+                        + "Baru ada di header dan banner chat "
+                        + "panjang.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
                 Section {
                     Button(role: .destructive) {

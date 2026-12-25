@@ -19,6 +19,7 @@ import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.BlendMode
@@ -228,6 +229,208 @@ data class AISkill(
     var enabled: Boolean = true
 )
 
+// --- Hemat Token ---
+// Kartu tool di layar selalu output utuh. Yang dipotong hanya
+// salinan yang dikirim ke model: head+tail (awal+akhir, tengah
+// dibuang) dengan penanda jelas supaya model minta potongan
+// spesifik (head/tail/grep/sed rentang), bukan dump ulang.
+fun aiHeadTailTruncate(text: String, limit: Int): String {
+    if (limit <= 0 || text.length <= limit) return text
+    val marker = "\n[output dipotong: $limit dari " +
+        "${text.length} karakter, pakai head/tail/grep " +
+        "untuk bagian lain]\n"
+    val keep = maxOf(0, limit - marker.length)
+    val headCount = keep * 2 / 3
+    val tailCount = keep - headCount
+    return text.take(headCount) + marker +
+        text.takeLast(tailCount)
+}
+
+fun aiGroupedNumber(value: Int): String {
+    val digits = kotlin.math.abs(value).toString()
+    val out = StringBuilder()
+    for ((i, ch) in digits.withIndex()) {
+        if (i > 0 && (digits.length - i) % 3 == 0) out.append('.')
+        out.append(ch)
+    }
+    return (if (value < 0) "-" else "") + out.toString()
+}
+
+private fun aiHistoryPlainText(message: JSONObject): String {
+    val content = message.opt("content")
+    if (content is String) return content
+    if (content is JSONArray) {
+        val parts = mutableListOf<String>()
+        for (i in 0 until content.length()) {
+            val part = content.optJSONObject(i) ?: continue
+            val text = part.optString("text")
+            if (text.isNotEmpty()) parts.add(text)
+        }
+        return parts.joinToString(" ")
+    }
+    return ""
+}
+
+private fun aiFlatShort(text: String, max: Int): String {
+    val flat = text.split(Regex("\\s+"))
+        .filter { it.isNotEmpty() }.joinToString(" ")
+    return if (flat.length <= max) flat
+        else flat.take(max) + "…"
+}
+
+// Ringkasan mekanis lokal pesan lama yang tidak dikirim:
+// daftar tool yang sudah dijalankan + hasil akhirnya pendek,
+// supaya model tidak mengulang tool. TIDAK memanggil model
+// (itu bakar token); ini perkiraan lokal, disebut apa adanya.
+private fun aiLocalHistorySummary(
+    dropped: List<JSONObject>
+): String {
+    val lines = mutableListOf<String>()
+    for (message in dropped) {
+        when (message.optString("role")) {
+            "user" -> {
+                val text = aiFlatShort(
+                    aiHistoryPlainText(message), 140)
+                if (text.isNotEmpty()) lines.add("- User: $text")
+            }
+            "assistant" -> {
+                val calls = message.optJSONArray("tool_calls")
+                if (calls != null && calls.length() > 0) {
+                    for (i in 0 until calls.length()) {
+                        val fn = calls.optJSONObject(i)
+                            ?.optJSONObject("function")
+                        val name = fn?.optString("name")
+                            ?.ifEmpty { "tool" } ?: "tool"
+                        val args = fn?.optString("arguments") ?: ""
+                        lines.add("- Tool $name: " +
+                            aiFlatShort(args, 140))
+                    }
+                } else {
+                    val text = aiFlatShort(
+                        aiHistoryPlainText(message), 140)
+                    if (text.isNotEmpty()) {
+                        lines.add("- AI: $text")
+                    }
+                }
+            }
+            "tool" -> {
+                val text = aiFlatShort(
+                    aiHistoryPlainText(message), 180)
+                if (text.isNotEmpty()) {
+                    lines.add("- Hasil tool: $text")
+                }
+            }
+        }
+    }
+    // Ambil yang paling baru, total dibatasi supaya ringkasan
+    // sendiri tidak jadi beban token.
+    val kept = mutableListOf<String>()
+    var total = 0
+    for (line in lines.takeLast(30).reversed()) {
+        if (total + line.length > 3000) break
+        kept.add(0, line)
+        total += line.length
+    }
+    return "[Ringkasan lokal otomatis ${dropped.size} pesan lama " +
+        "yang tidak dikirim demi hemat token. Ini ringkasan " +
+        "mekanis lokal (perkiraan), bukan dari model. Tool " +
+        "berikut sudah dijalankan, jangan ulangi tanpa alasan " +
+        "baru; minta potongan spesifik bila perlu detail:]\n" +
+        kept.joinToString("\n")
+}
+
+// History yang benar-benar dikirim ke model request ini:
+// terakhir N pesan (batas aman: tidak mulai dari pesan tool
+// yatim tanpa tool_calls pasangannya, provider menolak itu),
+// pesan lama diganti ringkasan lokal, output tool lama
+// dipotong maks 1.000 karakter kecuali tool terakhir yang
+// mengikuti batas output tool. Argumen besar tool lama
+// (content/code save_file/save_script) juga dipotong supaya
+// tidak terkirim ulang utuh tiap request.
+fun aiHistoryForModel(
+    history: List<String>, settings: AISettings,
+    toolLimit: Int = settings.toolOutputLimit,
+    historyLimit: Int = settings.historyLimit
+): List<JSONObject> {
+    val all = mutableListOf<JSONObject>()
+    for (raw in history) {
+        try { all.add(JSONObject(raw)) } catch (e: Exception) { }
+    }
+    val limit = historyLimit
+    var start = 0
+    if (limit > 0 && all.size > limit) {
+        start = all.size - limit
+        while (start < all.size &&
+            all[start].optString("role") == "tool"
+        ) start++
+    }
+    val out = mutableListOf<JSONObject>()
+    if (start > 0) {
+        out.add(JSONObject().put("role", "user").put(
+            "content",
+            aiLocalHistorySummary(all.subList(0, start))))
+    }
+    val kept = all.subList(start, all.size)
+    val lastToolIndex = kept.indexOfLast {
+        it.optString("role") == "tool"
+    }
+    val lastAssistantIndex = kept.indexOfLast {
+        it.optString("role") == "assistant"
+    }
+    for ((index, original) in kept.withIndex()) {
+        // Salin supaya history tersimpan tidak ikut terpotong.
+        val msg = JSONObject(original.toString())
+        when (msg.optString("role")) {
+            "tool" -> {
+                val content = msg.optString("content")
+                if (content.isNotEmpty()) {
+                    val cap = if (index == lastToolIndex)
+                        toolLimit else 1000
+                    msg.put("content",
+                        aiHeadTailTruncate(content, cap))
+                }
+            }
+            "assistant" -> if (index != lastAssistantIndex) {
+                val calls = msg.optJSONArray("tool_calls")
+                if (calls != null) {
+                    for (i in 0 until calls.length()) {
+                        val fn = calls.optJSONObject(i)
+                            ?.optJSONObject("function") ?: continue
+                        val argsText = fn.optString("arguments")
+                        if (argsText.length <= 1000) continue
+                        val args = try {
+                            JSONObject(argsText)
+                        } catch (e: Exception) { continue }
+                        for (key in listOf(
+                            "content", "code", "script")) {
+                            val value = args.optString(key)
+                            if (value.length > 1000) {
+                                args.put(key, aiHeadTailTruncate(
+                                    value, 1000))
+                            }
+                        }
+                        fn.put("arguments", args.toString())
+                    }
+                }
+            }
+        }
+        out.add(msg)
+    }
+    return out
+}
+
+// Perkiraan kasar ukuran request berikutnya (karakter history
+// terkirim + system prompt). Labelnya perkiraan lokal di UI;
+// usage resmi tetap hanya angka server.
+fun aiNextRequestChars(
+    history: List<String>, settings: AISettings,
+    systemChars: Int,
+    toolLimit: Int = settings.toolOutputLimit,
+    historyLimit: Int = settings.historyLimit
+): Int = systemChars + aiHistoryForModel(
+    history, settings, toolLimit, historyLimit
+).sumOf { it.toString().length }
+
 class AISettings(private val store: AppStore) {
     // Provider preset (ArxPays default lama / ChatGPT OpenAI /
     // Gemini / Claude / Custom). Base URL/model/key per provider
@@ -257,6 +460,24 @@ class AISettings(private val store: AppStore) {
     var approvalMode: String
         get() = store.aiGet("approval_mode") ?: "ask"
         set(v) = store.aiPut("approval_mode", v)
+    // Hemat Token (Chat Settings > Hemat Token). Default hemat
+    // berlaku juga untuk user lama yang belum pernah mengatur:
+    // output tool ke model maks 4.000 karakter, perintah hemat
+    // output ON, history terkirim terakhir 20 pesan.
+    var toolOutputLimit: Int
+        get() = store.aiGet("tool_output_limit")?.toIntOrNull()
+            ?.takeIf { it in listOf(2000, 4000, 12000, 30000) }
+            ?: 4000
+        set(v) = store.aiPut("tool_output_limit", v.toString())
+    var frugalCommands: Boolean
+        get() = store.aiGet("frugal_commands")?.let { it == "1" }
+            ?: true
+        set(v) = store.aiPut("frugal_commands", if (v) "1" else "0")
+    // 0 = semua pesan dikirim.
+    var historyLimit: Int
+        get() = store.aiGet("history_limit")?.toIntOrNull()
+            ?.takeIf { it in listOf(0, 10, 20, 40) } ?: 20
+        set(v) = store.aiPut("history_limit", v.toString())
     // Tool "Selalu izinkan tool ini": tool itu saja tidak ditanya
     // lagi selamanya; tool lain tetap tanya setiap kali (default).
     var alwaysAllowedTools: List<String>
@@ -1285,6 +1506,11 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
     var usage by AIChatRuntime.usageState
     var allUsage by AIChatRuntime.allUsageState
     var dialog by remember { mutableStateOf("") }
+    // Banner chat panjang ditutup per sesi, tidak memaksa.
+    var longBannerDismissedFor by remember { mutableStateOf("") }
+    // Naik sesudah Chat Settings ditutup supaya perkiraan
+    // request dihitung ulang dengan setting hemat terbaru.
+    var settingsVersion by remember { mutableStateOf(0) }
     var approval by AIChatRuntime.approvalState
     var rerunConfirm by AIChatRuntime.rerunState
     var job by AIChatRuntime.jobState
@@ -1488,6 +1714,17 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
             "internal, atau rencana berpikir (\"The user says...\", " +
             "\"Let me check...\") di jawaban akhir; langsung " +
             "sampaikan hasil atau tindakanmu."
+        if (settings.frugalCommands) {
+            text += "\n\nHemat token: selalu batasi output " +
+                "perintah. Pakai head/tail/grep -n/wc -l/" +
+                "sed -n rentang baris, cek ukuran/jumlah " +
+                "baris dulu (wc -l, ls -la, du -sh) sebelum " +
+                "membaca isi. Hindari cat file besar, " +
+                "journalctl tanpa -n, find tanpa head, dan " +
+                "dump direktori/log utuh. Bila output " +
+                "ditandai dipotong, minta potongan spesifik " +
+                "berikutnya, jangan ulangi dump yang sama."
+        }
         val active = activeSkills()
         if (active.isNotEmpty()) {
             text += "\n\nSkills aktif:\n" + active.joinToString("\n") {
@@ -1576,7 +1813,11 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
     // Hasil tool di history diganti satu entri terbaru (retry
     // kartu), hasil gagal lama tidak terkirim dobel.
     fun upsertToolHistory(callId: String, output: String) {
-        val content = output.take(12000)
+        // Disimpan lebih longgar dari batas kirim supaya
+        // menaikkan batas di setting berlaku untuk output
+        // baru; pemotongan ke model terjadi di
+        // aiHistoryForModel, kartu layar tetap utuh.
+        val content = aiHeadTailTruncate(output, 60000)
         for (i in session.history.indices) {
             try {
                 val o = JSONObject(session.history[i])
@@ -1880,11 +2121,8 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                     it.cpError = ""
                 }
                 val step = session.cpStep
-                val historyMsgs = mutableListOf<JSONObject>()
-                for (rawMsg in session.history) {
-                    try { historyMsgs.add(JSONObject(rawMsg)) }
-                    catch (e: Exception) { }
-                }
+                val historyMsgs =
+                    aiHistoryForModel(session.history, settings)
                 var toolsArray: JSONArray? = null
                 if (!planMode) {
                     fun toolDef(name: String, desc: String,
@@ -2903,6 +3141,54 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.BarChart, MJRAccent.Purple) },
             }
             item(key = "bottom") { Spacer(Modifier.height(1.dp)) }
         }
+        // Perkiraan request berikutnya (perkiraan lokal,
+        // bukan angka server) + banner chat panjang.
+        val nextChars = remember(
+            session.id, session.history.size, items.size,
+            settingsVersion
+        ) {
+            aiNextRequestChars(
+                session.history, settings,
+                systemPrompt().length)
+        }
+        if (nextChars > 60000 &&
+            longBannerDismissedFor != session.id && !running
+        ) {
+            Row(
+                Modifier.fillMaxWidth()
+                    .background(Color(0xFFFF9800).copy(alpha = 0.12f))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Outlined.BarChart,
+                    contentDescription = null,
+                    tint = Color(0xFFFB8C00),
+                    modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "Chat sudah panjang: request berikut ±" +
+                        aiGroupedNumber(nextChars) +
+                        " karakter. Pertimbangkan chat baru " +
+                        "biar hemat token.",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1f))
+                Spacer(Modifier.width(8.dp))
+                Button(onClick = {
+                    loadSession(AISession(
+                        serverId = server?.id ?: "",
+                        serverName = server?.name ?: "",
+                        model = settings.model))
+                }) { Text("Chat Baru") }
+                IconButton(onClick = {
+                    longBannerDismissedFor = session.id
+                }) {
+                    Icon(Icons.Outlined.Close,
+                        contentDescription =
+                            "Tutup pengingat chat panjang",
+                        modifier = Modifier.size(16.dp))
+                }
+            }
+        }
         // Banner checkpoint: berjalan di background (foreground
         // service) atau terputus + Lanjutkan dari langkah
         // terakhir, hasil tool tersimpan.
@@ -2958,6 +3244,23 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.BarChart, MJRAccent.Purple) },
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
         ) {
             Column(Modifier.padding(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Request berikut ±" +
+                            aiGroupedNumber(nextChars) +
+                            " karakter · ±" +
+                            aiGroupedNumber((nextChars + 3) / 4) +
+                            " token (perkiraan lokal, bukan " +
+                            "angka server)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme
+                            .onSurfaceVariant,
+                        maxLines = 1,
+                        modifier = Modifier.weight(1f))
+                    TextButton(onClick = {
+                        dialog = "chatSettings"
+                    }) { Text("Hemat Token") }
+                }
                 if (attachments.isNotEmpty() || uploading) {
                     Row(
                         Modifier.horizontalScroll(rememberScrollState()),
@@ -3533,8 +3836,11 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.Dns, MJRAccent.Teal) },
         "modelSettings" -> AIModelSettingsDialog(settings, { picked ->
             modelName = picked
         }) { dialog = "" }
-        "chatSettings" -> AIChatSettingsDialog(settings) {
+        "chatSettings" -> AIChatSettingsDialog(
+            settings, session.history,
+            systemPrompt().length) {
             allUsage = settings.usage(); dialog = ""
+            settingsVersion++
         }
         "skills" -> AISkillsDialog(
             settings,
@@ -4977,15 +5283,38 @@ private fun AIModelSettingsDialog(
 }
 
 @Composable
-private fun AIChatSettingsDialog(settings: AISettings, onDismiss: () -> Unit) {
+private fun AIChatSettingsDialog(
+    settings: AISettings,
+    history: List<String> = emptyList(),
+    systemChars: Int = 0,
+    onDismiss: () -> Unit
+) {
     var mode by remember { mutableStateOf(settings.approvalMode) }
     var alwaysAllowed by remember {
         mutableStateOf(settings.alwaysAllowedTools) }
+    var toolOutputLimit by remember {
+        mutableStateOf(settings.toolOutputLimit) }
+    var frugalCommands by remember {
+        mutableStateOf(settings.frugalCommands) }
+    var historyLimit by remember {
+        mutableStateOf(settings.historyLimit) }
+    // Hidup mengikuti pilihan di dialog ini, bukan nilai
+    // statis saat dialog dibuka.
+    val nextRequestChars = remember(
+        toolOutputLimit, historyLimit, history.size
+    ) {
+        aiNextRequestChars(
+            history, settings, systemChars,
+            toolOutputLimit, historyLimit)
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Chat Settings") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 MJRSectionHeader(
                     "Persetujuan perintah",
                     Icons.Outlined.VerifiedUser, MJRAccent.Green
@@ -5059,6 +5388,98 @@ private fun AIChatSettingsDialog(settings: AISettings, onDismiss: () -> Unit) {
                         Text("Reset: tanya lagi semua tool")
                     }
                 }
+                MJRSectionHeader(
+                    "Hemat Token",
+                    Icons.Outlined.BarChart, MJRAccent.Purple
+                )
+                Text("Batas output tool ke model (karakter)",
+                    style = MaterialTheme.typography.bodyMedium)
+                Row(horizontalArrangement =
+                    Arrangement.spacedBy(8.dp)) {
+                    for (value in listOf(2000, 4000, 12000, 30000)) {
+                        AIChip(aiGroupedNumber(value),
+                            active = toolOutputLimit == value) {
+                            toolOutputLimit = value
+                            settings.toolOutputLimit = value
+                        }
+                    }
+                }
+                Text(
+                    "Per hasil tool yang dikirim ke model " +
+                        "(run_script, web_fetch, panel, browser). " +
+                        "Kartu di layar tetap output utuh; yang " +
+                        "dikirim dipotong awal+akhir dengan " +
+                        "penanda, model bisa minta potongan " +
+                        "spesifik. Default hemat 4.000 berlaku " +
+                        "juga bila belum pernah diatur.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Perintah hemat output",
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyMedium)
+                    Switch(checked = frugalCommands,
+                        onCheckedChange = {
+                            frugalCommands = it
+                            settings.frugalCommands = it
+                        })
+                }
+                Text(
+                    "System prompt menyuruh model selalu " +
+                        "membatasi output perintah: head/tail/" +
+                        "grep -n/wc -l/sed rentang, cek ukuran " +
+                        "dulu, hindari cat file besar dan " +
+                        "journalctl tanpa -n.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("History terkirim ke model",
+                    style = MaterialTheme.typography.bodyMedium)
+                Row(horizontalArrangement =
+                    Arrangement.spacedBy(8.dp)) {
+                    for ((value, label) in listOf(
+                        10 to "10", 20 to "20", 40 to "40",
+                        0 to "Semua")) {
+                        AIChip(label,
+                            active = historyLimit == value) {
+                            historyLimit = value
+                            settings.historyLimit = value
+                        }
+                    }
+                }
+                Text(
+                    "Pesan lebih lama tidak dikirim; diganti " +
+                        "ringkasan mekanis lokal (perkiraan, " +
+                        "dibuat di HP tanpa memanggil model) " +
+                        "berisi tool yang sudah dijalankan + " +
+                        "hasil akhirnya pendek, supaya model " +
+                        "tidak mengulang tool. Output tool lama " +
+                        "yang masih terkirim dipotong maks 1.000 " +
+                        "karakter kecuali tool terakhir. " +
+                        "Default 20 pesan.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (nextRequestChars > 0) {
+                    Text(
+                        "Perkiraan request berikutnya: ±" +
+                            aiGroupedNumber(nextRequestChars) +
+                            " karakter · ±" +
+                            aiGroupedNumber(
+                                (nextRequestChars + 3) / 4) +
+                            " token. Ini perkiraan lokal kasar " +
+                            "(karakter/4); usage resmi tetap " +
+                            "hanya angka dari server.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme
+                            .onSurfaceVariant)
+                }
+                Text(
+                    "Semua berlaku request berikutnya tanpa " +
+                        "restart. Chat baru untuk topik baru " +
+                        "tetap cara paling hemat; tombol Chat " +
+                        "Baru ada di header dan banner chat " +
+                        "panjang.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
                 TextButton(onClick = {
                     settings.saveUsage(LongArray(7))
                 }) {
