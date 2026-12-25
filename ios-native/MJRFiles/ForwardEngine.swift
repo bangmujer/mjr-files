@@ -554,40 +554,65 @@ final class ForwardEngine: @unchecked Sendable {
                               message: "Meminta listen "
                                   + "\(rule.listenAddress) di server… "
                                   + route)
-                    // Citadel 0.12: buat forward dulu, lalu tahan
-                    // sampai dibatalkan (Stop) atau SSH putus;
-                    // server wajib AllowTcpForwarding, dan
-                    // GatewayPorts untuk bind non-loopback.
-                    let forward = try await client
-                        .createRemotePortForward(
-                            host: rule.bindHost, port: rule.bindPort
-                        ) { [weak self] channel, _ in
-                            guard let self else {
-                                return channel.eventLoop
-                                    .makeSucceededVoidFuture()
+                    // Citadel 0.12.1 (tag rilis terakhir; diverifikasi
+                    // dari source tag-nya): API nyatanya
+                    // withRemotePortForward(host:port:onOpen:
+                    // handleChannel:) yang menahan sampai task
+                    // dibatalkan, lalu mengirim cancel tcpip-forward
+                    // sendiri. createRemotePortForward/
+                    // cancelRemotePortForward hanya ada di komentar
+                    // doc Citadel, bukan fungsi. Server wajib
+                    // AllowTcpForwarding, GatewayPorts untuk bind
+                    // non-loopback.
+                    let bindHost = rule.bindHost
+                    let bindPort = rule.bindPort
+                    let target = "\(rule.targetHost):\(rule.targetPort)"
+                    try await withThrowingTaskGroup(
+                        of: Void.self
+                    ) { group in
+                        group.addTask { [weak self] in
+                            try await client.withRemotePortForward(
+                                host: bindHost,
+                                port: bindPort,
+                                onOpen: { [weak self]
+                                    (forward: SSHRemotePortForward) in
+                                    self?.setStatus(
+                                        state: .running,
+                                        message: "Listen di server "
+                                            + "\(bindHost):"
+                                            + "\(forward.boundPort)"
+                                            + " → lokal \(target). "
+                                            + route)
+                                },
+                                handleChannel: { [weak self]
+                                    (channel: Channel,
+                                     _: SSHChannelType.ForwardedTCPIP)
+                                    -> EventLoopFuture<Void> in
+                                    guard let self else {
+                                        return channel.eventLoop
+                                            .makeSucceededVoidFuture()
+                                    }
+                                    return self
+                                        .acceptRemoteChannel(channel)
+                                })
+                        }
+                        // withRemotePortForward tidur sampai task
+                        // dibatalkan; pantau SSH supaya putus
+                        // terdeteksi dan reconnect jalan.
+                        group.addTask { [weak self] in
+                            while let self, self.isCurrent(gen),
+                                  client.isConnected {
+                                try await Task.sleep(
+                                    nanoseconds: 2_000_000_000)
                             }
-                            return self.acceptRemoteChannel(channel)
+                            if let self, self.isCurrent(gen) {
+                                throw RemoteError.network(
+                                    "Remote forward berakhir "
+                                        + "(SSH terputus?)")
+                            }
                         }
-                    setStatus(
-                        state: .running,
-                        message: "Listen di server "
-                            + "\(rule.listenAddress) → lokal "
-                            + "\(rule.targetHost):\(rule.targetPort). "
-                            + route)
-                    do {
-                        while isCurrent(gen), client.isConnected {
-                            try await Task.sleep(
-                                nanoseconds: 2_000_000_000)
-                        }
-                    } catch {
-                        try? await client
-                            .cancelRemotePortForward(forward)
-                        throw error
-                    }
-                    try? await client.cancelRemotePortForward(forward)
-                    if isCurrent(gen) {
-                        throw RemoteError.network(
-                            "Remote forward berakhir (SSH terputus?)")
+                        defer { group.cancelAll() }
+                        try await group.next()
                     }
                     return
                 } else {
