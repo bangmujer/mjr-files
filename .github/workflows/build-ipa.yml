@@ -85,6 +85,34 @@ jobs:
             echo "::error::Versi di Info.plist tidak sama dengan project.yml."
             exit 1
           fi
+          # Fakesign entitlement TrollStore (no-sandbox +
+          # platform-application) untuk Local Terminal PoC. TrollStore
+          # mempertahankan entitlement privat ini saat install;
+          # resign eSign/KSign/sertifikat biasa membuangnya dan app
+          # jatuh ke Local Shell Aman lewat probe runtime. Tanpa
+          # banned entitlements (dynamic-codesigning/debugger/
+          # skip-library-validation) yang bikin crash di A12+.
+          # ldid utama, codesign ad-hoc fallback. Gagal sign tidak
+          # menggagalkan IPA: app tetap jalan mode aman.
+          command -v ldid >/dev/null 2>&1 || \
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install ldid || true
+          if command -v ldid >/dev/null 2>&1 && \
+             ldid -STrollStore.entitlements "$APP/MJRFiles" 2>ldid.log; then
+            echo "ldid fakesign entitlement TrollStore ok."
+            ldid -e "$APP/MJRFiles" 2>/dev/null \
+              | grep -E "no-sandbox|platform-application" || \
+              echo "::warning::Entitlement TrollStore tidak terbaca sesudah ldid."
+          elif codesign --force --sign - \
+               --entitlements TrollStore.entitlements \
+               "$APP" 2>codesign.log; then
+            echo "codesign ad-hoc entitlement TrollStore ok (fallback ldid)."
+            codesign -d --entitlements :- "$APP" 2>/dev/null \
+              | grep -E "no-sandbox|platform-application" || \
+              echo "::warning::Entitlement TrollStore tidak terbaca sesudah codesign."
+          else
+            echo "::warning::Sign entitlement gagal; IPA tetap diterbitkan, Local Terminal akan mode aman."
+            cat ldid.log codesign.log 2>/dev/null || true
+          fi
           rm -rf Payload ../MJR-Files.ipa
           mkdir -p Payload
           cp -r "$APP" Payload/
