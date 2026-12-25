@@ -1336,6 +1336,21 @@ struct CPanelFileManagerView: View {
 
     var client: CPanelClient { CPanelClient(profile: profile) }
 
+    var binaryPromptMessage: String {
+        var text: String = "\(binaryPromptName ?? "File ini") tidak "
+            + "diunduh/diunggah lewat get_file_content "
+            + "cPanel karena jalur itu teks dan merusak file "
+            + "biner. Pakai FTP/SFTP ke folder "
+            + "\(binaryPromptDir)."
+        if matchingProfiles.isEmpty {
+            text += " Belum ada profile FTP/SFTP dengan host "
+                + "cocok (\(profile.host)); buat profile "
+                + "FTP terisi host cPanel ini, password "
+                + "FTP diisi sendiri di editor."
+        }
+        return text
+    }
+
     var body: some View {
         ZStack {
             CPBackground()
@@ -1448,17 +1463,7 @@ struct CPanelFileManagerView: View {
                 binaryPromptName = nil
             }
         } message: {
-            Text("\(binaryPromptName ?? "File ini") tidak "
-                 + "diunduh/diunggah lewat get_file_content "
-                 + "cPanel karena jalur itu teks dan merusak file "
-                 + "biner. Pakai FTP/SFTP ke folder "
-                 + "\(binaryPromptDir)."
-                 + (matchingProfiles.isEmpty
-                    ? " Belum ada profile FTP/SFTP dengan host "
-                        + "cocok (\(profile.host)); buat profile "
-                        + "FTP terisi host cPanel ini, password "
-                        + "FTP diisi sendiri di editor."
-                    : ""))
+            Text(binaryPromptMessage)
         }
         .navigationDestination(item: $openTarget) { target in
             if target.type == .ftp {

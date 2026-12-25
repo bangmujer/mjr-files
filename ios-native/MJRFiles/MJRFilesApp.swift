@@ -1204,14 +1204,14 @@ func connectViaProxy(
             "\(config.label): tidak bisa menyambung ke proxy: \(error)")
     }
     guard let ready = handler.readyFuture else {
-        _ = channel.close()
+        channel.close(promise: nil)
         throw RemoteError.network(
             "\(config.label): handshake proxy tidak terpasang")
     }
     do {
         try await ready.get()
     } catch {
-        _ = channel.close()
+        channel.close(promise: nil)
         throw error
     }
     return channel
@@ -1532,7 +1532,7 @@ final class Remote {
                         return try await SSHClient.connect(
                             on: channel, settings: settings)
                     } catch {
-                        _ = channel.close()
+                        channel.close(promise: nil)
                         throw error
                     }
                 }

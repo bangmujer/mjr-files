@@ -1170,6 +1170,15 @@ struct RemoteBrowserView: View {
         }
     }
 
+    func tofuMessageText(_ prompt: FtpCertTofuError) -> String {
+        var text: String = prompt.reason
+        text += "\n\nSubjek: " + prompt.subject
+        text += "\nSHA-256:\n" + prompt.fingerprint
+        text += "\n\nPercaya sertifikat ini dan simpan "
+        text += "pin-nya di profile \(profile.name)?"
+        return text
+    }
+
     var body: some View {
         ZStack {
             CPBackground()
@@ -1282,10 +1291,7 @@ struct RemoteBrowserView: View {
             }
         } message: {
             if let prompt = tofuPrompt {
-                Text(prompt.reason + "\n\nSubjek: " + prompt.subject
-                     + "\nSHA-256:\n" + prompt.fingerprint
-                     + "\n\nPercaya sertifikat ini dan simpan "
-                     + "pin-nya di profile \(profile.name)?")
+                Text(tofuMessageText(prompt))
             }
         }
         .fileImporter(isPresented: $showUpload,

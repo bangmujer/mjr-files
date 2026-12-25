@@ -350,6 +350,16 @@ struct ProfileEditor: View {
         }
     }
 
+    func tofuMessageText(_ prompt: FtpCertTofuError) -> String {
+        var text: String = prompt.reason
+        text += "\n\nSubjek: " + prompt.subject
+        text += "\nSHA-256:\n" + prompt.fingerprint
+        text += "\n\nPercaya sertifikat ini dan simpan "
+        text += "pin-nya di profile? Koneksi berikutnya "
+        text += "hanya lolos bila sertifikatnya sama persis."
+        return text
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -586,13 +596,7 @@ struct ProfileEditor: View {
                 }
             } message: {
                 if let prompt = tofuPrompt {
-                    Text(prompt.reason + "\n\nSubjek: "
-                         + prompt.subject + "\nSHA-256:\n"
-                         + prompt.fingerprint
-                         + "\n\nPercaya sertifikat ini dan simpan "
-                         + "pin-nya di profile? Koneksi berikutnya "
-                         + "hanya lolos bila sertifikatnya sama "
-                         + "persis.")
+                    Text(tofuMessageText(prompt))
                 }
             }
             .task { loadSavedKeys() }

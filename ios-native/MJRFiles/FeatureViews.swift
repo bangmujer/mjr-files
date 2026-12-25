@@ -3112,37 +3112,7 @@ struct VpsView: View {
             if let error { Text(error).foregroundStyle(.red) }
             Section {
                 ForEach(services, id: \.self) { service in
-                    HStack(spacing: 10) {
-                        MJRPlainIcon(systemName: "gearshape",
-                                     accent: MJRAccent.green, size: 18)
-                        Text(service)
-                        Spacer()
-                        Menu {
-                            Button {
-                                confirm = ("Restart \(service)?",
-                                           "systemctl restart \(service)")
-                            } label: {
-                                Label("Restart",
-                                      systemImage: "arrow.clockwise")
-                            }
-                            Button(role: .destructive) {
-                                confirm = ("Stop \(service)?",
-                                           "systemctl stop \(service)")
-                            } label: {
-                                Label("Stop",
-                                      systemImage: "stop.circle")
-                            }
-                            Button {
-                                confirm = ("Log \(service)",
-                                           "journalctl -u \(service) -n 40 --no-pager")
-                            } label: {
-                                Label("Log", systemImage: "doc.text")
-                            }
-                        } label: {
-                            Image(systemName: "ellipsis.circle")
-                        }
-                        .accessibilityLabel("Menu service \(service)")
-                    }
+                    serviceRow(service)
                 }
             } header: {
                 MJRSectionHeader(title: "Service systemd",
@@ -3158,37 +3128,7 @@ struct VpsView: View {
                         .foregroundStyle(.secondary)
                 }
                 ForEach(containers, id: \.self) { line in
-                    let name = line.split(separator: "|").first.map(String.init) ?? line
-                    HStack(spacing: 10) {
-                        MJRPlainIcon(systemName: "shippingbox",
-                                     accent: MJRAccent.indigo,
-                                     size: 18)
-                        Text(line).font(.caption)
-                        Spacer()
-                        Menu {
-                            Button {
-                                confirm = ("Restart \(name)?", "\(profile.resolvedContainerType) restart \(name)")
-                            } label: {
-                                Label("Restart",
-                                      systemImage: "arrow.clockwise")
-                            }
-                            Button(role: .destructive) {
-                                confirm = ("Stop \(name)?", "\(profile.resolvedContainerType) stop \(name)")
-                            } label: {
-                                Label("Stop",
-                                      systemImage: "stop.circle")
-                            }
-                            Button {
-                                confirm = ("Start \(name)?", "\(profile.resolvedContainerType) start \(name)")
-                            } label: {
-                                Label("Start",
-                                      systemImage: "play.circle")
-                            }
-                        } label: {
-                            Image(systemName: "ellipsis.circle")
-                        }
-                        .accessibilityLabel("Menu container \(name)")
-                    }
+                    containerRow(line)
                 }
             } header: {
                 MJRSectionHeader(
@@ -3209,6 +3149,76 @@ struct VpsView: View {
             }
             Button("Batal", role: .cancel) { confirm = nil }
         } message: { Text(confirm?.1 ?? "") }
+    }
+
+    @ViewBuilder
+    func serviceRow(_ service: String) -> some View {
+        HStack(spacing: 10) {
+            MJRPlainIcon(systemName: "gearshape",
+                         accent: MJRAccent.green, size: 18)
+            Text(service)
+            Spacer()
+            Menu {
+                Button {
+                    confirm = ("Restart \(service)?",
+                               "systemctl restart \(service)")
+                } label: {
+                    Label("Restart",
+                          systemImage: "arrow.clockwise")
+                }
+                Button(role: .destructive) {
+                    confirm = ("Stop \(service)?",
+                               "systemctl stop \(service)")
+                } label: {
+                    Label("Stop",
+                          systemImage: "stop.circle")
+                }
+                Button {
+                    confirm = ("Log \(service)",
+                               "journalctl -u \(service) -n 40 --no-pager")
+                } label: {
+                    Label("Log", systemImage: "doc.text")
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+            .accessibilityLabel("Menu service \(service)")
+        }
+    }
+
+    @ViewBuilder
+    func containerRow(_ line: String) -> some View {
+        let name = line.split(separator: "|").first.map(String.init) ?? line
+        HStack(spacing: 10) {
+            MJRPlainIcon(systemName: "shippingbox",
+                         accent: MJRAccent.indigo,
+                         size: 18)
+            Text(line).font(.caption)
+            Spacer()
+            Menu {
+                Button {
+                    confirm = ("Restart \(name)?", "\(profile.resolvedContainerType) restart \(name)")
+                } label: {
+                    Label("Restart",
+                          systemImage: "arrow.clockwise")
+                }
+                Button(role: .destructive) {
+                    confirm = ("Stop \(name)?", "\(profile.resolvedContainerType) stop \(name)")
+                } label: {
+                    Label("Stop",
+                          systemImage: "stop.circle")
+                }
+                Button {
+                    confirm = ("Start \(name)?", "\(profile.resolvedContainerType) start \(name)")
+                } label: {
+                    Label("Start",
+                          systemImage: "play.circle")
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+            .accessibilityLabel("Menu container \(name)")
+        }
     }
 
     func load() {

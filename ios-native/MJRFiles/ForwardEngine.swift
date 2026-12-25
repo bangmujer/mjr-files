@@ -115,11 +115,11 @@ final class ForwardGlueHandler: ChannelInboundHandler,
         let wasClosed = closed
         lock.unlock()
         if wasClosed {
-            _ = channel.close()
+            channel.close(promise: nil)
             return
         }
         for buffer in pending {
-            channel.writeAndFlush(buffer, promise: nil)
+            channel.writeAndFlush(NIOAny(buffer), promise: nil)
         }
     }
 
@@ -144,7 +144,7 @@ final class ForwardGlueHandler: ChannelInboundHandler,
         }
         if let partner {
             lock.unlock()
-            partner.writeAndFlush(incoming, promise: nil)
+            partner.writeAndFlush(NIOAny(incoming), promise: nil)
             if !partner.isWritable {
                 // Partner kewalahan: berhenti membaca sisi ini
                 // sampai buffer partner surut (writabilityChanged).
@@ -199,8 +199,8 @@ final class ForwardGlueHandler: ChannelInboundHandler,
         buffered = []
         bufferedBytes = 0
         lock.unlock()
-        if let partner { _ = partner.close() }
-        if let own = ownContext?.channel { _ = own.close() }
+        if let partner { partner.close(promise: nil) }
+        if let own = ownContext?.channel { own.close(promise: nil) }
         onClose?()
     }
 }
@@ -208,7 +208,7 @@ final class ForwardGlueHandler: ChannelInboundHandler,
 // MARK: - Server SOCKS5 lokal (Dynamic, no-auth)
 
 final class ForwardSocksServerHandler: ChannelInboundHandler,
-    @unchecked Sendable {
+    RemovableChannelHandler, @unchecked Sendable {
     typealias InboundIn = ByteBuffer
     typealias InboundOut = ByteBuffer
 
@@ -296,7 +296,7 @@ final class ForwardSocksServerHandler: ChannelInboundHandler,
                       _ bytes: [UInt8]) {
         var out = context.channel.allocator.buffer(capacity: bytes.count)
         out.writeBytes(bytes)
-        context.writeAndFlush(out, promise: nil)
+        context.writeAndFlush(NIOAny(out), promise: nil)
     }
 
     private func replyAndClose(_ context: ChannelHandlerContext,
@@ -304,7 +304,7 @@ final class ForwardSocksServerHandler: ChannelInboundHandler,
         state = .failed
         var out = context.channel.allocator.buffer(capacity: 10)
         out.writeBytes([0x05, code, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
-        context.writeAndFlush(out).whenComplete { _ in
+        context.writeAndFlush(NIOAny(out)).whenComplete { _ in
             context.close(promise: nil)
         }
     }
@@ -333,7 +333,7 @@ final class ForwardSocksServerHandler: ChannelInboundHandler,
                 state = .failed
                 var out = context.channel.allocator.buffer(capacity: 2)
                 out.writeBytes([0x05, 0xFF])
-                context.writeAndFlush(out).whenComplete { _ in
+                context.writeAndFlush(NIOAny(out)).whenComplete { _ in
                     context.close(promise: nil)
                 }
                 return
@@ -491,8 +491,8 @@ final class ForwardEngine: @unchecked Sendable {
         let current = status
         lock.unlock()
         task?.cancel()
-        if let listener { _ = listener.close() }
-        for channel in pairs { _ = channel.close() }
+        if let listener { listener.close(promise: nil) }
+        for channel in pairs { channel.close(promise: nil) }
         if let remote {
             Task.detached { await remote.close() }
         }
@@ -697,7 +697,7 @@ final class ForwardEngine: @unchecked Sendable {
                 originator: channel.remoteAddress, downGlue: back
             ) { [weak self] sshChannel in
                 guard let self, let sshChannel else {
-                    _ = channel.close()
+                    channel.close(promise: nil)
                     self?.pairClosed(pairId)
                     return
                 }
@@ -770,7 +770,7 @@ final class ForwardEngine: @unchecked Sendable {
                     down.setPartner(localChannel)
                     up.setPartner(channel)
                 case .failure:
-                    _ = channel.close()
+                    channel.close(promise: nil)
                     self.pairClosed(pairId)
                 }
             }
@@ -801,7 +801,7 @@ final class ForwardEngine: @unchecked Sendable {
             lock.unlock()
         } else {
             lock.unlock()
-            _ = channel.close()
+            channel.close(promise: nil)
         }
     }
 
@@ -811,7 +811,7 @@ final class ForwardEngine: @unchecked Sendable {
         status.activeConnections = pairChannels.count
         lock.unlock()
         if let channels {
-            for channel in channels { _ = channel.close() }
+            for channel in channels { channel.close(promise: nil) }
         }
     }
 
