@@ -2520,7 +2520,11 @@ private fun StatRow(label: String, value: String) {
 // MARK: - Terminal list
 
 @Composable
-fun TerminalScreen(store: AppStore, openSession: (HostProfile) -> Unit) {
+fun TerminalScreen(
+    store: AppStore,
+    openSession: (HostProfile) -> Unit,
+    openLocalTerminal: () -> Unit
+) {
     var search by remember { mutableStateOf("") }
     var closeMessage by remember { mutableStateOf("") }
     val allServers = store.profiles.filter { it.isSSH }
@@ -2532,13 +2536,20 @@ fun TerminalScreen(store: AppStore, openSession: (HostProfile) -> Unit) {
     val activeServers = servers.filter { (TerminalRegistry.activeCounts[it.id] ?: 0) > 0 }
 
     if (allServers.isEmpty()) {
-        EmptyServers("Belum ada server")
+        Column(
+            Modifier.fillMaxSize().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            LocalTerminalRow(openLocalTerminal)
+            EmptyServers("Belum ada server")
+        }
     } else {
         LazyColumn(
             modifier = Modifier.fillMaxSize().dismissKeyboardOnTap(),
             contentPadding = PaddingValues(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            item { LocalTerminalRow(openLocalTerminal) }
             item {
                 OutlinedTextField(
                     value = search,
@@ -2663,6 +2674,35 @@ fun TerminalScreen(store: AppStore, openSession: (HostProfile) -> Unit) {
             items(servers, key = { "server-${it.id}" }) { profile ->
                 TerminalServerRow(store, profile, active = false) { openSession(profile) }
             }
+        }
+    }
+}
+
+@Composable
+private fun LocalTerminalRow(onClick: () -> Unit) {
+    Card(onClick = onClick, shape = RoundedCornerShape(14.dp)) {
+        Row(
+            Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            MJRPlainIcon(Icons.Outlined.Terminal, MJRAccent.Green)
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "Local Terminal",
+                    style = MaterialTheme.typography.titleSmall
+                )
+                Text(
+                    "Android Local Shell (/system/bin/sh)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Icon(
+                Icons.Outlined.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

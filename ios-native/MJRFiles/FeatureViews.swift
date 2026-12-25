@@ -511,11 +511,45 @@ struct TerminalListView: View {
 
     var body: some View {
         NavigationStack {
-            Group {
+            List {
+                Section {
+                    NavigationLink {
+                        LocalTerminalView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            ZStack {
+                                Circle().fill(MJRAccent.green.opacity(0.12))
+                                Image(systemName: "terminal.fill")
+                                    .font(.system(size: 17, weight: .medium))
+                                    .foregroundStyle(MJRAccent.green)
+                            }
+                            .frame(width: 38, height: 38)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Local Terminal")
+                                    .font(.headline)
+                                Text("TrollStore / jailbreak / Local Shell Aman — mode terdeteksi otomatis")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                } header: {
+                    HStack(spacing: 6) {
+                        MJRPlainIcon(systemName: "iphone",
+                                     accent: MJRAccent.green, size: 16)
+                        Text("Local")
+                    }
+                }
                 if store.profiles.filter({ $0.isSSH }).isEmpty {
-                    EmptyAccountsView(title: "Belum ada server")
+                    Section {
+                        Label("Belum ada server SSH",
+                              systemImage: "server.rack")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 } else {
-                    List {
                         Section {
                             if activeServers.isEmpty {
                                 Label("Belum ada sesi aktif",
@@ -587,11 +621,10 @@ struct TerminalListView: View {
                                     .foregroundStyle(.blue)
                             }
                         }
-                    }
-                    .listStyle(.insetGrouped)
-                    .searchable(text: $search, prompt: "Search Servers")
                 }
             }
+            .listStyle(.insetGrouped)
+            .searchable(text: $search, prompt: "Search Servers")
             .navigationTitle("Terminal")
         }
     }
@@ -3439,7 +3472,7 @@ struct SettingsView: View {
                              + "dan AI Chat dalam satu app.")
                             .multilineTextAlignment(.center)
                             .foregroundStyle(.secondary)
-                        Text("Versi 0.3.66")
+                        Text("Versi 0.3.67")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Spacer()

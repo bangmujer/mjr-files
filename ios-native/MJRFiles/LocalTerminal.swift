@@ -1,0 +1,1272 @@
+import SwiftUI
+import UIKit
+import Darwin
+import SwiftTerm
+
+// MARK: - Local Terminal PoC: deteksi mode dari kemampuan runtime
+//
+// Installer TIDAK ditebak dari nama/bundle. Mode ditentukan probe:
+// - Full Jailbreak: bootstrap jailbreak ada (/var/jb/bin/sh atau apt
+//   Procursus) DAN spawn shell lewat PTY berhasil.
+// - TrollStore Unsandboxed: spawn shell sistem lewat PTY berhasil
+//   (entitlement privat no-sandbox tertanam di build dan dipertahankan
+//   TrollStore; resign eSign/KSign membuangnya sehingga spawn gagal).
+//   Akses luar container ikut diprobe dan dicatat, tapi spawn yang
+//   berhasil adalah bukti utama unsandboxed.
+// - Local Shell Aman: spawn gagal (sandbox biasa / hasil resign).
+//   Interpreter in-process, dikurung di Documents/MJR Files.
+// Root tidak pernah otomatis di PoC ini, termasuk mode jailbreak.
+
+enum LocalTerminalMode: String {
+    case probing = "Mengecek mode…"
+    case jailbreak = "Full Jailbreak"
+    case trollStore = "TrollStore Unsandboxed"
+    case safe = "Local Shell Aman"
+
+    var badgeColor: SwiftUI.Color {
+        switch self {
+        case .probing: return .gray
+        case .jailbreak: return .purple
+        case .trollStore: return .green
+        case .safe: return .orange
+        }
+    }
+    var detail: String {
+        switch self {
+        case .probing: return "Probe spawn shell + akses luar container…"
+        case .jailbreak:
+            return "Bootstrap jailbreak terdeteksi dan shell jalan lewat PTY. "
+                + "apt/dpkg Procursus tersedia lewat PATH; root shell, daemon, "
+                + "dan tweak hanya di mode ini, tapi root tidak otomatis — "
+                + "toggle root terpisah menyusul dengan konfirmasi."
+        case .trollStore:
+            return "Shell sistem jalan lewat PTY sebagai user mobile "
+                + "(entitlement unsandboxed aktif). Bukan root, bukan "
+                + "jailbreak: tidak ada apt Linux, daemon, atau tweak."
+        case .safe:
+            return "Spawn shell ditolak sandbox (mis. hasil resign "
+                + "eSign/KSign membuang entitlement privat). Interpreter "
+                + "in-process terbatas di Documents/MJR Files."
+        }
+    }
+}
+
+enum LocalTerminalPaths {
+    static var root: URL {
+        let docs = FileManager.default.urls(for: .documentDirectory,
+                                            in: .userDomainMask)[0]
+        let root = docs.appendingPathComponent("MJR Files", isDirectory: true)
+        try? FileManager.default.createDirectory(
+            at: root, withIntermediateDirectories: true)
+        return root
+    }
+}
+
+// MARK: - Safe shell interpreter (fallback sandbox)
+
+final class SafeShell {
+    let root: URL
+    private(set) var cwd: URL
+
+    init(root: URL) {
+        self.root = root.standardizedFileURL
+        self.cwd = root.standardizedFileURL
+    }
+
+    var prompt: String {
+        let rel = cwd.path == root.path
+            ? "~"
+            : "~" + String(cwd.path.dropFirst(root.path.count))
+        return "mjr-safe:\(rel)$ "
+    }
+
+    // Path apa pun dikurung di root: absolut dipetakan ke dalam root
+    // (/ = root), ".." yang keluar root ditolak, symlink yang menunjuk
+    // keluar root juga ditolak untuk path yang sudah ada.
+    func resolve(_ arg: String) -> URL? {
+        var candidate: URL
+        if arg == "~" || arg == "/" {
+            candidate = root
+        } else if arg.hasPrefix("~/") {
+            candidate = root.appendingPathComponent(String(arg.dropFirst(2)))
+        } else if arg.hasPrefix("/") {
+            candidate = root.appendingPathComponent(String(arg.dropFirst()))
+        } else {
+            candidate = cwd.appendingPathComponent(arg)
+        }
+        candidate = candidate.standardizedFileURL
+        guard candidate.path == root.path
+                || candidate.path.hasPrefix(root.path + "/") else {
+            return nil
+        }
+        if FileManager.default.fileExists(atPath: candidate.path) {
+            let real = candidate.resolvingSymlinksInPath().standardizedFileURL
+            let realRoot = root.resolvingSymlinksInPath().standardizedFileURL
+            guard real.path == realRoot.path
+                    || real.path.hasPrefix(realRoot.path + "/") else {
+                return nil
+            }
+        }
+        return candidate
+    }
+
+    func displayPath(_ url: URL) -> String {
+        if url.path == root.path { return "/" }
+        if url.path.hasPrefix(root.path + "/") {
+            return String(url.path.dropFirst(root.path.count))
+        }
+        return url.path
+    }
+
+    // Tokenizer: quote tunggal/ganda + backslash sederhana.
+    static func tokenize(_ line: String) -> [String] {
+        var tokens: [String] = []
+        var current = ""
+        var hasCurrent = false
+        var quote: Character? = nil
+        var escaped = false
+        for ch in line {
+            if escaped {
+                current.append(ch)
+                hasCurrent = true
+                escaped = false
+                continue
+            }
+            if ch == "\\" && quote != "'" {
+                escaped = true
+                hasCurrent = true
+                continue
+            }
+            if let q = quote {
+                if ch == q { quote = nil } else { current.append(ch) }
+                hasCurrent = true
+                continue
+            }
+            if ch == "'" || ch == "\"" {
+                quote = ch
+                hasCurrent = true
+                continue
+            }
+            if ch == " " || ch == "\t" {
+                if hasCurrent {
+                    tokens.append(current)
+                    current = ""
+                    hasCurrent = false
+                }
+                continue
+            }
+            current.append(ch)
+            hasCurrent = true
+        }
+        if hasCurrent { tokens.append(current) }
+        return tokens
+    }
+
+    // Pisah pipe + redirect (> >>) di luar quote.
+    static func splitPipeline(_ line: String)
+        -> (segments: [String], redirect: String?, append: Bool) {
+        var segments: [String] = []
+        var current = ""
+        var quote: Character? = nil
+        var redirect: String? = nil
+        var append = false
+        let chars = Array(line)
+        var i = 0
+        while i < chars.count {
+            let ch = chars[i]
+            if let q = quote {
+                current.append(ch)
+                if ch == q { quote = nil }
+                i += 1
+                continue
+            }
+            if ch == "'" || ch == "\"" {
+                quote = ch
+                current.append(ch)
+                i += 1
+                continue
+            }
+            if ch == "|" {
+                segments.append(current)
+                current = ""
+                i += 1
+                continue
+            }
+            if ch == ">" {
+                append = i + 1 < chars.count && chars[i + 1] == ">"
+                let rest = String(chars[(i + (append ? 2 : 1))...])
+                redirect = tokenize(rest).first
+                break
+            }
+            current.append(ch)
+            i += 1
+        }
+        segments.append(current)
+        return (segments.map { $0.trimmingCharacters(in: .whitespaces) }
+                    .filter { !$0.isEmpty },
+                redirect, append)
+    }
+
+    struct Result {
+        var output: String
+        var exitCode: Int
+        var clear: Bool = false
+    }
+
+    func run(_ line: String) -> Result {
+        let (segments, redirect, append) = Self.splitPipeline(line)
+        guard !segments.isEmpty else { return Result(output: "", exitCode: 0) }
+        var stdin = ""
+        var code = 0
+        var clear = false
+        for segment in segments {
+            let r = runOne(Self.tokenize(segment), stdin: stdin)
+            stdin = r.output
+            code = r.exitCode
+            clear = clear || r.clear
+            if code != 0 && segments.count > 1 {
+                // Pipe tetap lanjut seperti shell, exit code segmen
+                // terakhir yang menentukan; tapi output error segmen
+                // gagal diteruskan apa adanya.
+            }
+        }
+        if let redirect {
+            guard let target = resolve(redirect) else {
+                return Result(output: "redirect: path di luar folder aman ditolak: \(redirect)\n",
+                              exitCode: 1)
+            }
+            do {
+                try FileManager.default.createDirectory(
+                    at: target.deletingLastPathComponent(),
+                    withIntermediateDirectories: true)
+                if append, let old = try? String(contentsOf: target,
+                                                  encoding: .utf8) {
+                    try (old + stdin).write(to: target, atomically: true,
+                                             encoding: .utf8)
+                } else {
+                    try stdin.write(to: target, atomically: true,
+                                    encoding: .utf8)
+                }
+                return Result(output: "", exitCode: code)
+            } catch {
+                return Result(output: "redirect: \(error.localizedDescription)\n",
+                              exitCode: 1)
+            }
+        }
+        return Result(output: stdin, exitCode: code, clear: clear)
+    }
+
+    private func fail(_ message: String, _ code: Int = 1) -> Result {
+        Result(output: message.hasSuffix("\n") ? message : message + "\n",
+               exitCode: code)
+    }
+
+    private func readText(_ url: URL) -> String? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return String(data: data.prefix(512 * 1024), encoding: .utf8)
+    }
+
+    func runOne(_ args: [String], stdin: String) -> Result {
+        guard let cmd = args.first else { return Result(output: "", exitCode: 0) }
+        let rest = Array(args.dropFirst())
+        let fm = FileManager.default
+        switch cmd {
+        case "help":
+            return Result(output: """
+            Local Shell Aman — perintah yang didukung:
+              help pwd cd ls [-la] cat echo [-n] mkdir [-p] touch
+              cp [-r] mv rm [-r] grep [-inv] find [-name pola]
+              head/tail [-n N] wc [-lwc] date whoami id uname [-a]
+              env clear exit
+            Pipe | dan redirect > >> didukung dasar. Semua path
+            dikurung di Documents/MJR Files (/ = folder itu).
+            Perintah lain butuh mode TrollStore/jailbreak.\n
+            """, exitCode: 0)
+        case "pwd":
+            return Result(output: displayPath(cwd) + "\n", exitCode: 0)
+        case "cd":
+            let target = rest.first ?? "~"
+            guard let url = resolve(target) else {
+                return fail("cd: path di luar folder aman ditolak: \(target)")
+            }
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: url.path, isDirectory: &isDir),
+                  isDir.boolValue else {
+                return fail("cd: tidak ada folder: \(target)")
+            }
+            cwd = url
+            return Result(output: "", exitCode: 0)
+        case "ls":
+            let long = rest.contains("-la") || rest.contains("-l")
+                || rest.contains("-al")
+            let pathArg = rest.first { !$0.hasPrefix("-") } ?? "."
+            guard let url = resolve(pathArg) else {
+                return fail("ls: path di luar folder aman ditolak: \(pathArg)")
+            }
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else {
+                return fail("ls: tidak ada: \(pathArg)")
+            }
+            if !isDir.boolValue {
+                return Result(output: url.lastPathComponent + "\n", exitCode: 0)
+            }
+            let names = ((try? fm.contentsOfDirectory(atPath: url.path)) ?? [])
+                .sorted()
+            if !long {
+                let shown = names.map { name -> String in
+                    var d: ObjCBool = false
+                    _ = fm.fileExists(
+                        atPath: url.appendingPathComponent(name).path,
+                        isDirectory: &d)
+                    return d.boolValue ? name + "/" : name
+                }
+                return Result(output: shown.isEmpty
+                              ? "" : shown.joined(separator: "  ") + "\n",
+                              exitCode: 0)
+            }
+            var lines: [String] = []
+            for name in names {
+                let item = url.appendingPathComponent(name)
+                let attrs = try? fm.attributesOfItem(atPath: item.path)
+                let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+                let isDirItem = (attrs?[.type] as? FileAttributeType)
+                    == .typeDirectory
+                lines.append("\(isDirItem ? "d" : "-") \(size)\t\(name)\(isDirItem ? "/" : "")")
+            }
+            return Result(output: lines.isEmpty
+                          ? "" : lines.joined(separator: "\n") + "\n",
+                          exitCode: 0)
+        case "cat":
+            if rest.isEmpty {
+                return Result(output: stdin, exitCode: 0)
+            }
+            var out = ""
+            var code = 0
+            for arg in rest {
+                guard let url = resolve(arg) else {
+                    out += "cat: path di luar folder aman ditolak: \(arg)\n"
+                    code = 1
+                    continue
+                }
+                if let text = readText(url) {
+                    out += text
+                    if !text.hasSuffix("\n") { out += "\n" }
+                } else {
+                    out += "cat: tidak bisa dibaca (tidak ada/binary): \(arg)\n"
+                    code = 1
+                }
+            }
+            return Result(output: out, exitCode: code)
+        case "echo":
+            let noNewline = rest.first == "-n"
+            let text = (noNewline ? Array(rest.dropFirst()) : rest)
+                .joined(separator: " ")
+            return Result(output: text + (noNewline ? "" : "\n"), exitCode: 0)
+        case "mkdir":
+            let parents = rest.contains("-p")
+            let paths = rest.filter { !$0.hasPrefix("-") }
+            guard !paths.isEmpty else { return fail("mkdir: butuh nama folder") }
+            for arg in paths {
+                guard let url = resolve(arg) else {
+                    return fail("mkdir: path di luar folder aman ditolak: \(arg)")
+                }
+                do {
+                    try fm.createDirectory(
+                        at: url, withIntermediateDirectories: parents)
+                } catch {
+                    return fail("mkdir: \(arg): \(error.localizedDescription)")
+                }
+            }
+            return Result(output: "", exitCode: 0)
+        case "touch":
+            guard !rest.isEmpty else { return fail("touch: butuh nama file") }
+            for arg in rest {
+                guard let url = resolve(arg) else {
+                    return fail("touch: path di luar folder aman ditolak: \(arg)")
+                }
+                if fm.fileExists(atPath: url.path) {
+                    try? fm.setAttributes([.modificationDate: Date()],
+                                          ofItemAtPath: url.path)
+                } else {
+                    try? fm.createDirectory(
+                        at: url.deletingLastPathComponent(),
+                        withIntermediateDirectories: true)
+                    guard fm.createFile(atPath: url.path, contents: nil) else {
+                        return fail("touch: gagal membuat \(arg)")
+                    }
+                }
+            }
+            return Result(output: "", exitCode: 0)
+        case "cp", "mv":
+            let recursive = rest.contains("-r") || rest.contains("-R")
+            let paths = rest.filter { !$0.hasPrefix("-") }
+            guard paths.count == 2 else {
+                return fail("\(cmd): pakai \(cmd) \(cmd == "cp" ? "[-r] " : "")sumber tujuan")
+            }
+            guard let src = resolve(paths[0]), let dst0 = resolve(paths[1]) else {
+                return fail("\(cmd): path di luar folder aman ditolak")
+            }
+            guard fm.fileExists(atPath: src.path) else {
+                return fail("\(cmd): sumber tidak ada: \(paths[0])")
+            }
+            var dst = dst0
+            var dstIsDir: ObjCBool = false
+            if fm.fileExists(atPath: dst.path, isDirectory: &dstIsDir),
+               dstIsDir.boolValue {
+                dst = dst.appendingPathComponent(src.lastPathComponent)
+            }
+            var srcIsDir: ObjCBool = false
+            _ = fm.fileExists(atPath: src.path, isDirectory: &srcIsDir)
+            if cmd == "cp" && srcIsDir.boolValue && !recursive {
+                return fail("cp: \(paths[0]) folder, pakai cp -r")
+            }
+            do {
+                if fm.fileExists(atPath: dst.path) {
+                    try fm.removeItem(at: dst)
+                }
+                if cmd == "cp" {
+                    try fm.copyItem(at: src, to: dst)
+                } else {
+                    try fm.moveItem(at: src, to: dst)
+                }
+                return Result(output: "", exitCode: 0)
+            } catch {
+                return fail("\(cmd): \(error.localizedDescription)")
+            }
+        case "rm":
+            let recursive = rest.contains { $0.hasPrefix("-") && $0.contains("r") }
+            let paths = rest.filter { !$0.hasPrefix("-") }
+            guard !paths.isEmpty else { return fail("rm: butuh path") }
+            for arg in paths {
+                guard let url = resolve(arg) else {
+                    return fail("rm: path di luar folder aman ditolak: \(arg)")
+                }
+                guard url.path != root.path else {
+                    return fail("rm: menolak menghapus folder root aman")
+                }
+                var isDir: ObjCBool = false
+                guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else {
+                    return fail("rm: tidak ada: \(arg)")
+                }
+                if isDir.boolValue && !recursive {
+                    return fail("rm: \(arg) folder, pakai rm -r")
+                }
+                do {
+                    try fm.removeItem(at: url)
+                } catch {
+                    return fail("rm: \(arg): \(error.localizedDescription)")
+                }
+            }
+            return Result(output: "", exitCode: 0)
+        case "grep":
+            let flags = rest.filter { $0.hasPrefix("-") }.joined()
+            let positional = rest.filter { !$0.hasPrefix("-") }
+            guard let pattern = positional.first else {
+                return fail("grep: pakai grep [-inv] pola [file]", 2)
+            }
+            var text = stdin
+            if positional.count > 1 {
+                guard let url = resolve(positional[1]),
+                      let content = readText(url) else {
+                    return fail("grep: tidak bisa dibaca: \(positional[1])", 2)
+                }
+                text = content
+            }
+            var matched: [String] = []
+            for (idx, line) in text.components(separatedBy: "\n").enumerated() {
+                var hit = flags.contains("i")
+                    ? line.localizedCaseInsensitiveContains(pattern)
+                    : line.contains(pattern)
+                if flags.contains("v") { hit = !hit }
+                if hit {
+                    matched.append(flags.contains("n")
+                                   ? "\(idx + 1):\(line)" : line)
+                }
+            }
+            return Result(output: matched.isEmpty
+                          ? "" : matched.joined(separator: "\n") + "\n",
+                          exitCode: matched.isEmpty ? 1 : 0)
+        case "find":
+            var namePattern: String? = nil
+            var startArg = "."
+            var i = 0
+            while i < rest.count {
+                if rest[i] == "-name", i + 1 < rest.count {
+                    namePattern = rest[i + 1]
+                    i += 2
+                } else if !rest[i].hasPrefix("-") {
+                    startArg = rest[i]
+                    i += 1
+                } else {
+                    i += 1
+                }
+            }
+            guard let start = resolve(startArg) else {
+                return fail("find: path di luar folder aman ditolak: \(startArg)")
+            }
+            var results: [String] = []
+            if let enumerator = fm.enumerator(atPath: start.path) {
+                for case let rel as String in enumerator {
+                    if results.count >= 500 { break }
+                    if let namePattern {
+                        let name = (rel as NSString).lastPathComponent
+                        let needle = namePattern.replacingOccurrences(
+                            of: "*", with: "")
+                        if !needle.isEmpty && !name.contains(needle) { continue }
+                    }
+                    results.append(displayPath(
+                        start.appendingPathComponent(rel)))
+                }
+            }
+            return Result(output: results.isEmpty
+                          ? "" : results.joined(separator: "\n") + "\n",
+                          exitCode: 0)
+        case "head", "tail":
+            var count = 10
+            var positional: [String] = []
+            var i = 0
+            while i < rest.count {
+                if rest[i] == "-n", i + 1 < rest.count {
+                    count = Int(rest[i + 1]) ?? 10
+                    i += 2
+                } else if rest[i].hasPrefix("-"),
+                          let n = Int(rest[i].dropFirst()) {
+                    count = n
+                    i += 1
+                } else {
+                    positional.append(rest[i])
+                    i += 1
+                }
+            }
+            var text = stdin
+            if let file = positional.first {
+                guard let url = resolve(file),
+                      let content = readText(url) else {
+                    return fail("\(cmd): tidak bisa dibaca: \(file)")
+                }
+                text = content
+            }
+            var lines = text.components(separatedBy: "\n")
+            if lines.last == "" { lines.removeLast() }
+            let slice = cmd == "head" ? Array(lines.prefix(count))
+                                      : Array(lines.suffix(count))
+            return Result(output: slice.isEmpty
+                          ? "" : slice.joined(separator: "\n") + "\n",
+                          exitCode: 0)
+        case "wc":
+            let flags = rest.filter { $0.hasPrefix("-") }.joined()
+            let positional = rest.filter { !$0.hasPrefix("-") }
+            var text = stdin
+            if let file = positional.first {
+                guard let url = resolve(file),
+                      let content = readText(url) else {
+                    return fail("wc: tidak bisa dibaca: \(file)")
+                }
+                text = content
+            }
+            let lineCount = text.isEmpty ? 0
+                : text.components(separatedBy: "\n")
+                    .filter { !$0.isEmpty || text.hasSuffix("\n") }.count
+                    - (text.hasSuffix("\n") ? 1 : 0)
+            let wordCount = text.split(whereSeparator: {
+                $0 == " " || $0 == "\n" || $0 == "\t"
+            }).count
+            let byteCount = text.utf8.count
+            var parts: [String] = []
+            if flags.isEmpty || flags.contains("l") {
+                parts.append("\(max(lineCount, 0))")
+            }
+            if flags.isEmpty || flags.contains("w") {
+                parts.append("\(wordCount)")
+            }
+            if flags.isEmpty || flags.contains("c") {
+                parts.append("\(byteCount)")
+            }
+            return Result(output: parts.joined(separator: " ") + "\n",
+                          exitCode: 0)
+        case "date":
+            let formatter = DateFormatter()
+            formatter.dateFormat = "EEE MMM d HH:mm:ss zzz yyyy"
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            return Result(output: formatter.string(from: Date()) + "\n",
+                          exitCode: 0)
+        case "whoami":
+            return Result(output: "mobile\n", exitCode: 0)
+        case "id":
+            return Result(
+                output: "uid=\(getuid())(mobile) gid=\(getgid())(mobile) "
+                    + "mode=Local Shell Aman (sandbox)\n",
+                exitCode: 0)
+        case "uname":
+            let version = ProcessInfo.processInfo.operatingSystemVersion
+            if rest.contains("-a") {
+                return Result(
+                    output: "Darwin \(ProcessInfo.processInfo.hostName) "
+                        + "iOS \(version.majorVersion).\(version.minorVersion)."
+                        + "\(version.patchVersion) arm64 (Local Shell Aman)\n",
+                    exitCode: 0)
+            }
+            return Result(output: "Darwin\n", exitCode: 0)
+        case "env":
+            return Result(output: """
+            HOME=\(displayPath(root))
+            PWD=\(displayPath(cwd))
+            SHELL=mjr-safe
+            PATH=/usr/bin:/bin (interpreter in-process, bukan binary sistem)
+            MODE=Local Shell Aman\n
+            """, exitCode: 0)
+        case "clear":
+            return Result(output: "", exitCode: 0, clear: true)
+        case "exit":
+            return Result(
+                output: "Sesi Local Shell Aman tetap di layar ini; "
+                    + "keluar layar untuk menutup.\n",
+                exitCode: 0)
+        default:
+            return fail("\(cmd): perintah tidak dikenal di Local Shell Aman. "
+                        + "Ketik help. Perintah sistem butuh mode "
+                        + "TrollStore/jailbreak.", 127)
+        }
+    }
+}
+
+// MARK: - Controller PTY + probe mode
+
+final class LocalTerminalController: NSObject, ObservableObject,
+    SwiftTerm.TerminalViewDelegate {
+    @Published var mode: LocalTerminalMode = .probing
+    @Published var probeLog = ""
+    @Published var shellPath = ""
+    @Published var sessionAlive = false
+
+    weak var view: SwiftTerm.TerminalView?
+    private var pendingBytes: [UInt8] = []
+    private var masterFD: Int32 = -1
+    private var childPID: pid_t = 0
+    private var readSource: DispatchSourceRead?
+    private var cols = 80
+    private var rows = 24
+    private let safeShell = SafeShell(root: LocalTerminalPaths.root)
+    private var probed = false
+
+    private func log(_ line: String) {
+        DispatchQueue.main.async { self.probeLog += line + "\n" }
+    }
+
+    func feed(_ text: String) {
+        feedBytes(Array(text.utf8))
+    }
+
+    func feedBytes(_ bytes: [UInt8]) {
+        DispatchQueue.main.async {
+            if let view = self.view {
+                view.feed(byteArray: ArraySlice(bytes))
+            } else {
+                self.pendingBytes.append(contentsOf: bytes)
+            }
+        }
+    }
+
+    func attach(view: SwiftTerm.TerminalView) {
+        self.view = view
+        if !pendingBytes.isEmpty {
+            view.feed(byteArray: ArraySlice(pendingBytes))
+            pendingBytes = []
+        }
+    }
+
+    // Akses luar container: sandbox menolak listing folder data app
+    // lain / preferensi mobile; unsandboxed (mobile) umumnya bisa.
+    private func outsideContainerProbe() -> Bool {
+        let candidates = [
+            "/var/mobile/Containers/Data/Application",
+            "/private/var/mobile/Containers/Data/Application",
+            "/var/mobile/Library/Preferences",
+        ]
+        for path in candidates {
+            if access(path, R_OK | X_OK) == 0 {
+                log("akses luar container: OK (\(path))")
+                return true
+            }
+        }
+        log("akses luar container: gagal (errno \(errno) "
+            + "\(String(cString: strerror(errno))))")
+        return false
+    }
+
+    private func jailbreakBootstrap() -> String? {
+        let shells = ["/var/jb/bin/sh", "/var/jb/usr/bin/sh"]
+        for shell in shells where access(shell, X_OK) == 0 {
+            log("bootstrap jailbreak: \(shell) ada")
+            return shell
+        }
+        let aptPaths = ["/var/jb/usr/bin/apt", "/var/jb/usr/bin/dpkg",
+                        "/usr/bin/apt", "/usr/bin/dpkg"]
+        for apt in aptPaths where access(apt, X_OK) == 0 {
+            log("bootstrap jailbreak: \(apt) ada")
+            return access("/bin/sh", X_OK) == 0 ? "/bin/sh" : nil
+        }
+        log("bootstrap jailbreak: tidak terdeteksi (/var/jb tidak ada)")
+        return nil
+    }
+
+    func startProbeIfNeeded() {
+        guard !probed else { return }
+        probed = true
+        probe()
+    }
+
+    func recheck() {
+        stopSession()
+        DispatchQueue.main.async {
+            self.probeLog = ""
+            self.mode = .probing
+            self.shellPath = ""
+        }
+        feed("\r\n— Cek ulang mode —\r\n")
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(
+            deadline: .now() + 0.2) { self.probe() }
+    }
+
+    private func probe() {
+        let root = LocalTerminalPaths.root
+        log("uid=\(getuid()) gid=\(getgid()) cwd=\(root.path)")
+        log("entitlement tidak bisa dibaca langsung dari app; "
+            + "mode dari hasil probe di bawah")
+        let outside = outsideContainerProbe()
+        let jbShell = jailbreakBootstrap()
+
+        var candidates: [(shell: String, jailbreak: Bool)] = []
+        if let jbShell { candidates.append((jbShell, true)) }
+        for shell in ["/bin/sh", "/bin/zsh"] where shell != jbShell {
+            candidates.append((shell, false))
+        }
+
+        for candidate in candidates {
+            guard access(candidate.shell, X_OK) == 0 else {
+                log("spawn \(candidate.shell): file tidak ada/tidak executable")
+                continue
+            }
+            let pathEnv = candidate.jailbreak
+                ? "/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+                : "/usr/bin:/bin:/usr/sbin:/sbin"
+            let result = spawnPTY(shell: candidate.shell, cwd: root,
+                                  pathEnv: pathEnv)
+            switch result {
+            case .success:
+                let detected: LocalTerminalMode = candidate.jailbreak
+                    ? .jailbreak : .trollStore
+                log("spawn \(candidate.shell) via PTY: OK "
+                    + "(pid \(childPID))")
+                if !candidate.jailbreak && !outside {
+                    log("catatan: spawn berhasil tapi akses luar container "
+                        + "terbatas; label TrollStore dari spawn OK")
+                }
+                DispatchQueue.main.async {
+                    self.mode = detected
+                    self.shellPath = candidate.shell
+                    self.sessionAlive = true
+                }
+                feed("MJR Local Terminal — mode \(detected.rawValue)\r\n"
+                     + "shell \(candidate.shell), cwd Documents/MJR Files. "
+                     + "Ketik id untuk verifikasi user.\r\n")
+                return
+            case .failure(let message):
+                log("spawn \(candidate.shell) via PTY: gagal — \(message)")
+            }
+        }
+
+        log("semua spawn shell gagal -> Local Shell Aman")
+        DispatchQueue.main.async {
+            self.mode = .safe
+            self.shellPath = "interpreter in-process"
+            self.sessionAlive = true
+        }
+        feed("MJR Local Terminal — Local Shell Aman\r\n"
+             + "Interpreter in-process, dikurung di Documents/MJR Files. "
+             + "Ketik help.\r\n" + safeShell.prompt)
+    }
+
+    private enum SpawnResult {
+        case success
+        case failure(String)
+    }
+
+    private func spawnPTY(shell: String, cwd: URL,
+                          pathEnv: String) -> SpawnResult {
+        let master = posix_openpt(O_RDWR | O_NOCTTY)
+        guard master >= 0 else {
+            return .failure("posix_openpt errno \(errno) "
+                            + String(cString: strerror(errno)))
+        }
+        guard grantpt(master) == 0, unlockpt(master) == 0,
+              let slaveName = ptsname(master) else {
+            let message = "grantpt/unlockpt errno \(errno) "
+                + String(cString: strerror(errno))
+            close(master)
+            return .failure(message)
+        }
+        let slave = open(slaveName, O_RDWR | O_NOCTTY)
+        guard slave >= 0 else {
+            let message = "open slave errno \(errno) "
+                + String(cString: strerror(errno))
+            close(master)
+            return .failure(message)
+        }
+
+        var actions: posix_spawn_file_actions_t? = nil
+        posix_spawn_file_actions_init(&actions)
+        posix_spawn_file_actions_adddup2(&actions, slave, STDIN_FILENO)
+        posix_spawn_file_actions_adddup2(&actions, slave, STDOUT_FILENO)
+        posix_spawn_file_actions_adddup2(&actions, slave, STDERR_FILENO)
+        posix_spawn_file_actions_addclose(&actions, master)
+        posix_spawn_file_actions_addclose(&actions, slave)
+
+        var attr: posix_spawnattr_t? = nil
+        posix_spawnattr_init(&attr)
+        posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETSID))
+
+        // cd ke HOME (Documents/MJR Files) lalu exec shell interaktif;
+        // menghindari posix_spawn_file_actions_addchdir_np yang
+        // ketersediaannya beda-beda antar versi iOS.
+        let argvStrings = [shell, "-c",
+                           "cd \"$HOME\" 2>/dev/null; exec \"$0\" -i", shell]
+        let envStrings = [
+            "HOME=\(cwd.path)",
+            "PWD=\(cwd.path)",
+            "PATH=\(pathEnv)",
+            "TERM=xterm-256color",
+            "LANG=en_US.UTF-8",
+            "USER=mobile",
+            "LOGNAME=mobile",
+            "SHELL=\(shell)",
+            "COLUMNS=\(cols)",
+            "LINES=\(rows)",
+            "PS1=\\u@iphone:\\w\\$ ",
+        ]
+        var argv: [UnsafeMutablePointer<CChar>?] =
+            argvStrings.map { strdup($0) } + [nil]
+        var envp: [UnsafeMutablePointer<CChar>?] =
+            envStrings.map { strdup($0) } + [nil]
+        defer {
+            argv.forEach { if let p = $0 { free(p) } }
+            envp.forEach { if let p = $0 { free(p) } }
+            posix_spawn_file_actions_destroy(&actions)
+            posix_spawnattr_destroy(&attr)
+        }
+
+        var pid: pid_t = 0
+        let rc = posix_spawn(&pid, shell, &actions, &attr, &argv, &envp)
+        close(slave)
+        guard rc == 0 else {
+            close(master)
+            return .failure("posix_spawn errno \(rc) "
+                            + String(cString: strerror(rc)))
+        }
+        // Spawn yang langsung mati (sandbox membunuh exec) bukan bukti
+        // mode unsandboxed: beri jeda singkat lalu cek masih hidup.
+        usleep(150_000)
+        var status: Int32 = 0
+        let waited = waitpid(pid, &status, WNOHANG)
+        if waited == pid {
+            close(master)
+            return .failure("shell langsung keluar, status \(status)")
+        }
+
+        masterFD = master
+        childPID = pid
+        applyWindowSize()
+        let source = DispatchSource.makeReadSource(
+            fileDescriptor: master, queue: .global(qos: .userInitiated))
+        source.setEventHandler { [weak self] in
+            guard let self else { return }
+            var buffer = [UInt8](repeating: 0, count: 8192)
+            let count = read(master, &buffer, buffer.count)
+            if count > 0 {
+                self.feedBytes(Array(buffer.prefix(count)))
+            } else {
+                self.handleSessionEnded()
+            }
+        }
+        source.setCancelHandler { close(master) }
+        readSource = source
+        source.resume()
+        return .success
+    }
+
+    private func handleSessionEnded() {
+        let pid = childPID
+        readSource?.cancel()
+        readSource = nil
+        masterFD = -1
+        childPID = 0
+        if pid > 0 {
+            var status: Int32 = 0
+            _ = waitpid(pid, &status, WNOHANG)
+        }
+        DispatchQueue.main.async { self.sessionAlive = false }
+        feed("\r\n[sesi shell berakhir — Cek Ulang Mode untuk mulai lagi]\r\n")
+    }
+
+    func stopSession() {
+        readSource?.cancel()
+        readSource = nil
+        masterFD = -1
+        if childPID > 0 {
+            kill(childPID, SIGTERM)
+            var status: Int32 = 0
+            _ = waitpid(childPID, &status, WNOHANG)
+            childPID = 0
+        }
+        DispatchQueue.main.async { self.sessionAlive = false }
+    }
+
+    private func applyWindowSize() {
+        guard masterFD >= 0 else { return }
+        var ws = winsize(ws_row: UInt16(max(rows, 1)),
+                         ws_col: UInt16(max(cols, 1)),
+                         ws_xpixel: 0, ws_ypixel: 0)
+        // ioctl variadic tidak bisa dipanggil langsung dari Swift;
+        // lewat dlsym dengan signature tetap.
+        typealias IoctlFn = @convention(c) (
+            Int32, UInt, UnsafeMutablePointer<winsize>) -> Int32
+        let rtldDefault = UnsafeMutableRawPointer(bitPattern: -2)
+        if let symbol = dlsym(rtldDefault, "ioctl") {
+            let ioctlFn = unsafeBitCast(symbol, to: IoctlFn.self)
+            _ = ioctlFn(masterFD, UInt(TIOCSWINSZ), &ws)
+        }
+    }
+
+    func writeToPTY(_ bytes: [UInt8]) {
+        guard masterFD >= 0 else { return }
+        bytes.withUnsafeBufferPointer { buffer in
+            guard let base = buffer.baseAddress else { return }
+            var written = 0
+            while written < bytes.count {
+                let n = write(masterFD, base + written,
+                              bytes.count - written)
+                if n <= 0 { break }
+                written += n
+            }
+        }
+    }
+
+    // Perintah dari command bar / chip cepat.
+    func sendCommand(_ command: String) {
+        let trimmed = command.trimmingCharacters(in: .whitespaces)
+        if mode == .safe {
+            feed(trimmed + "\r\n")
+            let result = safeShell.run(trimmed)
+            if result.clear {
+                feed("\u{1B}[H\u{1B}[2J")
+            }
+            if !result.output.isEmpty {
+                feed(result.output.replacingOccurrences(of: "\n",
+                                                        with: "\r\n"))
+            }
+            feed("[exit \(result.exitCode)]\r\n" + safeShell.prompt)
+        } else if sessionAlive {
+            writeToPTY(Array((trimmed + "\n").utf8))
+        } else {
+            feed("Sesi belum jalan. Tekan Cek Ulang Mode.\r\n")
+        }
+    }
+
+    func sendCtrlC() {
+        if mode == .safe {
+            feed("^C\r\n" + safeShell.prompt)
+        } else {
+            writeToPTY([0x03])
+        }
+    }
+
+    func clearScreen() {
+        feed("\u{1B}[H\u{1B}[2J")
+        if mode == .safe { feed(safeShell.prompt) }
+    }
+
+    // MARK: SwiftTerm.TerminalViewDelegate
+    func send(source: SwiftTerm.TerminalView, data: ArraySlice<UInt8>) {
+        if mode == .safe {
+            // Ketik langsung di terminal safe: kumpulkan per baris.
+            handleSafeKeystrokes(Array(data))
+        } else {
+            writeToPTY(Array(data))
+        }
+    }
+
+    private var safeLineBuffer = ""
+    private func handleSafeKeystrokes(_ bytes: [UInt8]) {
+        for byte in bytes {
+            switch byte {
+            case 0x0D, 0x0A:
+                feed("\r\n")
+                let line = safeLineBuffer
+                safeLineBuffer = ""
+                let result = safeShell.run(
+                    line.trimmingCharacters(in: .whitespaces))
+                if result.clear { feed("\u{1B}[H\u{1B}[2J") }
+                if !result.output.isEmpty {
+                    feed(result.output.replacingOccurrences(of: "\n",
+                                                            with: "\r\n"))
+                }
+                feed("[exit \(result.exitCode)]\r\n" + safeShell.prompt)
+            case 0x03:
+                safeLineBuffer = ""
+                feed("^C\r\n" + safeShell.prompt)
+            case 0x7F, 0x08:
+                if !safeLineBuffer.isEmpty {
+                    safeLineBuffer.removeLast()
+                    feed("\u{08} \u{08}")
+                }
+            default:
+                if byte >= 0x20 {
+                    let scalar = UnicodeScalar(byte)
+                    safeLineBuffer.append(Character(scalar))
+                    feedBytes([byte])
+                }
+            }
+        }
+    }
+
+    func sizeChanged(source: SwiftTerm.TerminalView,
+                     newCols: Int, newRows: Int) {
+        cols = newCols
+        rows = newRows
+        applyWindowSize()
+    }
+    func setTerminalTitle(source: SwiftTerm.TerminalView, title: String) {}
+    func hostCurrentDirectoryUpdate(source: SwiftTerm.TerminalView,
+                                    directory: String?) {}
+    func scrolled(source: SwiftTerm.TerminalView, position: Double) {}
+    func requestOpenLink(source: SwiftTerm.TerminalView, link: String,
+                         params: [String: String]) {
+        if let url = URL(string: link) { UIApplication.shared.open(url) }
+    }
+    func rangeChanged(source: SwiftTerm.TerminalView,
+                      startY: Int, endY: Int) {}
+    func clipboardCopy(source: SwiftTerm.TerminalView, content: Data) {
+        UIPasteboard.general.string = String(data: content, encoding: .utf8)
+    }
+    func iTermContent(source: SwiftTerm.TerminalView,
+                      content: ArraySlice<UInt8>) {}
+    func bell(source: SwiftTerm.TerminalView) {}
+}
+
+struct LocalTerminalRepresentable: UIViewRepresentable {
+    let controller: LocalTerminalController
+
+    func makeUIView(context: Context) -> SwiftTerm.TerminalView {
+        let tv = SwiftTerm.TerminalView(frame: .zero)
+        tv.terminalDelegate = controller
+        tv.font = UIFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        tv.nativeBackgroundColor = UIColor(red: 0.03, green: 0.04,
+                                           blue: 0.06, alpha: 1)
+        tv.nativeForegroundColor = UIColor(red: 0.85, green: 0.92,
+                                           blue: 0.88, alpha: 1)
+        tv.backgroundColor = tv.nativeBackgroundColor
+        controller.attach(view: tv)
+        return tv
+    }
+
+    func updateUIView(_ uiView: SwiftTerm.TerminalView, context: Context) {}
+}
+
+// MARK: - Layar Local Terminal
+
+struct LocalTerminalView: View {
+    @StateObject var controller = LocalTerminalController()
+    @State var command = ""
+    @State var history: [String] = []
+    @State var historyIndex: Int? = nil
+    @State var showProbeLog = false
+    @State var showHelp = false
+    @State var copied = false
+
+    var body: some View {
+        VStack(spacing: 8) {
+            modeHeader
+            LocalTerminalRepresentable(controller: controller)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+            quickChips
+            commandBar
+        }
+        .padding(12)
+        .navigationTitle("Local Terminal")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    showHelp = true
+                } label: {
+                    Image(systemName: "questionmark.circle")
+                }
+                .accessibilityLabel("Konsep mode Local Terminal")
+            }
+        }
+        .sheet(isPresented: $showHelp) { helpSheet }
+        .onAppear { controller.startProbeIfNeeded() }
+        .onDisappear { controller.stopSession() }
+    }
+
+    private var modeHeader: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text(controller.mode.rawValue)
+                    .font(.caption.bold())
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(controller.mode.badgeColor.opacity(0.2),
+                                in: Capsule())
+                    .foregroundStyle(controller.mode.badgeColor)
+                if !controller.shellPath.isEmpty {
+                    Text(controller.shellPath)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                Button("Cek Ulang Mode") { controller.recheck() }
+                    .font(.caption.bold())
+            }
+            Text(controller.mode.detail)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            DisclosureGroup(isExpanded: $showProbeLog) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(controller.probeLog.isEmpty
+                         ? "Probe belum jalan." : controller.probeLog)
+                        .font(.caption2.monospaced())
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button(copied ? "Log tersalin" : "Salin Log Probe") {
+                        UIPasteboard.general.string = controller.probeLog
+                        copied = true
+                    }
+                    .font(.caption.bold())
+                }
+            } label: {
+                Text("Log probe").font(.caption.bold())
+            }
+        }
+    }
+
+    private var quickChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(["id", "pwd", "ls /", "uname -a", "help"],
+                        id: \.self) { cmd in
+                    Button(cmd) { submit(cmd) }
+                        .font(.caption.monospaced().bold())
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(SwiftUI.Color.secondary.opacity(0.15),
+                                    in: Capsule())
+                }
+            }
+        }
+    }
+
+    private var commandBar: some View {
+        HStack(spacing: 6) {
+            Button {
+                moveHistory(-1)
+            } label: { Image(systemName: "chevron.up") }
+                .accessibilityLabel("Riwayat perintah sebelumnya")
+            Button {
+                moveHistory(1)
+            } label: { Image(systemName: "chevron.down") }
+                .accessibilityLabel("Riwayat perintah berikutnya")
+            TextField("Perintah…", text: $command)
+                .font(.body.monospaced())
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .onSubmit { submit(command) }
+                .padding(.horizontal, 10).padding(.vertical, 8)
+                .background(SwiftUI.Color.secondary.opacity(0.12),
+                            in: RoundedRectangle(cornerRadius: 8))
+            Button("Ctrl-C") { controller.sendCtrlC() }
+                .font(.caption.bold())
+            Button("Clear") { controller.clearScreen() }
+                .font(.caption.bold())
+            Button {
+                submit(command)
+            } label: { Image(systemName: "paperplane.fill") }
+                .accessibilityLabel("Kirim perintah")
+        }
+    }
+
+    private func submit(_ raw: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return }
+        history.append(trimmed)
+        historyIndex = nil
+        command = ""
+        controller.sendCommand(trimmed)
+    }
+
+    private func moveHistory(_ delta: Int) {
+        guard !history.isEmpty else { return }
+        let next: Int
+        if let index = historyIndex {
+            next = min(max(index + delta, 0), history.count - 1)
+        } else {
+            next = delta < 0 ? history.count - 1 : history.count - 1
+        }
+        historyIndex = next
+        command = history[next]
+    }
+
+    private var helpSheet: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    helpBlock(
+                        title: "Install TrollStore → TrollStore Unsandboxed",
+                        body: "Build ini menanam entitlement privat "
+                            + "no-sandbox + platform-application. TrollStore "
+                            + "mempertahankannya, jadi app bisa spawn shell "
+                            + "sistem (/bin/sh) lewat PTY sebagai user "
+                            + "mobile, cwd Documents/MJR Files. Bukan root, "
+                            + "tidak ada apt Linux/daemon/tweak.")
+                    helpBlock(
+                        title: "Install eSign/KSign → Local Shell Aman",
+                        body: "Resign dengan sertifikat membuang entitlement "
+                            + "privat, spawn shell ditolak sandbox, dan app "
+                            + "jatuh otomatis ke interpreter in-process: "
+                            + "ls/cat/grep/pipe/redirect dasar, semua path "
+                            + "dikurung di Documents/MJR Files.")
+                    helpBlock(
+                        title: "Jailbreak → Full Jailbreak",
+                        body: "Bootstrap jailbreak (/var/jb, apt/dpkg "
+                            + "Procursus) terdeteksi dan shell jalan lewat "
+                            + "PTY dengan PATH jailbreak. Di mode ini "
+                            + "apt/dpkg, root shell, daemon, dan tweak "
+                            + "memang mungkin — tapi root tidak pernah "
+                            + "otomatis di PoC ini; toggle root terpisah "
+                            + "menyusul dengan konfirmasi keras.")
+                    helpBlock(
+                        title: "Mode tidak ditebak dari installer",
+                        body: "App tidak bisa membaca entitlement-nya sendiri "
+                            + "dan tidak menebak dari nama/bundle. Badge "
+                            + "mode murni hasil probe runtime: spawn shell "
+                            + "berhasil/gagal + errno, akses luar container, "
+                            + "dan path shell. Lihat Log probe, bisa disalin.")
+                }
+                .padding(16)
+            }
+            .navigationTitle("Konsep Mode")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Tutup") { showHelp = false }
+                }
+            }
+        }
+    }
+
+    private func helpBlock(title: String, body: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.headline)
+            Text(body).font(.subheadline).foregroundStyle(.secondary)
+        }
+    }
+}

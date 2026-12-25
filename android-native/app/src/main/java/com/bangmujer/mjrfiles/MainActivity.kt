@@ -124,6 +124,7 @@ private sealed interface RootScreen {
         val initialPath: String? = null
     ) : RootScreen
     data class TerminalSession(val profile: HostProfile) : RootScreen
+    data object LocalTerminal : RootScreen
 }
 
 class MainActivity : ComponentActivity() {
@@ -229,7 +230,8 @@ private fun AppRoot(store: AppStore) {
             )
             AppDestination.Terminal -> TerminalScreen(
                 store = store,
-                openSession = { push(RootScreen.TerminalSession(it)) }
+                openSession = { push(RootScreen.TerminalSession(it)) },
+                openLocalTerminal = { push(RootScreen.LocalTerminal) }
             )
             AppDestination.Sftp -> HostsScreen(
                 store = store,
@@ -270,6 +272,9 @@ private fun AppRoot(store: AppStore) {
                     openTerminal = { push(RootScreen.TerminalSession(it)) }
                 )
             }
+            is RootScreen.LocalTerminal -> LocalShellScreen(
+                onBack = { pop() }
+            )
             is RootScreen.TerminalSession -> TerminalSessionScreen(
                 store = store,
                 profile = top.profile,

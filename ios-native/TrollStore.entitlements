@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Entitlement privat untuk mode TrollStore Unsandboxed (Local Terminal).
+  TrollStore mempertahankan entitlement ini saat install; resign
+  eSign/KSign/sertifikat biasa membuangnya, dan app jatuh otomatis ke
+  Local Shell Aman lewat probe runtime. JANGAN tambah banned
+  entitlements (dynamic-codesigning, com.apple.private.cs.debugger,
+  com.apple.private.skip-library-validation): di A12+ iOS 15+ app
+  crash saat launch. persona-mgmt (root helper) sengaja TIDAK ada di
+  PoC ini: root tidak pernah otomatis.
+-->
+<plist version="1.0">
+<dict>
+	<key>platform-application</key>
+	<true/>
+	<key>com.apple.private.security.no-sandbox</key>
+	<true/>
+	<key>com.apple.private.security.storage.AppDataContainers</key>
+	<true/>
+</dict>
+</plist>
