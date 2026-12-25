@@ -494,6 +494,8 @@ func mjrToolIconSpec(_ toolName: String)
     case "plesk_action":
         return ("square.grid.2x2", MJRAccent.purple)
     case "cloudflare_action": return ("cloud", MJRAccent.orange)
+    case "save_file": return ("folder.badge.plus", MJRAccent.green)
+    case "save_script": return ("scroll", MJRAccent.green)
     default: return ("wrench.and.screwdriver", MJRAccent.gray)
     }
 }

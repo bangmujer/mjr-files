@@ -3436,7 +3436,7 @@ struct SettingsView: View {
                              + "dan AI Chat dalam satu app.")
                             .multilineTextAlignment(.center)
                             .foregroundStyle(.secondary)
-                        Text("Versi 0.3.60")
+                        Text("Versi 0.3.61")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Spacer()
@@ -3624,6 +3624,87 @@ let pythonScriptTemplate = "python3 - <<'PYEOF'\n"
 // Bungkus isi file .py jadi heredoc. Sudah terbungkus = apa adanya
 // (impor ulang/edit tidak bungkus dobel). Isi yang mengandung baris
 // delimiter persis diganti delimiter lain supaya tidak putus di tengah.
+
+// MARK: - save_script AI ke menu Script
+//
+// Menyimpan langsung ke daftar Script (UserDefaults scripts_v1,
+// sumber yang sama dengan ScriptLibraryView), TIDAK auto-run.
+// Nama duplikat default diberi suffix (2) — script lama hanya
+// ditimpa bila updateExisting eksplisit true (approval tool
+// menampilkan "timpa script lama"). Python mengikuti konvensi
+// grup Python + heredoc (tidak dobel), Timpa menyimpan .md
+// sebagai file script dengan target dari komentar target bila
+// ada, shell apa adanya termasuk shebang.
+func loadSavedScripts() -> [SavedScript] {
+    guard let data = UserDefaults.standard.data(
+            forKey: "scripts_v1"),
+          let decoded = try? JSONDecoder().decode(
+            [SavedScript].self, from: data)
+    else { return [] }
+    return decoded
+}
+
+func persistSavedScripts(_ scripts: [SavedScript]) {
+    if let data = try? JSONEncoder().encode(scripts) {
+        UserDefaults.standard.set(data, forKey: "scripts_v1")
+    }
+}
+
+func aiSaveScriptToLibrary(name rawName: String, code: String,
+                           group rawGroup: String, kind: String,
+                           updateExisting: Bool) throws
+    -> SavedScript {
+    let name = rawName.trimmingCharacters(
+        in: .whitespacesAndNewlines)
+    guard !name.isEmpty else {
+        throw RemoteError.message("Nama script kosong.")
+    }
+    guard !code.trimmingCharacters(
+        in: .whitespacesAndNewlines).isEmpty else {
+        throw RemoteError.message("Kode script kosong.")
+    }
+    guard Data(code.utf8).count <= 2_000_000 else {
+        throw RemoteError.message(
+            "Kode script melebihi batas 2 MB.")
+    }
+    var scripts = loadSavedScripts()
+    let group = rawGroup.trimmingCharacters(in: .whitespaces)
+    var script: SavedScript
+    switch kind.lowercased() {
+    case "python":
+        script = SavedScript(
+            name: name, code: wrapPythonScript(code),
+            group: group.isEmpty ? "Python" : group)
+    case "timpa", "md", "markdown":
+        let fileName = name.lowercased().hasSuffix(".md")
+            ? name : name + ".md"
+        let parsed = parseScriptImport(fileName: fileName,
+                                       text: code)
+        script = SavedScript(
+            name: name, code: "",
+            group: group.isEmpty ? "VM" : group,
+            fileName: fileName,
+            targetPath: parsed.targetPath,
+            fileContent: parsed.fileContent)
+    default:
+        script = SavedScript(
+            name: name, code: code,
+            group: group.isEmpty ? "VM" : group)
+    }
+    if updateExisting,
+       let index = scripts.firstIndex(
+        where: { $0.name == name }) {
+        script.id = scripts[index].id
+        scripts[index] = script
+    } else {
+        script.name = uniqueScriptName(
+            name, existing: Set(scripts.map(\.name)))
+        scripts.append(script)
+    }
+    persistSavedScripts(scripts)
+    return script
+}
+
 func wrapPythonScript(_ text: String) -> String {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     if trimmed.hasPrefix("python3 - <<'") { return text }

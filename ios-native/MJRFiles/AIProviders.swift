@@ -46,6 +46,91 @@ func aiToolDefinitions() -> [[String: Any]] {
         [
             "type": "function",
             "function": [
+                "name": "save_file",
+                "description": "Tulis file teks langsung ke "
+                    + "Files di HP user (folder MJR Files/AI, "
+                    + "terlihat di Files > On My iPhone > MJR "
+                    + "Files). Pakai bila user minta dibuatkan/"
+                    + "disimpan file. File yang sudah ada tidak "
+                    + "ditimpa, diberi suffix (2). Hasil tool "
+                    + "hanya nama+ukuran+path.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "name": [
+                            "type": "string",
+                            "description": "Nama file beserta "
+                                + "ekstensi, mis. tes.md, "
+                                + "script.py. Tanpa path.",
+                        ],
+                        "content": [
+                            "type": "string",
+                            "description": "Isi teks file "
+                                + "(UTF-8, maks 5 MB)",
+                        ],
+                        "folder": [
+                            "type": "string",
+                            "description": "Subfolder opsional "
+                                + "di dalam MJR Files/AI",
+                        ],
+                    ],
+                    "required": ["name", "content"],
+                ],
+            ],
+        ],
+        [
+            "type": "function",
+            "function": [
+                "name": "save_script",
+                "description": "Simpan script langsung ke menu "
+                    + "Script app (tidak auto-run). Pakai bila "
+                    + "user minta dibuatkan/disimkan script. "
+                    + "Nama duplikat diberi suffix (2) kecuali "
+                    + "update_existing true untuk menimpa script "
+                    + "lama bernama sama. Hasil tool hanya "
+                    + "nama+grup+jenis+id.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "name": [
+                            "type": "string",
+                            "description": "Nama script, mis. "
+                                + "Tes Backup",
+                        ],
+                        "code": [
+                            "type": "string",
+                            "description": "Isi script. Python "
+                                + "boleh mentah (dibungkus "
+                                + "heredoc otomatis), timpa "
+                                + "berisi markdown .md dengan "
+                                + "komentar target bila ada.",
+                        ],
+                        "group": [
+                            "type": "string",
+                            "description": "Grup opsional, "
+                                + "mis. VM. Default VM, Python "
+                                + "default grup Python.",
+                        ],
+                        "kind": [
+                            "type": "string",
+                            "description": "shell | python | "
+                                + "timpa",
+                        ],
+                        "update_existing": [
+                            "type": "boolean",
+                            "description": "true hanya bila "
+                                + "user eksplisit minta update/"
+                                + "timpa script lama bernama "
+                                + "sama",
+                        ],
+                    ],
+                    "required": ["name", "code"],
+                ],
+            ],
+        ],
+        [
+            "type": "function",
+            "function": [
                 "name": "web_search",
                 "description": "Cari di web (DuckDuckGo, dari HP) "
                     + "untuk info terkini atau dokumentasi. "

@@ -4265,6 +4265,61 @@ private fun parseScriptImport(
 }
 
 // Nama duplikat (daftar lama maupun sesama batch) diberi " (2)" dst.
+
+// save_script AI ke menu Script: simpan langsung ke daftar
+// Script store, TIDAK auto-run. Duplikat default suffix (2);
+// script lama hanya ditimpa bila updateExisting eksplisit
+// (approval menampilkan "TIMPA script lama"). Python grup
+// Python + heredoc tidak dobel, Timpa .md file script dengan
+// target komentar, shell apa adanya termasuk shebang.
+fun aiSaveScriptToLibrary(
+    store: AppStore, rawName: String, code: String,
+    rawGroup: String, kind: String, updateExisting: Boolean
+): SavedScript {
+    val name = rawName.trim()
+    require(name.isNotEmpty()) { "Nama script kosong." }
+    require(code.isNotBlank()) { "Kode script kosong." }
+    require(code.toByteArray(Charsets.UTF_8).size <= 2_000_000) {
+        "Kode script melebihi batas 2 MB."
+    }
+    val group = rawGroup.trim()
+    var script = when (kind.lowercase()) {
+        "python" -> SavedScript(
+            name = name, code = wrapPythonScript(code),
+            group = group.ifEmpty { "Python" })
+        "timpa", "md", "markdown" -> {
+            val fileName = if (name.lowercase().endsWith(".md")) {
+                name
+            } else {
+                "$name.md"
+            }
+            val parsed = parseScriptImport(fileName, code)
+            SavedScript(
+                name = name, code = "",
+                group = group.ifEmpty { "VM" },
+                fileName = fileName,
+                targetPath = parsed.targetPath,
+                fileContent = parsed.fileContent)
+        }
+        else -> SavedScript(
+            name = name, code = code,
+            group = group.ifEmpty { "VM" })
+    }
+    val existingIndex = store.scripts.indexOfFirst {
+        it.name == name
+    }
+    if (updateExisting && existingIndex >= 0) {
+        script = script.copy(id = store.scripts[existingIndex].id)
+        store.scripts[existingIndex] = script
+    } else {
+        script = script.copy(name = uniqueScriptName(
+            name, store.scripts.map { it.name }.toSet()))
+        store.scripts.add(script)
+    }
+    store.saveScripts()
+    return script
+}
+
 private fun uniqueScriptName(
     base: String,
     existing: Set<String>
@@ -5243,7 +5298,7 @@ private fun ScriptRow(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ScriptEditorScreen(
+fun ScriptEditorScreen(
     initial: SavedScript,
     isNew: Boolean,
     searchProfiles: List<HostProfile> = emptyList(),
@@ -6525,7 +6580,7 @@ python3 /tmp/mjr_stage_folder.py
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ScriptRunScreen(
+fun ScriptRunScreen(
     store: AppStore,
     script: SavedScript,
     onBack: () -> Unit

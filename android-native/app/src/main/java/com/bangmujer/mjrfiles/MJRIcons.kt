@@ -608,6 +608,8 @@ fun mjrToolIconSpec(toolName: String): Pair<ImageVector, Color> =
         "directadmin_action" -> Icons.Outlined.Tune to MJRAccent.Blue
         "plesk_action" -> Icons.Outlined.Apps to MJRAccent.Purple
         "cloudflare_action" -> Icons.Outlined.Cloud to MJRAccent.Orange
+        "save_file" -> Icons.Outlined.Folder to MJRAccent.Green
+        "save_script" -> Icons.Outlined.Description to MJRAccent.Green
         else -> Icons.Outlined.Settings to MJRAccent.Gray
     }
 

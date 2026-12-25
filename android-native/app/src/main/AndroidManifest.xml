@@ -32,6 +32,12 @@
             android:name=".ForwardService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <!-- AI Chat: foreground service penopang generasi +
+             tool loop saat app background, notifikasi + Stop. -->
+        <service
+            android:name=".AIChatService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

@@ -4,6 +4,7 @@ import AVFoundation
 import PhotosUI
 import UniformTypeIdentifiers
 import WebKit
+import QuickLook
 
 // MARK: - AI Chat bawaan (gaya NeoServer)
 //
@@ -34,6 +35,44 @@ struct AIItem: Identifiable, Codable, Equatable {
     // emoji pilihan user. Opsional supaya sesi lama tetap terbaca.
     var feedback: String? = nil
     var reaction: String? = nil
+    // Checkpoint/retry kartu tool: callId mengikat kartu ke entri
+    // hasil tool di history API (retry mengganti entri itu, bukan
+    // menambah hasil kedua). argsJSON = argumen persis tool itu.
+    var callId: String? = nil
+    var argsJSON: String? = nil
+    var retryCount: Int? = nil
+    var failureKind: String? = nil  // exit | network | error
+    // save_file: path relatif Documents, mis. MJR Files/AI/tes.md
+    var savedPath: String? = nil
+    // save_script: id script di menu Script untuk Buka/Run.
+    var savedScriptId: String? = nil
+}
+
+// Tool yang sudah diminta model tapi hasil akhirnya belum masuk
+// history. state: pending (belum jalan) | running (sedang jalan
+// saat checkpoint ditulis) | unknown (app mati/suspend di tengah,
+// hasil tidak diketahui).
+struct AIPendingTool: Codable, Equatable {
+    var callId: String
+    var tool: String
+    var detail: String
+    var argsJSON: String
+    var state: String = "pending"
+    var mutating: Bool = true
+}
+
+// Checkpoint loop AI, ditulis persisten tiap langkah: sesudah
+// respons model, sesudah tiap tool selesai, dan sebelum tool
+// jalan. App dibunuh/suspend/network putus -> buka lagi chat
+// menampilkan status terputus + Lanjutkan dari langkah terakhir,
+// tool yang sudah selesai tidak dijalankan ulang.
+struct AICheckpoint: Codable, Equatable {
+    var status: String = "running"  // running | interrupted
+    var step: Int = 0               // request model ke-N
+    var phase: String = "model"     // model | tool
+    var pendingTools: [AIPendingTool] = []
+    var lastError: String = ""
+    var updatedAt: Double = Date().timeIntervalSince1970
 }
 
 struct AISession: Identifiable, Codable, Equatable {
@@ -52,6 +91,7 @@ struct AISession: Identifiable, Codable, Equatable {
     // Riwayat pesan API mentah (JSON per pesan) supaya tool loop
     // bisa dilanjutkan setelah sesi dibuka lagi.
     var historyJSON: [String] = []
+    var checkpoint: AICheckpoint? = nil
 }
 
 // Angka token HANYA dari field usage resmi respons server.
@@ -411,6 +451,169 @@ func aiUsageHasServerData(_ u: [String: Any]) -> Bool {
         .contains { aiUsageInt(u, $0) != nil }
 }
 
+
+// MARK: - save_file ke Files (Documents/MJR Files/AI)
+//
+// UIFileSharingEnabled + LSSupportsOpeningDocumentsInPlace di
+// Info.plist (project.yml) membuat Documents tampil di
+// Files > On My iPhone > MJR Files. File yang sudah ada TIDAK
+// ditimpa diam-diam: diberi suffix " (2)", " (3)", dst, dan nama
+// finalnya disebut di kartu + hasil tool ke model.
+
+func aiSanitizeFileComponent(_ raw: String) throws -> String {
+    let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    let illegal = CharacterSet(charactersIn: "/\\:*?\"<>|")
+        .union(.controlCharacters)
+    guard !name.isEmpty, name != ".", name != "..",
+          name.rangeOfCharacter(from: illegal) == nil,
+          !name.contains("..") else {
+        throw RemoteError.message(
+            "Nama file/folder tidak valid: \(raw). Pakai nama "
+            + "sederhana tanpa / atau ..")
+    }
+    return name
+}
+
+func aiDocumentsURL() -> URL {
+    FileManager.default.urls(for: .documentDirectory,
+                             in: .userDomainMask)[0]
+}
+
+func aiSaveFileURL(name: String, folder: String) throws -> URL {
+    var dir = aiDocumentsURL()
+        .appendingPathComponent("MJR Files", isDirectory: true)
+        .appendingPathComponent("AI", isDirectory: true)
+    let cleanFolder = folder.trimmingCharacters(
+        in: .whitespacesAndNewlines)
+    if !cleanFolder.isEmpty {
+        for part in cleanFolder.split(separator: "/") {
+            dir = dir.appendingPathComponent(
+                try aiSanitizeFileComponent(String(part)),
+                isDirectory: true)
+        }
+    }
+    return dir.appendingPathComponent(
+        try aiSanitizeFileComponent(name))
+}
+
+func aiUniqueFileURL(_ url: URL) -> URL {
+    let fm = FileManager.default
+    guard fm.fileExists(atPath: url.path) else { return url }
+    let ext = url.pathExtension
+    let base = url.deletingPathExtension().lastPathComponent
+    var n = 2
+    while true {
+        let candidate = url.deletingLastPathComponent()
+            .appendingPathComponent(
+                ext.isEmpty ? "\(base) (\(n))"
+                    : "\(base) (\(n)).\(ext)")
+        if !fm.fileExists(atPath: candidate.path) {
+            return candidate
+        }
+        n += 1
+    }
+}
+
+// Tulis teks UTF-8 maks 5 MB. Mengembalikan (path relatif
+// Documents untuk kartu, ukuran byte).
+func aiSaveFileToDocuments(name: String, content: String,
+                           folder: String) throws -> (String, Int) {
+    let data = Data(content.utf8)
+    guard data.count <= 5 * 1024 * 1024 else {
+        throw RemoteError.message(
+            "Isi file \(data.count) byte melebihi batas 5 MB.")
+    }
+    let target = aiUniqueFileURL(
+        try aiSaveFileURL(name: name, folder: folder))
+    try FileManager.default.createDirectory(
+        at: target.deletingLastPathComponent(),
+        withIntermediateDirectories: true)
+    try data.write(to: target, options: .atomic)
+    let docs = aiDocumentsURL().path
+    let relative = target.path.hasPrefix(docs + "/")
+        ? String(target.path.dropFirst(docs.count + 1))
+        : target.lastPathComponent
+    return (relative, data.count)
+}
+
+func aiFileSizeText(_ bytes: Int) -> String {
+    if bytes >= 1024 * 1024 {
+        return String(format: "%.1f MB",
+                      Double(bytes) / 1_048_576)
+    }
+    if bytes >= 1024 {
+        return String(format: "%.1f KB", Double(bytes) / 1024)
+    }
+    return "\(bytes) B"
+}
+
+// Picker Files mode export: user memilih folder tujuan sendiri
+// (iCloud Drive / On My iPhone). File temp disalin ke sana.
+struct AIExportPicker: UIViewControllerRepresentable {
+    let url: URL
+    @Environment(\.dismiss) var dismiss
+    func makeCoordinator() -> Coordinator {
+        Coordinator(dismiss: dismiss)
+    }
+    func makeUIViewController(context: Context)
+        -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(
+            forExporting: [url], asCopy: true)
+        picker.delegate = context.coordinator
+        return picker
+    }
+    func updateUIViewController(
+        _ vc: UIDocumentPickerViewController, context: Context) {}
+    final class Coordinator: NSObject,
+        UIDocumentPickerDelegate {
+        let dismiss: DismissAction
+        init(dismiss: DismissAction) { self.dismiss = dismiss }
+        func documentPicker(
+            _ controller: UIDocumentPickerViewController,
+            didPickDocumentsAt urls: [URL]) { dismiss() }
+        func documentPickerWasCancelled(
+            _ controller: UIDocumentPickerViewController) {
+            dismiss()
+        }
+    }
+}
+
+// Preview file tersimpan (tombol Buka di kartu save_file).
+struct AIFilePreview: UIViewControllerRepresentable {
+    let url: URL
+    func makeCoordinator() -> Coordinator { Coordinator(url: url) }
+    func makeUIViewController(context: Context)
+        -> QLPreviewController {
+        let vc = QLPreviewController()
+        vc.dataSource = context.coordinator
+        return vc
+    }
+    func updateUIViewController(_ vc: QLPreviewController,
+                                context: Context) {}
+    final class Coordinator: NSObject, QLPreviewControllerDataSource {
+        let url: URL
+        init(url: URL) { self.url = url }
+        func numberOfPreviewItems(
+            in controller: QLPreviewController) -> Int { 1 }
+        func previewController(
+            _ controller: QLPreviewController,
+            previewItemAt index: Int) -> QLPreviewItem {
+            url as NSURL
+        }
+    }
+}
+
+// File temp untuk picker export dengan nama usulan.
+func aiTempExportURL(name: String, content: String) -> URL? {
+    let safe = (try? aiSanitizeFileComponent(name)) ?? "file.txt"
+    let url = FileManager.default.temporaryDirectory
+        .appendingPathComponent(safe)
+    do {
+        try Data(content.utf8).write(to: url, options: .atomic)
+        return url
+    } catch { return nil }
+}
+
 @MainActor
 final class AIChatEngine: ObservableObject {
     @Published var session: AISession
@@ -429,6 +632,18 @@ final class AIChatEngine: ObservableObject {
     // Reasoning yang sedang streaming; tampil pill terlipat,
     // tidak dicampur ke streamingText/jawaban.
     @Published var streamingReasoning: String = ""
+    // Konfirmasi menjalankan ulang tool mutasi yang terputus di
+    // tengah (hasilnya tidak diketahui) saat Lanjutkan.
+    @Published var pendingRerun: AIPendingApproval?
+    // Assertion background iOS habis di tengah jalan: checkpoint
+    // sudah tersimpan, banner menjelaskan batasnya.
+    @Published var backgroundExpired = false
+
+    // Engine bersama, TIDAK terikat lifecycle view: pindah tab,
+    // keluar layar chat, atau masuk background tidak membatalkan
+    // Task/URLSession/SSH yang sedang jalan.
+    static let shared = AIChatEngine(
+        session: AIStore.sessions.first ?? AISession())
 
     var activeSkills: [AISkill] {
         if let ids = session.skillIds {
@@ -468,6 +683,7 @@ final class AIChatEngine: ObservableObject {
               session.items[lastUser...].contains(
                 where: { $0.kind == "assistant" })
         else { return }
+        session.checkpoint = nil
         session.items = Array(session.items[...lastUser])
         if let h = session.historyJSON.lastIndex(where: { raw in
             guard let data = raw.data(using: .utf8),
@@ -479,8 +695,7 @@ final class AIChatEngine: ObservableObject {
             session.historyJSON = Array(session.historyJSON[...h])
         }
         persist()
-        thinking = true
-        task = Task { await runLoop(server: server) }
+        startLoop(server: server)
     }
 
     // Indeks entri user ke-`ordinal` (0-based) di history API.
@@ -507,6 +722,7 @@ final class AIChatEngine: ObservableObject {
     // lampiran di content dipertahankan).
     private func truncateToUser(itemIndex: Int,
                                 editedText: String?) {
+        session.checkpoint = nil
         if let editedText {
             session.items[itemIndex].text = editedText
         }
@@ -566,8 +782,7 @@ final class AIChatEngine: ObservableObject {
                                server: HostProfile?) {
         truncateToUser(itemIndex: itemIndex,
                        editedText: editedText)
-        thinking = true
-        task = Task { await runLoop(server: server) }
+        startLoop(server: server)
     }
 
     // Coba lagi dari pesan user ini: kirim ulang prompt yang sama,
@@ -585,14 +800,34 @@ final class AIChatEngine: ObservableObject {
     // Tombol "Coba lagi" di bubble error: prompt user terakhir
     // sebelum error itu yang dikirim ulang.
     func retryError(id: String, server: HostProfile?) {
-        guard !isRunning,
-              let e = session.items.firstIndex(
+        guard !isRunning else { return }
+        // Ada checkpoint: Lanjutkan hanya mengulang request model
+        // terakhir / tool yang belum selesai. History + hasil
+        // tool yang sudah selesai dipakai apa adanya, prompt user
+        // TIDAK dikirim ulang dari awal (itu yang membakar token).
+        if session.checkpoint != nil {
+            resume(server: server)
+            return
+        }
+        guard let e = session.items.firstIndex(
                 where: { $0.id == id && $0.kind == "error" }),
               let u = session.items[..<e].lastIndex(
                 where: { $0.kind == "user" })
         else { return }
         rerunFromUser(itemIndex: u, editedText: nil,
                       server: server)
+    }
+
+    // Lanjutkan dari checkpoint sesudah terputus (network lost,
+    // app dibunuh/suspend, Stop). Bubble error terakhir dibuang
+    // supaya tidak menumpuk; history tidak dipotong.
+    func resume(server: HostProfile?) {
+        guard !isRunning, session.checkpoint != nil else { return }
+        if let last = session.items.last, last.kind == "error" {
+            session.items.removeLast()
+        }
+        persist()
+        startLoop(server: server)
     }
 
     // Edit pesan user lalu kirim ulang: teks diganti, semua item
@@ -616,17 +851,148 @@ final class AIChatEngine: ObservableObject {
 
     private var task: Task<Void, Never>?
     private var approvalContinuation: CheckedContinuation<Bool, Never>?
+    private var rerunContinuation: CheckedContinuation<Bool, Never>?
+    private var bgTask: UIBackgroundTaskIdentifier = .invalid
 
     init(session: AISession) {
         self.session = session
+        normalizeCheckpointOnLoad()
     }
 
     var isRunning: Bool { thinking || liveTool != nil }
+
+    // Ganti sesi (history/new chat) hanya saat tidak berjalan,
+    // supaya loop yang jalan tidak kehilangan sesinya.
+    func loadSession(_ picked: AISession) {
+        guard !isRunning else { return }
+        session = picked
+        streamingText = ""
+        streamingReasoning = ""
+        normalizeCheckpointOnLoad()
+        persist()
+    }
+
+    // Checkpoint "running" saat app dibuka lagi = proses lama
+    // mati di tengah: tandai terputus, tool yang sedang jalan
+    // jadi unknown dan dimaterialkan jadi kartu gagal supaya
+    // bisa di-retry per kartu.
+    private func normalizeCheckpointOnLoad() {
+        guard var cp = session.checkpoint,
+              cp.status == "running" else { return }
+        cp.status = "interrupted"
+        for i in cp.pendingTools.indices
+        where cp.pendingTools[i].state == "running" {
+            cp.pendingTools[i].state = "unknown"
+        }
+        if cp.lastError.isEmpty {
+            cp.lastError = "Terputus di langkah \(cp.step). "
+                + "Hasil tool yang sudah selesai tersimpan."
+        }
+        session.checkpoint = cp
+        for pending in cp.pendingTools
+        where pending.state == "unknown"
+            && !session.items.contains(
+                where: { $0.callId == pending.callId }) {
+            session.items.append(AIItem(
+                kind: "tool", tool: pending.tool,
+                script: pending.detail,
+                output: "Terputus di tengah jalan (app keluar/"
+                    + "dibunuh). Hasil tool ini tidak diketahui; "
+                    + "ketuk Retry untuk menjalankan ulang, atau "
+                    + "Lanjutkan untuk konfirmasi dulu.",
+                state: "failed", callId: pending.callId,
+                argsJSON: pending.argsJSON,
+                failureKind: "network"))
+        }
+        persist()
+    }
 
     func stop() {
         task?.cancel()
         AIBrowserSession.shared.cancel()
         resolveApproval(false)
+        resolveRerun(false)
+        if var cp = session.checkpoint {
+            cp.status = "interrupted"
+            for i in cp.pendingTools.indices
+            where cp.pendingTools[i].state == "running" {
+                cp.pendingTools[i].state = "unknown"
+            }
+            if cp.lastError.isEmpty {
+                cp.lastError = "Dihentikan di langkah \(cp.step). "
+                    + "Checkpoint tersimpan."
+            }
+            session.checkpoint = cp
+            persist()
+        }
+        endBackgroundAssertion()
+    }
+
+    func resolveRerun(_ ok: Bool) {
+        pendingRerun = nil
+        rerunContinuation?.resume(returning: ok)
+        rerunContinuation = nil
+    }
+
+    // Assertion background selama generasi + tool loop. iOS
+    // memberi waktu terbatas (umumnya ±30 detik, bisa sampai
+    // ±3 menit), BUKAN selamanya: saat mau habis checkpoint
+    // ditandai terputus dan assertion dilepas bersih. Kembali
+    // foreground memperbarui assertion lewat renew di view.
+    private func beginBackgroundAssertion() {
+        guard bgTask == .invalid else { return }
+        backgroundExpired = false
+        bgTask = UIApplication.shared.beginBackgroundTask(
+            withName: "MJRFilesAIChat") { [weak self] in
+            DispatchQueue.main.async {
+                self?.backgroundAssertionExpired()
+            }
+        }
+    }
+
+    func renewBackgroundAssertionIfRunning() {
+        if isRunning { beginBackgroundAssertion() }
+    }
+
+    private func backgroundAssertionExpired() {
+        backgroundExpired = true
+        if var cp = session.checkpoint, cp.status == "running" {
+            cp.status = "interrupted"
+            cp.lastError = "Waktu background iOS habis di langkah "
+                + "\(cp.step). Checkpoint + hasil tool tersimpan; "
+                + "buka app lalu ketuk Lanjutkan."
+            cp.updatedAt = Date().timeIntervalSince1970
+            session.checkpoint = cp
+            persist()
+        }
+        endBackgroundAssertion()
+    }
+
+    private func endBackgroundAssertion() {
+        guard bgTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(bgTask)
+        bgTask = .invalid
+    }
+
+    private func startLoop(server: HostProfile?) {
+        guard !isRunning, task == nil else { return }
+        thinking = true
+        beginBackgroundAssertion()
+        task = Task { [weak self] in
+            guard let self else { return }
+            await self.runLoop(server: server)
+            self.task = nil
+            self.endBackgroundAssertion()
+        }
+    }
+
+    private func updateCheckpoint(
+        _ mutate: (inout AICheckpoint) -> Void) {
+        var cp = session.checkpoint ?? AICheckpoint()
+        mutate(&cp)
+        cp.updatedAt = Date().timeIntervalSince1970
+        session.checkpoint = cp
+        persist()
     }
 
     func resolveApproval(_ ok: Bool) {
@@ -650,6 +1016,13 @@ final class AIChatEngine: ObservableObject {
         Kamu asisten server di aplikasi MJR Files. Target server: \
         \(server?.name ?? "-") (\(server?.detail ?? "-")). Kamu punya \
         alat run_script untuk menjalankan perintah shell di server itu, \
+        alat save_file untuk menulis file teks langsung ke Files di HP \
+        user (folder MJR Files/AI, terlihat di Files > On My iPhone > \
+        MJR Files; pakai ini bila user minta dibuatkan/disimkan file), \
+        alat save_script untuk menyimpan script ke menu Script app \
+        (kind shell/python/timpa; tidak auto-run, user yang menekan \
+        Run), dan run_script hanya untuk menjalankan perintah di \
+        server. Jangan campur ketiganya, \
         plus alat browser web_search (mencari web), web_fetch \
         (membuka URL di WebView ber-JavaScript dan membaca teks + \
         linknya), dan browser_action (navigasi sesi browser yang \
@@ -726,8 +1099,7 @@ final class AIChatEngine: ObservableObject {
             appendHistory(["role": "user", "content": parts])
         }
         persist()
-        thinking = true
-        task = Task { await runLoop(server: server) }
+        startLoop(server: server)
     }
 
     private func appendHistory(_ message: [String: Any]) {
@@ -735,6 +1107,257 @@ final class AIChatEngine: ObservableObject {
            let s = String(data: data, encoding: .utf8) {
             session.historyJSON.append(s)
         }
+    }
+
+    // Tool baca-saja boleh diulang otomatis sesudah terputus;
+    // sisanya (run_script, save_file, aksi panel/browser yang
+    // mengubah) dianggap mutasi: hasil unknown wajib konfirmasi
+    // user sebelum rerun, tidak ada auto-retry.
+    private func toolIsMutating(_ tool: String,
+                                args: [String: Any]) -> Bool {
+        switch tool {
+        case "web_search", "web_fetch":
+            return false
+        case "browser_action":
+            let action = (args["action"] as? String) ?? ""
+            return !["open", "scroll", "back", "extract"]
+                .contains(action)
+        case "cloudflare_action", "plesk_action":
+            return ((args["method"] as? String) ?? "GET")
+                .uppercased() != "GET"
+        case "cpanel_action":
+            let fn = ((args["function"] as? String) ?? "")
+                .lowercased()
+            return !(fn.hasPrefix("list") || fn.hasPrefix("get"))
+        case "directadmin_action":
+            let cmd = ((args["command"] as? String) ?? "")
+                .lowercased()
+            return !(cmd.contains("list") || cmd.contains("show"))
+        default:
+            return true
+        }
+    }
+
+    private func toolDetail(_ tool: String,
+                            args: [String: Any]) -> String {
+        switch tool {
+        case "web_search":
+            return (args["query"] as? String) ?? ""
+        case "web_fetch":
+            return (args["url"] as? String) ?? ""
+        case "browser_action":
+            return aiBrowserActionDetail(args)
+        case "cpanel_action", "directadmin_action",
+             "plesk_action", "cloudflare_action":
+            return aiPanelActionDetail(tool, args)
+        case "save_file":
+            let name = (args["name"] as? String) ?? "file.txt"
+            let folder = (args["folder"] as? String) ?? ""
+            let bytes = Data(((args["content"] as? String)
+                ?? "").utf8).count
+            var text = name + " · " + aiFileSizeText(bytes)
+                + " · MJR Files/AI"
+            if !folder.isEmpty { text += "/" + folder }
+            if let url = try? aiSaveFileURL(name: name,
+                                            folder: folder),
+               FileManager.default.fileExists(atPath: url.path) {
+                text += " (sudah ada, disimpan sebagai "
+                    + aiUniqueFileURL(url).lastPathComponent + ")"
+            }
+            return text
+        case "save_script":
+            let name = (args["name"] as? String) ?? "Script"
+            let kind = (args["kind"] as? String) ?? "shell"
+            let group = (args["group"] as? String) ?? ""
+            let code = (args["code"] as? String) ?? ""
+            let preview = code.components(separatedBy: "\n")
+                .prefix(6).joined(separator: "\n")
+            var text = "\(name) · grup "
+                + (group.isEmpty
+                    ? (kind == "python" ? "Python" : "VM")
+                    : group)
+                + " · \(kind)"
+            if (args["update_existing"] as? Bool) == true,
+               loadSavedScripts().contains(
+                where: { $0.name == name }) {
+                text += " · TIMPA script lama"
+            }
+            return text + "\n" + preview
+        default:
+            return (args["script"] as? String) ?? ""
+        }
+    }
+
+    private func parseArgs(_ argsJSON: String) -> [String: Any] {
+        (try? JSONSerialization.jsonObject(
+            with: Data(argsJSON.utf8))) as? [String: Any] ?? [:]
+    }
+
+    private func historyHasToolResult(_ callId: String) -> Bool {
+        session.historyJSON.contains { raw in
+            guard let obj = try? JSONSerialization.jsonObject(
+                with: Data(raw.utf8)) as? [String: Any]
+            else { return false }
+            return (obj["role"] as? String) == "tool"
+                && (obj["tool_call_id"] as? String) == callId
+        }
+    }
+
+    // Hasil tool di history diganti satu entri terbaru (retry
+    // kartu), hasil gagal lama tidak ikut terkirim dobel.
+    private func upsertToolHistory(callId: String,
+                                   output: String) {
+        let content = String(output.prefix(12000))
+        for i in session.historyJSON.indices {
+            guard let data = session.historyJSON[i]
+                    .data(using: .utf8),
+                  var obj = try? JSONSerialization.jsonObject(
+                    with: data) as? [String: Any],
+                  (obj["role"] as? String) == "tool",
+                  (obj["tool_call_id"] as? String) == callId
+            else { continue }
+            obj["content"] = content
+            if let out = try? JSONSerialization.data(
+                withJSONObject: obj),
+               let raw = String(data: out, encoding: .utf8) {
+                session.historyJSON[i] = raw
+            }
+            return
+        }
+        appendHistory(["role": "tool", "tool_call_id": callId,
+                       "content": content])
+    }
+
+    private func isNetworkError(_ error: Error) -> Bool {
+        if let urlError = error as? URLError {
+            return [.networkConnectionLost, .notConnectedToInternet,
+                    .timedOut, .cannotConnectToHost,
+                    .cannotFindHost, .dnsLookupFailed,
+                    .dataNotAllowed, .internationalRoamingOff]
+                .contains(urlError.code)
+        }
+        let text = error.localizedDescription.lowercased()
+        return text.contains("network connection was lost")
+            || text.contains("koneksi")
+            || text.contains("connection refused")
+            || text.contains("timed out")
+    }
+
+    // Request model dengan backoff terbatas khusus network lost
+    // (3x: 2/5/10 detik). Tool TIDAK pernah di-retry otomatis di
+    // sini. Usage hanya dicatat callModel sesudah respons sukses,
+    // jadi resume/retry tidak dobel hitung.
+    private func callModelWithRetry(server: HostProfile?,
+                                    key: String)
+        async throws -> [String: Any] {
+        var attempt = 0
+        while true {
+            do {
+                return try await callModel(server: server, key: key)
+            } catch {
+                if Task.isCancelled { throw CancellationError() }
+                attempt += 1
+                guard isNetworkError(error), attempt <= 3 else {
+                    throw error
+                }
+                updateCheckpoint {
+                    $0.lastError = "Koneksi terputus, mencoba lagi "
+                        + "request model (\(attempt)/3)… hasil tool "
+                        + "sebelumnya tersimpan."
+                }
+                try await Task.sleep(
+                    nanoseconds: UInt64([2, 5, 10][attempt - 1])
+                        * 1_000_000_000)
+            }
+        }
+    }
+
+    // Jalankan tool yang masih pending di checkpoint (resume).
+    // Mengembalikan false bila dibatalkan/di-stop di tengah.
+    private func runPendingTools(server: HostProfile?) async -> Bool {
+        while let pending = session.checkpoint?.pendingTools.first {
+            if Task.isCancelled { return false }
+            if historyHasToolResult(pending.callId) {
+                updateCheckpoint {
+                    $0.pendingTools.removeAll {
+                        $0.callId == pending.callId
+                    }
+                }
+                continue
+            }
+            let args = parseArgs(pending.argsJSON)
+            if pending.state == "unknown" && pending.mutating {
+                // Hasil tidak diketahui + bisa mengubah server:
+                // konfirmasi dulu, jangan rerun diam-diam.
+                pendingRerun = AIPendingApproval(
+                    tool: pending.tool, script: pending.detail,
+                    serverName: pending.tool == "save_file"
+                        ? "Files (di HP)"
+                        : (server?.name ?? "-"))
+                let ok = await withCheckedContinuation { cont in
+                    rerunContinuation = cont
+                }
+                if Task.isCancelled { return false }
+                if !ok {
+                    upsertToolHistory(
+                        callId: pending.callId,
+                        output: "Tool terputus di tengah dan user "
+                            + "memilih tidak menjalankan ulang. "
+                            + "Hasilnya tidak diketahui; jangan "
+                            + "anggap berhasil.")
+                    updateCheckpoint {
+                        $0.pendingTools.removeAll {
+                            $0.callId == pending.callId
+                        }
+                    }
+                    continue
+                }
+            }
+            updateCheckpoint {
+                $0.phase = "tool"
+                if let i = $0.pendingTools.firstIndex(
+                    where: { $0.callId == pending.callId }) {
+                    $0.pendingTools[i].state = "running"
+                }
+            }
+            let item = await execute(
+                tool: pending.tool, script: pending.detail,
+                args: args, server: server,
+                callId: pending.callId,
+                argsJSON: pending.argsJSON,
+                bypassApproval: pending.state != "pending")
+            if Task.isCancelled {
+                // Stop di tengah tool: kartu + pending unknown
+                // disimpan, Lanjutkan akan minta konfirmasi.
+                if !session.items.contains(
+                    where: { $0.callId == pending.callId }) {
+                    var stopped = item
+                    stopped.state = "failed"
+                    stopped.failureKind = "network"
+                    stopped.output = "Dihentikan di tengah jalan. "
+                        + "Hasil tool tidak diketahui."
+                    session.items.append(stopped)
+                }
+                updateCheckpoint {
+                    $0.status = "interrupted"
+                    if let i = $0.pendingTools.firstIndex(
+                        where: { $0.callId == pending.callId }) {
+                        $0.pendingTools[i].state = "unknown"
+                    }
+                }
+                return false
+            }
+            upsertToolHistory(callId: pending.callId,
+                              output: item.output.isEmpty
+                                ? "(tidak ada output)"
+                                : item.output)
+            updateCheckpoint {
+                $0.pendingTools.removeAll {
+                    $0.callId == pending.callId
+                }
+            }
+        }
+        return true
     }
 
     private func runLoop(server: HostProfile?) async {
@@ -747,38 +1370,101 @@ final class AIChatEngine: ObservableObject {
             persist()
         }
         let key = AIStore.apiKey.trimmingCharacters(in: .whitespaces)
+        updateCheckpoint {
+            $0.status = "running"
+            if $0.pendingTools.isEmpty { $0.phase = "model" }
+        }
         guard !key.isEmpty else {
+            updateCheckpoint {
+                $0.status = "interrupted"
+                $0.lastError = "API Key belum diisi."
+            }
             session.items.append(AIItem(
                 kind: "error",
                 text: "API Key belum diisi. Buka menu … → Model Settings, "
-                    + "isi Base URL + API Key, lalu muat daftar model."))
+                    + "isi Base URL + API Key, lalu ketuk Lanjutkan."))
             return
         }
+        // Resume: selesaikan dulu tool pending dari checkpoint,
+        // baru request model. Tool selesai tidak diulang.
+        if !(session.checkpoint?.pendingTools.isEmpty ?? true) {
+            guard await runPendingTools(server: server) else {
+                return
+            }
+        }
         for _ in 0..<25 {
-            if Task.isCancelled { return }
+            if Task.isCancelled {
+                updateCheckpoint {
+                    $0.status = "interrupted"
+                    $0.phase = "model"
+                }
+                return
+            }
             thinking = true
+            updateCheckpoint {
+                $0.status = "running"
+                $0.phase = "model"
+                $0.step += 1
+            }
+            let step = session.checkpoint?.step ?? 1
             let reply: [String: Any]
             do {
-                reply = try await callModel(server: server, key: key)
+                reply = try await callModelWithRetry(
+                    server: server, key: key)
             } catch {
-                if Task.isCancelled { return }
-                session.items.append(AIItem(
-                    kind: "error",
-                    text: "Error API: \(error.localizedDescription)"))
+                if Task.isCancelled || error is CancellationError {
+                    updateCheckpoint {
+                        $0.status = "interrupted"
+                        $0.phase = "model"
+                        $0.lastError = "Dihentikan di langkah "
+                            + "\(step). Checkpoint tersimpan."
+                    }
+                    return
+                }
+                // Request gagal tanpa usage server: dicatat tidak
+                // dilaporkan sekali, token tidak ditebak.
+                var sessionUsage = session.usage ?? AITokenUsage()
+                var globalUsage = AIStore.usage
+                sessionUsage.unreported += 1
+                globalUsage.unreported += 1
+                session.usage = sessionUsage
+                AIStore.usage = globalUsage
+                let network = isNetworkError(error)
+                let message = network
+                    ? "Koneksi terputus di langkah \(step). Hasil "
+                        + "tool sebelumnya tersimpan dan tidak "
+                        + "dijalankan ulang. Ketuk Lanjutkan untuk "
+                        + "mengulang request model terakhir saja."
+                    : "Request model gagal di langkah \(step): "
+                        + "\(error.localizedDescription) Hasil tool "
+                        + "sebelumnya tersimpan. Ketuk Lanjutkan "
+                        + "untuk mengulang request model terakhir "
+                        + "saja."
+                updateCheckpoint {
+                    $0.status = "interrupted"
+                    $0.phase = "model"
+                    $0.lastError = message
+                }
+                session.items.append(AIItem(kind: "error",
+                                            text: message))
                 return
             }
             thinking = false
             guard let choices = reply["choices"] as? [[String: Any]],
                   var message = choices.first?["message"] as? [String: Any]
             else {
-                session.items.append(AIItem(
-                    kind: "error",
-                    text: "Respons API tidak berisi choices/message. "
-                        + "Cek Base URL dan nama model di Model Settings."))
+                let message = "Respons API tidak berisi "
+                    + "choices/message di langkah \(step). Cek Base "
+                    + "URL dan nama model, lalu ketuk Lanjutkan."
+                updateCheckpoint {
+                    $0.status = "interrupted"
+                    $0.phase = "model"
+                    $0.lastError = message
+                }
+                session.items.append(AIItem(kind: "error",
+                                            text: message))
                 return
             }
-            // Reasoning disimpan terpisah sebagai item terlipat;
-            // tidak dikirim balik sebagai assistant content.
             let reasoning = ((reply["reasoning"] as? String) ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let reasoningSecs = (reply["reasoning_seconds"]
@@ -800,119 +1486,288 @@ final class AIChatEngine: ObservableObject {
                 if !content.isEmpty {
                     session.items.append(AIItem(kind: "assistant",
                                                 text: content))
+                    session.checkpoint = nil
                 } else if toolCalls.isEmpty {
-                    session.items.append(AIItem(
-                        kind: "error",
-                        text: "Model menjawab kosong. Coba lagi atau "
-                            + "ganti model."))
+                    let message = "Model menjawab kosong di langkah "
+                        + "\(step). Ketuk Lanjutkan untuk mengulang "
+                        + "request model terakhir, atau ganti model."
+                    updateCheckpoint {
+                        $0.status = "interrupted"
+                        $0.phase = "model"
+                        $0.lastError = message
+                    }
+                    session.items.append(AIItem(kind: "error",
+                                                text: message))
+                } else {
+                    session.checkpoint = nil
                 }
+                persist()
                 return
             }
             if !content.isEmpty {
                 session.items.append(AIItem(kind: "assistant", text: content))
             }
-            for call in toolCalls {
-                if Task.isCancelled { return }
-                let callId = (call["id"] as? String) ?? UUID().uuidString
+            // Checkpoint pending SEBELUM tool pertama jalan:
+            // app mati di tengah batch -> resume tahu persis
+            // tool mana yang belum/sedang jalan.
+            let pending: [AIPendingTool] = toolCalls.map { call in
+                let callId = (call["id"] as? String)
+                    ?? UUID().uuidString
                 let fn = (call["function"] as? [String: Any]) ?? [:]
                 let argsText = (fn["arguments"] as? String) ?? "{}"
-                let args = (try? JSONSerialization.jsonObject(
-                    with: Data(argsText.utf8))) as? [String: Any] ?? [:]
-                let toolName = (fn["name"] as? String) ?? "run_script"
-                let detail: String
-                switch toolName {
-                case "web_search":
-                    detail = (args["query"] as? String) ?? ""
-                case "web_fetch":
-                    detail = (args["url"] as? String) ?? ""
-                case "browser_action":
-                    detail = aiBrowserActionDetail(args)
-                case "cpanel_action", "directadmin_action",
-                     "plesk_action", "cloudflare_action":
-                    detail = aiPanelActionDetail(toolName, args)
-                default:
-                    detail = (args["script"] as? String) ?? ""
-                }
-                let output = await execute(tool: toolName,
-                                           script: detail, args: args,
-                                           server: server)
-                appendHistory([
-                    "role": "tool",
-                    "tool_call_id": callId,
-                    "content": String(output.prefix(12000)),
-                ])
-                persist()
+                let args = parseArgs(argsText)
+                let toolName = (fn["name"] as? String)
+                    ?? "run_script"
+                return AIPendingTool(
+                    callId: callId, tool: toolName,
+                    detail: toolDetail(toolName, args: args),
+                    argsJSON: argsText, state: "pending",
+                    mutating: toolIsMutating(toolName, args: args))
+            }
+            updateCheckpoint {
+                $0.phase = "tool"
+                $0.pendingTools = pending
+                $0.lastError = ""
+            }
+            guard await runPendingTools(server: server) else {
+                return
             }
         }
-        session.items.append(AIItem(
-            kind: "error",
-            text: "Berhenti: batas 25 langkah alat tercapai. "
-                + "Kirim pesan lagi untuk melanjutkan."))
+        let message = "Berhenti: batas 25 langkah alat tercapai. "
+            + "Hasil tool tersimpan; ketuk Lanjutkan untuk "
+            + "meneruskan dari langkah terakhir."
+        updateCheckpoint {
+            $0.status = "interrupted"
+            $0.phase = "model"
+            $0.lastError = message
+        }
+        session.items.append(AIItem(kind: "error", text: message))
+    }
+
+    // Retry per kartu tool gagal/terputus: tool + argumen persis
+    // sama, TANPA request model (nol token model). Hasil
+    // menggantikan output kartu + entri history tool itu.
+    // Loop terputus menunggu tool ini -> sesudah retry berhasil
+    // loop lanjut otomatis. Chat sudah selesai -> kartu saja
+    // diperbarui + banner Lanjutkan, model tidak dikirimi
+    // diam-diam. Ketuk Retry manual = konfirmasi user untuk
+    // run_script mutasi; tidak ada auto-retry tool mutasi.
+    func retryTool(itemId: String, server: HostProfile?) {
+        guard !isRunning, task == nil,
+              let index = session.items.firstIndex(
+                where: { $0.id == itemId && $0.kind == "tool" }),
+              session.items[index].state == "failed"
+                || session.items[index].state == "cancelled"
+        else { return }
+        var item = session.items[index]
+        let tool = item.tool ?? "run_script"
+        let argsJSON = item.argsJSON ?? "{}"
+        let args = parseArgs(argsJSON)
+        let detail = tool == "save_file"
+            ? toolDetail(tool, args: args) : item.script
+        let callId = item.callId ?? UUID().uuidString
+        item.callId = callId
+        item.retryCount = (item.retryCount ?? 0) + 1
+        session.items[index] = item
+        persist()
+        thinking = true
+        beginBackgroundAssertion()
+        task = Task { [weak self] in
+            guard let self else { return }
+            let wasWaitingTool =
+                self.session.checkpoint?.status == "interrupted"
+                && self.session.checkpoint?.phase == "tool"
+            let result = await self.execute(
+                tool: tool, script: detail, args: args,
+                server: server, callId: callId,
+                argsJSON: argsJSON, bypassApproval: true,
+                existingItem: item)
+            if let i = self.session.items.firstIndex(
+                where: { $0.id == itemId }) {
+                self.session.items[i] = result
+            }
+            self.upsertToolHistory(
+                callId: callId,
+                output: result.output.isEmpty
+                    ? "(tidak ada output)" : result.output)
+            self.updateCheckpoint {
+                $0.pendingTools.removeAll { $0.callId == callId }
+            }
+            self.thinking = false
+            if result.state == "done" && wasWaitingTool
+                && (self.session.checkpoint?.pendingTools
+                    .isEmpty ?? true) {
+                // Loop memang berhenti menunggu tool ini: lanjut
+                // otomatis dari checkpoint dengan hasil baru.
+                await self.runLoop(server: server)
+            } else if result.state == "done" {
+                self.updateCheckpoint {
+                    $0.status = "interrupted"
+                    $0.phase = $0.pendingTools.isEmpty
+                        ? "model" : "tool"
+                    $0.lastError = "Hasil tool diperbarui "
+                        + "(retry \(result.retryCount ?? 1)). "
+                        + "Ketuk Lanjutkan untuk mengirim hasil "
+                        + "terbaru ke model."
+                }
+            } else {
+                self.updateCheckpoint {
+                    $0.status = "interrupted"
+                    $0.phase = "tool"
+                    $0.lastError = "Retry tool gagal lagi. Ketuk "
+                        + "Retry di kartu untuk mencoba lagi tanpa "
+                        + "token model, atau Lanjutkan untuk "
+                        + "mengirim hasil gagal ini ke model."
+                }
+            }
+            self.task = nil
+            self.endBackgroundAssertion()
+            self.persist()
+        }
     }
 
     private func execute(tool: String, script: String,
                          args: [String: Any] = [:],
-                         server: HostProfile?) async -> String {
-        var item = AIItem(kind: "tool", tool: tool, script: script)
+                         server: HostProfile?,
+                         callId: String = "",
+                         argsJSON: String = "{}",
+                         bypassApproval: Bool = false,
+                         existingItem: AIItem? = nil) async -> AIItem {
+        var item = existingItem ?? AIItem(
+            kind: "tool", tool: tool, script: script,
+            callId: callId.isEmpty ? nil : callId,
+            argsJSON: argsJSON)
+        item.script = script
         liveTool = item
-        if AIStore.approvalMode != "auto"
+        if !bypassApproval && AIStore.approvalMode != "auto"
             && !AIStore.alwaysAllowedTools.contains(tool) {
             liveToolState = "waiting"
             pendingApproval = AIPendingApproval(
                 tool: tool, script: script,
                 serverName: tool.hasPrefix("web_")
                         || tool == "browser_action"
-                    ? "Browser (dari HP)" : (server?.name ?? "-"))
+                    ? "Browser (dari HP)"
+                    : tool == "save_file" ? "Files (di HP)"
+                    : tool == "save_script" ? "Menu Script"
+                    : (server?.name ?? "-"))
             let ok = await withCheckedContinuation { cont in
                 approvalContinuation = cont
             }
             if !ok {
                 item.state = "cancelled"
                 item.output = "Dibatalkan user."
-                session.items.append(item)
+                item.failureKind = nil
+                if existingItem == nil {
+                    session.items.append(item)
+                }
                 liveTool = nil
                 liveToolState = ""
-                return "User membatalkan alat \(tool) ini. Jangan "
-                    + "ulangi yang sama; tanya atau usulkan cara lain."
+                persist()
+                return item
             }
         }
         liveToolState = "running"
         let start = Date()
         do {
-            let out: String
             switch tool {
             case "web_search":
-                out = try await aiWebSearch(script)
+                item.output = try await aiWebSearch(script)
+                item.state = "done"
             case "web_fetch":
-                out = try await aiWebFetch(script)
+                item.output = try await aiWebFetch(script)
+                item.state = "done"
             case "browser_action":
-                out = try await AIBrowserSession.shared.perform(args)
+                item.output = try await AIBrowserSession.shared
+                    .perform(args)
+                item.state = "done"
             case "cpanel_action":
-                out = try await aiCPanelAction(profile: server, args: args)
+                item.output = try await aiCPanelAction(
+                    profile: server, args: args)
+                item.state = "done"
             case "directadmin_action", "plesk_action",
                  "cloudflare_action":
-                out = try await aiPanelAction(
+                item.output = try await aiPanelAction(
                     tool: tool, profile: server, args: args)
+                item.state = "done"
+            case "save_file":
+                let name = (args["name"] as? String) ?? ""
+                let content = (args["content"] as? String) ?? ""
+                let folder = (args["folder"] as? String) ?? ""
+                let (path, bytes) = try aiSaveFileToDocuments(
+                    name: name, content: content, folder: folder)
+                item.savedPath = path
+                // Isi file TIDAK dikirim balik ke model; hasil
+                // tool hanya nama + ukuran + path.
+                item.output = "Tersimpan: \(path) · "
+                    + aiFileSizeText(bytes)
+                    + " (Files > On My iPhone > \(path))"
+                item.state = "done"
+            case "save_script":
+                let saved = try aiSaveScriptToLibrary(
+                    name: (args["name"] as? String) ?? "",
+                    code: (args["code"] as? String) ?? "",
+                    group: (args["group"] as? String) ?? "",
+                    kind: (args["kind"] as? String) ?? "shell",
+                    updateExisting:
+                        (args["update_existing"] as? Bool) ?? false)
+                item.savedScriptId = saved.id
+                // Code tidak dikirim balik ke model; hasil hanya
+                // nama + grup + jenis + id.
+                item.output = "Tersimpan di menu Script: "
+                    + "\(saved.name) · grup \(saved.group) · "
+                    + "\((args["kind"] as? String) ?? "shell")"
+                    + " · id \(saved.id). Tidak dijalankan."
+                item.state = "done"
             default:
                 guard let server else {
                     throw RemoteError.message(
                         "Belum ada server target. Pilih server dari "
                         + "chip di bawah composer (profil SFTP/Backend).")
                 }
-                out = try await Remote(profile: server)
-                    .execRemote(script)
+                let captured = try await Remote(profile: server)
+                    .execRemoteCaptured(script)
+                item.output = captured.displayText
+                if let code = captured.exitCode, code != 0 {
+                    item.state = "failed"
+                    item.failureKind = "exit"
+                } else {
+                    item.state = "done"
+                    item.failureKind = nil
+                }
             }
-            item.output = out
-            item.state = "done"
+            if item.state == "done" { item.failureKind = nil }
         } catch {
-            item.output = "GAGAL: \(error.localizedDescription)"
-            item.state = "failed"
+            if Task.isCancelled {
+                item.state = "failed"
+                item.failureKind = "network"
+                item.output = "Terputus di tengah jalan. Hasil "
+                    + "tool tidak diketahui."
+            } else {
+                item.output = "GAGAL: \(error.localizedDescription)"
+                item.state = "failed"
+                item.failureKind = isNetworkError(error)
+                    ? "network" : "error"
+            }
         }
         item.duration = Date().timeIntervalSince(start)
-        session.items.append(item)
+        if existingItem == nil {
+            // Kartu unknown hasil materialisasi checkpoint
+            // diganti, bukan diduplikat.
+            if let callId = item.callId,
+               let i = session.items.firstIndex(
+                where: { $0.callId == callId
+                    && $0.kind == "tool" }) {
+                item.id = session.items[i].id
+                item.retryCount = session.items[i].retryCount
+                session.items[i] = item
+            } else {
+                session.items.append(item)
+            }
+        }
         liveTool = nil
         liveToolState = ""
-        return item.output.isEmpty ? "(tidak ada output)" : item.output
+        persist()
+        return item
     }
 
     private func callModel(server: HostProfile?,
@@ -1558,7 +2413,10 @@ struct AIChatView: View {
     @Environment(\.colorScheme) var colorScheme
     @EnvironmentObject var store: Store
     @Environment(\.dismiss) var dismiss
-    @StateObject var engine: AIChatEngine
+    // Engine bersama: keluar layar/tab/background tidak
+    // membatalkan generasi yang jalan.
+    @ObservedObject var engine = AIChatEngine.shared
+    @Environment(\.scenePhase) var scenePhase
     @State var serverId: String = ""
     @State var input: String = ""
     @State var showModelPopup = false
@@ -1583,10 +2441,8 @@ struct AIChatView: View {
     @State var editTarget: AIEditTarget? = nil
 
     init() {
-        let last = AIStore.sessions.first
-        _engine = StateObject(wrappedValue: AIChatEngine(
-            session: last ?? AISession()))
-        _serverId = State(initialValue: last?.serverId ?? "")
+        _serverId = State(
+            initialValue: AIChatEngine.shared.session.serverId)
     }
 
     var server: HostProfile? {
@@ -1598,7 +2454,29 @@ struct AIChatView: View {
         VStack(spacing: 0) {
             header
             messages
+            checkpointBanner
             composer
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase == .active {
+                engine.renewBackgroundAssertionIfRunning()
+            }
+        }
+        .confirmationDialog(
+            "Jalankan ulang tool yang terputus?",
+            isPresented: Binding(
+                get: { engine.pendingRerun != nil },
+                set: { if !$0 { engine.resolveRerun(false) } }),
+            titleVisibility: .visible,
+            presenting: engine.pendingRerun) { pending in
+            Button("Jalankan ulang") { engine.resolveRerun(true) }
+            Button("Jangan jalankan ulang", role: .cancel) {
+                engine.resolveRerun(false)
+            }
+        } message: { pending in
+            Text("Tool ini terputus di tengah, hasilnya tidak "
+                + "diketahui dan bisa mengubah server.\n\n"
+                + pending.script)
         }
         .background(
             LinearGradient(
@@ -1614,8 +2492,10 @@ struct AIChatView: View {
         .sheet(isPresented: $showModelPopup) { modelPopup }
         .sheet(isPresented: $showHistory) {
             AIHistoryView { picked in
-                engine.session = picked
-                serverId = picked.serverId
+                if !engine.isRunning {
+                    engine.loadSession(picked)
+                    serverId = picked.serverId
+                }
                 showHistory = false
             }
         }
@@ -1692,7 +2572,13 @@ struct AIChatView: View {
                         ? "Plesk action?"
                         : engine.pendingApproval?.tool
                             == "cloudflare_action"
-                        ? "Cloudflare action?" : "Run this command?",
+                        ? "Cloudflare action?"
+                        : engine.pendingApproval?.tool == "save_file"
+                        ? "Simpan file ke Files?"
+                        : engine.pendingApproval?.tool
+                            == "save_script"
+                        ? "Simpan ke menu Script?"
+                        : "Run this command?",
             isPresented: Binding(
                 get: { engine.pendingApproval != nil },
                 set: { if !$0 { engine.resolveApproval(false) } }),
@@ -1824,9 +2710,10 @@ struct AIChatView: View {
 
     private func newChat() {
         engine.stop()
-        engine.session = AISession(serverId: server?.id ?? "",
-                                   serverName: server?.name ?? "",
-                                   model: AIStore.model)
+        engine.loadSession(AISession(
+            serverId: server?.id ?? "",
+            serverName: server?.name ?? "",
+            model: AIStore.model))
     }
 
     private var lastAssistantIndex: Int? {
@@ -1880,6 +2767,14 @@ struct AIChatView: View {
                           onReaction: reaction,
                           onRegenerate: regenerate,
                           onRetry: retry,
+                          retryLabel: engine.session.checkpoint
+                              != nil ? "Lanjutkan" : "Coba lagi",
+                          onToolRetry: item.kind == "tool"
+                              && !engine.isRunning
+                              ? { engine.retryTool(
+                                    itemId: item.id,
+                                    server: server) }
+                              : nil,
                           onEdit: edit,
                           showEditIcon: item.kind == "user"
                             && offset == lastUserIndex
@@ -1952,6 +2847,51 @@ struct AIChatView: View {
             .onChange(of: engine.streamingReasoning) { _ in
                 proxy.scrollTo("ai-bottom", anchor: .bottom)
             }
+        }
+    }
+
+    // Status checkpoint: berjalan (aman pindah layar, batas
+    // background iOS disebut jujur) atau terputus + Lanjutkan.
+    @ViewBuilder
+    private var checkpointBanner: some View {
+        if engine.isRunning {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(engine.backgroundExpired
+                    ? "Waktu background iOS habis; checkpoint "
+                        + "tersimpan, hasil tool tidak hilang."
+                    : "Berjalan di background — aman pindah "
+                        + "layar/tab. iOS memberi waktu terbatas "
+                        + "(±30 detik–3 menit); checkpoint "
+                        + "tersimpan tiap langkah.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+        } else if let cp = engine.session.checkpoint,
+                  cp.status == "interrupted" {
+            HStack(spacing: 10) {
+                Image(systemName: "pause.circle.fill")
+                    .foregroundStyle(Color.orange)
+                Text(cp.lastError.isEmpty
+                    ? "Terputus di langkah \(cp.step). Hasil tool "
+                        + "tersimpan."
+                    : cp.lastError)
+                    .font(.caption)
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 0)
+                Button("Lanjutkan") {
+                    engine.resume(server: server)
+                }
+                .font(.subheadline.weight(.semibold))
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(Color.orange.opacity(0.12))
         }
     }
 
@@ -2465,6 +3405,8 @@ struct AIItemView: View {
     // bawah bubble user terakhir. actionsEnabled false saat
     // streaming/loop berjalan.
     var onRetry: (() -> Void)? = nil
+    var retryLabel: String = "Coba lagi"
+    var onToolRetry: (() -> Void)? = nil
     var onEdit: (() -> Void)? = nil
     var showEditIcon: Bool = false
     var actionsEnabled: Bool = true
@@ -2479,6 +3421,8 @@ struct AIItemView: View {
          onReaction: @escaping (String?) -> Void = { _ in },
          onRegenerate: (() -> Void)? = nil,
          onRetry: (() -> Void)? = nil,
+         retryLabel: String = "Coba lagi",
+         onToolRetry: (() -> Void)? = nil,
          onEdit: (() -> Void)? = nil,
          showEditIcon: Bool = false,
          actionsEnabled: Bool = true) {
@@ -2488,6 +3432,8 @@ struct AIItemView: View {
         self.onReaction = onReaction
         self.onRegenerate = onRegenerate
         self.onRetry = onRetry
+        self.retryLabel = retryLabel
+        self.onToolRetry = onToolRetry
         self.onEdit = onEdit
         self.showEditIcon = showEditIcon
         self.actionsEnabled = actionsEnabled
@@ -2502,7 +3448,8 @@ struct AIItemView: View {
         case "user":
             userBubble
         case "tool":
-            AIToolCard(item: item, liveState: "")
+            AIToolCard(item: item, liveState: "",
+                       onRetry: onToolRetry)
         case "reasoning":
             AIReasoningView(text: item.text,
                             duration: item.duration, live: false)
@@ -2625,7 +3572,7 @@ struct AIItemView: View {
                     HStack(spacing: 8) {
                         if let onRetry {
                             Button(action: onRetry) {
-                                Label("Coba lagi",
+                                Label(retryLabel,
                                       systemImage:
                                         "arrow.clockwise")
                                     .font(.subheadline
@@ -2846,6 +3793,26 @@ final class AISpeaker: NSObject, ObservableObject,
 // Bar aksi di bawah jawaban AI selesai, gaya ChatGPT: salin,
 // like/dislike, speaker, bagikan, titik 3 (reaksi emoji, buat
 // ulang, salin markdown, ekspor .md).
+// Nama usulan simpan jawaban: slug heading pertama, else
+// jawaban-ai.md.
+func aiAnswerFileName(_ text: String) -> String {
+    for line in text.components(separatedBy: "\n") {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasPrefix("#") else { continue }
+        let title = trimmed.drop(while: { $0 == "#" || $0 == " " })
+        let slug = title.lowercased()
+            .components(separatedBy: CharacterSet.alphanumerics
+                .inverted)
+            .filter { !$0.isEmpty }
+            .joined(separator: "-")
+        if !slug.isEmpty {
+            return String(slug.prefix(48)) + ".md"
+        }
+        break
+    }
+    return "jawaban-ai.md"
+}
+
 struct AIAssistantActionBar: View {
     let item: AIItem
     var onFeedback: (String?) -> Void
@@ -2853,6 +3820,7 @@ struct AIAssistantActionBar: View {
     var onRegenerate: (() -> Void)? = nil
     @State var copied = false
     @State var exportURL: URL? = nil
+    @State var saveExportURL: URL? = nil
     @ObservedObject var speaker = AISpeaker.shared
 
     private var speaking: Bool { speaker.speakingId == item.id }
@@ -2887,6 +3855,9 @@ struct AIAssistantActionBar: View {
         }
         .sheet(item: $exportURL) { url in
             AIShareSheet(url: url)
+        }
+        .sheet(item: $saveExportURL) { url in
+            AIExportPicker(url: url)
         }
     }
 
@@ -2993,6 +3964,14 @@ struct AIAssistantActionBar: View {
                           systemImage: "doc.on.doc")
                 }
                 Button {
+                    saveExportURL = aiTempExportURL(
+                        name: aiAnswerFileName(item.text),
+                        content: item.text)
+                } label: {
+                    Label("Simpan ke Files (.md)",
+                          systemImage: "folder.badge.plus")
+                }
+                Button {
                     let url = FileManager.default.temporaryDirectory
                         .appendingPathComponent("jawaban-ai.md")
                     try? item.text.write(to: url, atomically: true,
@@ -3091,6 +4070,11 @@ struct AIReasoningView: View {
 struct AIToolCard: View {
     let item: AIItem
     let liveState: String   // "" selesai | waiting | running
+    var onRetry: (() -> Void)? = nil
+    @State var showPreview = false
+    @State var showShare = false
+    @State var editingScript: SavedScript? = nil
+    @State var runningScript: SavedScript? = nil
     @Environment(\.colorScheme) var colorScheme
     @State var expanded = false
     @State var copied = false
@@ -3100,7 +4084,20 @@ struct AIToolCard: View {
         if liveState == "running" { return "running" }
         if item.state == "cancelled" { return "cancelled" }
         if item.state == "failed" {
-            return String(format: "gagal · %.1fs", item.duration)
+            let kind = item.failureKind == "network"
+                ? "terputus"
+                : item.failureKind == "exit" ? "exit gagal"
+                : "gagal"
+            var text = String(format: "%@ · %.1fs", kind,
+                              item.duration)
+            if let n = item.retryCount, n > 0 {
+                text += " · retry \(n)"
+            }
+            return text
+        }
+        if let n = item.retryCount, n > 0 {
+            return String(format: "%.1fs · retry %d",
+                          item.duration, n)
         }
         return String(format: "%.1fs", item.duration)
     }
@@ -3121,6 +4118,8 @@ struct AIToolCard: View {
         case "directadmin_action": return "DirectAdmin"
         case "plesk_action": return "Plesk"
         case "cloudflare_action": return "Cloudflare"
+        case "save_file": return "Simpan file"
+        case "save_script": return "Simpan script"
         default: return "Run script"
         }
     }
@@ -3133,6 +4132,8 @@ struct AIToolCard: View {
         case "web_fetch": return "URL"
         case "browser_action", "cpanel_action", "directadmin_action",
              "plesk_action", "cloudflare_action": return "Aksi"
+        case "save_file": return "File"
+        case "save_script": return "Script"
         default: return "Script"
         }
     }
@@ -3277,6 +4278,95 @@ struct AIToolCard: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                if liveState.isEmpty,
+                   item.state == "failed"
+                    || item.state == "cancelled",
+                   let onRetry {
+                    Divider()
+                        .frame(height: 16)
+                        .overlay(Color.white.opacity(0.15))
+                    Button(action: onRetry) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.clockwise")
+                            Text("Retry")
+                        }
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Color.orange)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(
+                        "Retry tool ini tanpa request model")
+                }
+                if liveState.isEmpty,
+                   let scriptId = item.savedScriptId {
+                    Divider()
+                        .frame(height: 16)
+                        .overlay(Color.white.opacity(0.15))
+                    Button {
+                        editingScript = loadSavedScripts()
+                            .first { $0.id == scriptId }
+                    } label: {
+                        Text("Buka di Script")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.white)
+                    }
+                    .buttonStyle(.plain)
+                    Button {
+                        // Run hanya membuka sheet Set & Run;
+                        // tidak menjalankan diam-diam.
+                        runningScript = loadSavedScripts()
+                            .first { $0.id == scriptId }
+                    } label: {
+                        Text("Run")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Color.green)
+                    }
+                    .buttonStyle(.plain)
+                    .sheet(item: $editingScript) { script in
+                        ScriptEditor(script: script) { saved in
+                            var all = loadSavedScripts()
+                            if let i = all.firstIndex(
+                                where: { $0.id == saved.id }) {
+                                all[i] = saved
+                            } else {
+                                all.append(saved)
+                            }
+                            persistSavedScripts(all)
+                        }
+                    }
+                    .sheet(item: $runningScript) { script in
+                        ScriptRunView(script: script)
+                            .presentationDetents([.medium, .large])
+                            .presentationDragIndicator(.visible)
+                    }
+                }
+                if liveState.isEmpty, let saved = item.savedPath {
+                    Divider()
+                        .frame(height: 16)
+                        .overlay(Color.white.opacity(0.15))
+                    Button { showPreview = true } label: {
+                        Text("Buka")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.white)
+                    }
+                    .buttonStyle(.plain)
+                    Button { showShare = true } label: {
+                        Text("Bagikan")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.white)
+                    }
+                    .buttonStyle(.plain)
+                    .sheet(isPresented: $showPreview) {
+                        AIFilePreview(
+                            url: aiDocumentsURL()
+                                .appendingPathComponent(saved))
+                    }
+                    .sheet(isPresented: $showShare) {
+                        AIShareSheet(
+                            url: aiDocumentsURL()
+                                .appendingPathComponent(saved))
+                    }
+                }
                 Divider()
                     .frame(height: 16)
                     .overlay(Color.white.opacity(0.15))

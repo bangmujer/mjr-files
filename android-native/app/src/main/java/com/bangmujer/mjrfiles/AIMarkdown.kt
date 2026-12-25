@@ -45,6 +45,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -454,6 +456,35 @@ private fun AICodeBlockView(language: String, code: String) {
     val context = LocalContext.current
     var copied by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    // Simpan ke Files lewat SAF CreateDocument: user memilih
+    // folder tujuan sendiri, nama usulan dari bahasa kode.
+    val saveLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("*/*")
+    ) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.openOutputStream(uri)
+                    ?.use {
+                        it.write(code.toByteArray(Charsets.UTF_8))
+                    }
+            } catch (e: Exception) { }
+        }
+    }
+    fun suggestedName(): String {
+        val ext = mapOf(
+            "python" to "py", "py" to "py", "bash" to "sh",
+            "sh" to "sh", "shell" to "sh", "zsh" to "sh",
+            "javascript" to "js", "js" to "js",
+            "typescript" to "ts", "ts" to "ts",
+            "json" to "json", "markdown" to "md", "md" to "md",
+            "swift" to "swift", "kotlin" to "kt",
+            "java" to "java", "html" to "html", "css" to "css",
+            "yaml" to "yaml", "yml" to "yml", "toml" to "toml",
+            "sql" to "sql", "php" to "php", "go" to "go",
+            "rust" to "rs", "c" to "c", "cpp" to "cpp"
+        )[language.lowercase().trim()] ?: "txt"
+        return "kode.$ext"
+    }
     Surface(shape = RoundedCornerShape(14.dp), color = Color(0xFF121A29),
         modifier = Modifier.fillMaxWidth()) {
         Column {
@@ -482,6 +513,18 @@ private fun AICodeBlockView(language: String, code: String) {
                     fontWeight = FontWeight.Bold,
                     style = MaterialTheme.typography.labelMedium)
                 Spacer(Modifier.weight(1f))
+                TextButton(onClick = {
+                    saveLauncher.launch(suggestedName())
+                }) {
+                    Icon(
+                        Icons.Outlined.Download,
+                        contentDescription = "Simpan kode ke Files",
+                        tint = Color.White,
+                        modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Simpan", color = Color.White,
+                        style = MaterialTheme.typography.labelMedium)
+                }
                 TextButton(onClick = {
                     val cm = context.getSystemService(
                         Context.CLIPBOARD_SERVICE) as ClipboardManager

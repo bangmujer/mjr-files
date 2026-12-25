@@ -431,6 +431,25 @@ struct AICodeBlockView: View {
     let language: String
     let code: String
     @State var copied = false
+    @State var saveExportURL: URL? = nil
+
+    // Nama usulan dari bahasa blok kode.
+    private var suggestedName: String {
+        let ext: [String: String] = [
+            "python": "py", "py": "py", "bash": "sh",
+            "sh": "sh", "shell": "sh", "zsh": "sh",
+            "javascript": "js", "js": "js",
+            "typescript": "ts", "ts": "ts", "json": "json",
+            "markdown": "md", "md": "md", "swift": "swift",
+            "kotlin": "kt", "java": "java", "html": "html",
+            "css": "css", "yaml": "yaml", "yml": "yml",
+            "toml": "toml", "sql": "sql", "php": "php",
+            "go": "go", "rust": "rs", "c": "c", "cpp": "cpp",
+        ]
+        let key = language.lowercased()
+            .trimmingCharacters(in: .whitespaces)
+        return "kode." + (ext[key] ?? "txt")
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
@@ -447,6 +466,19 @@ struct AICodeBlockView: View {
                     .font(.caption.bold().monospaced())
                     .foregroundStyle(Color.white.opacity(0.75))
                 Spacer()
+                Button {
+                    saveExportURL = aiTempExportURL(
+                        name: suggestedName, content: code)
+                } label: {
+                    Label("Simpan", systemImage: "folder.badge.plus")
+                        .font(.caption.bold())
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Capsule()
+                            .fill(Color.white.opacity(0.18)))
+                }
+                .accessibilityLabel("Simpan kode ke Files")
                 Button {
                     UIPasteboard.general.string = code
                     copied = true
@@ -481,6 +513,9 @@ struct AICodeBlockView: View {
             .fill(Color(red: 0.07, green: 0.10, blue: 0.16)))
         .clipShape(RoundedRectangle(cornerRadius: 14))
         .frame(maxWidth: .infinity, alignment: .leading)
+        .sheet(item: $saveExportURL) { url in
+            AIExportPicker(url: url)
+        }
     }
 }
 

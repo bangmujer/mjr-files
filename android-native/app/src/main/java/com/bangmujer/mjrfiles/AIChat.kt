@@ -79,6 +79,7 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -112,7 +113,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellableContinuation
@@ -122,6 +127,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -153,8 +160,41 @@ data class AIItem(
     // Bar aksi jawaban AI: "like" | "dislike" | "" (eksklusif)
     // dan reaksi emoji pilihan user ("" = tidak ada).
     val feedback: String = "",
-    val reaction: String = ""
+    val reaction: String = "",
+    // Checkpoint/retry kartu tool: callId mengikat kartu ke
+    // entri hasil tool di history API.
+    val callId: String = "",
+    val argsJson: String = "",
+    val retryCount: Int = 0,
+    val failureKind: String = "", // exit | network | error
+    // save_file: content URI file tersimpan (Buka/Bagikan).
+    val savedPath: String = "",
+    // save_script: id script di menu Script.
+    val savedScriptId: String = ""
 )
+
+// Tool yang diminta model tapi hasilnya belum masuk history.
+// state: pending | running | unknown (proses mati di tengah).
+data class AIPendingTool(
+    val callId: String,
+    val tool: String,
+    val detail: String,
+    val argsJson: String,
+    var state: String = "pending",
+    val mutating: Boolean = true
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("callId", callId).put("tool", tool)
+        .put("detail", detail).put("argsJson", argsJson)
+        .put("state", state).put("mutating", mutating)
+    companion object {
+        fun fromJson(o: JSONObject) = AIPendingTool(
+            o.optString("callId"), o.optString("tool"),
+            o.optString("detail"), o.optString("argsJson", "{}"),
+            o.optString("state", "pending"),
+            o.optBoolean("mutating", true))
+    }
+}
 
 data class AISession(
     val id: String = UUID.randomUUID().toString(),
@@ -169,7 +209,16 @@ data class AISession(
     // Token chat ini dari usage resmi server per request:
     // [total,input,cached,output,requests,context,unreported].
     // null = sesi lama/belum ada data server.
-    var usage: LongArray? = null
+    var usage: LongArray? = null,
+    // Checkpoint loop AI persisten tiap langkah: "" = tidak ada
+    // (selesai), running, interrupted. App dibunuh/background/
+    // network putus -> Lanjutkan dari langkah terakhir, tool
+    // selesai tidak dijalankan ulang.
+    var cpStatus: String = "",
+    var cpStep: Int = 0,
+    var cpPhase: String = "model",
+    var cpPending: MutableList<AIPendingTool> = mutableListOf(),
+    var cpError: String = ""
 )
 
 data class AISkill(
@@ -270,7 +319,13 @@ class AISettings(private val store: AppStore) {
                         it.optDouble("duration", 0.0),
                         it.optString("state", "done"), imgs,
                         it.optString("feedback"),
-                        it.optString("reaction")))
+                        it.optString("reaction"),
+                        it.optString("callId"),
+                        it.optString("argsJson"),
+                        it.optInt("retryCount"),
+                        it.optString("failureKind"),
+                        it.optString("savedPath"),
+                        it.optString("savedScriptId")))
                 }
                 val history = o.optJSONArray("history") ?: JSONArray()
                 for (j in 0 until history.length()) {
@@ -280,6 +335,19 @@ class AISettings(private val store: AppStore) {
                 if (usageArr != null) {
                     session.usage = LongArray(7) {
                         usageArr.optLong(it)
+                    }
+                }
+                session.cpStatus = o.optString("cpStatus")
+                session.cpStep = o.optInt("cpStep")
+                session.cpPhase = o.optString("cpPhase", "model")
+                session.cpError = o.optString("cpError")
+                val pendingArr = o.optJSONArray("cpPending")
+                if (pendingArr != null) {
+                    for (j in 0 until pendingArr.length()) {
+                        pendingArr.optJSONObject(j)?.let {
+                            session.cpPending.add(
+                                AIPendingTool.fromJson(it))
+                        }
                     }
                 }
                 val skillArr = o.optJSONArray("skillIds")
@@ -308,6 +376,12 @@ class AISettings(private val store: AppStore) {
                     .put("duration", it.duration).put("state", it.state)
                     .put("feedback", it.feedback)
                     .put("reaction", it.reaction)
+                    .put("callId", it.callId)
+                    .put("argsJson", it.argsJson)
+                    .put("retryCount", it.retryCount)
+                    .put("failureKind", it.failureKind)
+                    .put("savedPath", it.savedPath)
+                    .put("savedScriptId", it.savedScriptId)
                 if (it.images.isNotEmpty()) {
                     val imgs = JSONArray()
                     for (img in it.images) imgs.put(img)
@@ -326,6 +400,15 @@ class AISettings(private val store: AppStore) {
                 val usageArr = JSONArray()
                 for (v in u) usageArr.put(v)
                 sessionObj.put("usage", usageArr)
+            }
+            if (s.cpStatus.isNotEmpty()) {
+                val pending = JSONArray()
+                for (pt in s.cpPending) pending.put(pt.toJson())
+                sessionObj.put("cpStatus", s.cpStatus)
+                    .put("cpStep", s.cpStep)
+                    .put("cpPhase", s.cpPhase)
+                    .put("cpError", s.cpError)
+                    .put("cpPending", pending)
             }
             s.skillIds?.let { ids ->
                 val skillArr = JSONArray()
@@ -950,57 +1033,287 @@ fun aiSizeText(bytes: Int): String = when {
     else -> "$bytes B"
 }
 
+
+// Runtime AI Chat bersama, TIDAK terikat lifecycle composable:
+// scope + state hidup di object ini, jadi pindah tab/layar atau
+// app background tidak membatalkan loop model/tool yang jalan.
+// Foreground service (AIChatService) menopang prosesnya.
+object AIChatRuntime {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    var settings: AISettings? = null
+    var sessions: MutableList<AISession> = mutableListOf()
+    val sessionState = mutableStateOf(AISession())
+    val items = mutableStateListOf<AIItem>()
+    val serverIdState = mutableStateOf("")
+    val thinkingState = mutableStateOf(false)
+    val streamingTextState = mutableStateOf("")
+    val streamingReasoningState = mutableStateOf("")
+    val planModeState = mutableStateOf(false)
+    val liveToolState = mutableStateOf<AIItem?>(null)
+    val liveStateState = mutableStateOf("")
+    val modelNameState = mutableStateOf("")
+    val usageState = mutableStateOf(LongArray(7))
+    val allUsageState = mutableStateOf(LongArray(7))
+    val approvalState = mutableStateOf<Triple<String, String,
+        CompletableDeferred<Boolean>>?>(null)
+    // Konfirmasi rerun tool mutasi unknown: Pair(detail, deferred)
+    val rerunState = mutableStateOf<Pair<String,
+        CompletableDeferred<Boolean>>?>(null)
+    val jobState = mutableStateOf<Job?>(null)
+    val loopActiveState = mutableStateOf(false)
+    var browser: AIBrowserSession? = null
+    val attachments = mutableStateListOf<AIAttachment>()
+    var initialized = false
+    // Diisi composable: stop bersih (approval/rerun ditolak,
+    // browser dibatalkan, checkpoint ditandai terputus).
+    var stopHook: (() -> Unit)? = null
+
+    fun requestStop() {
+        val hook = stopHook
+        if (hook != null) hook() else jobState.value?.cancel()
+    }
+}
+
+// --- save_file ke Documents/MJR Files/AI (MediaStore) ---
+// API 29+: MediaStore Files RELATIVE_PATH Documents/MJR Files/AI,
+// terlihat di Files > Documents. API 26-28: folder eksternal
+// khusus app (Documents/MJR Files/AI) karena MediaStore
+// RELATIVE_PATH belum ada. Nama sudah ada tidak ditimpa:
+// suffix (2), (3), dst.
+
+fun aiSanitizeFileComponent(raw: String): String {
+    val name = raw.trim()
+    require(name.isNotEmpty() && name != "." && name != ".." &&
+        !name.contains("..") &&
+        name.none { it in "/\\:*?\"<>|" || it.code < 32 }) {
+        "Nama file/folder tidak valid: $raw. Pakai nama " +
+            "sederhana tanpa / atau .."
+    }
+    return name
+}
+
+fun aiFileSizeText(bytes: Int): String = when {
+    bytes >= 1024 * 1024 ->
+        "%.1f MB".format(bytes / 1048576.0)
+    bytes >= 1024 -> "%.1f KB".format(bytes / 1024.0)
+    else -> "$bytes B"
+}
+
+private fun aiMimeForName(name: String): String =
+    when (name.substringAfterLast('.', "").lowercase()) {
+        "md", "markdown" -> "text/markdown"
+        "json" -> "application/json"
+        "html", "htm" -> "text/html"
+        "csv" -> "text/csv"
+        "xml" -> "text/xml"
+        else -> "text/plain"
+    }
+
+// Mengembalikan Pair(uriString untuk Buka/Bagikan, path tampil).
+fun aiSaveFileToDocuments(
+    context: Context, name: String, content: String,
+    folder: String
+): Pair<String, String> {
+    val bytes = content.toByteArray(Charsets.UTF_8)
+    require(bytes.size <= 5 * 1024 * 1024) {
+        "Isi file ${bytes.size} byte melebihi batas 5 MB."
+    }
+    val cleanName = aiSanitizeFileComponent(name)
+    val folderParts = folder.trim().split('/')
+        .filter { it.isNotBlank() }
+        .map { aiSanitizeFileComponent(it) }
+    val relativeDir = (listOf("Documents", "MJR Files", "AI") +
+        folderParts).joinToString("/")
+    if (android.os.Build.VERSION.SDK_INT >= 29) {
+        val resolver = context.contentResolver
+        val collection = MediaStore.Files
+            .getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        fun exists(candidate: String): Boolean {
+            resolver.query(
+                collection, arrayOf(MediaStore.MediaColumns._ID),
+                "${MediaStore.MediaColumns.RELATIVE_PATH}=? AND " +
+                    "${MediaStore.MediaColumns.DISPLAY_NAME}=?",
+                arrayOf("$relativeDir/", candidate), null
+            )?.use { return it.moveToFirst() }
+            return false
+        }
+        var finalName = cleanName
+        var n = 2
+        while (exists(finalName)) {
+            val base = cleanName.substringBeforeLast('.', cleanName)
+            val ext = cleanName.substringAfterLast('.', "")
+            finalName = if (ext.isEmpty() || base == cleanName) {
+                "$cleanName ($n)"
+            } else {
+                "$base ($n).$ext"
+            }
+            n++
+        }
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, finalName)
+            put(MediaStore.MediaColumns.MIME_TYPE,
+                aiMimeForName(finalName))
+            put(MediaStore.MediaColumns.RELATIVE_PATH, relativeDir)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(collection, values)
+            ?: throw Exception("MediaStore menolak membuat file")
+        try {
+            resolver.openOutputStream(uri)?.use { it.write(bytes) }
+                ?: throw Exception("Tidak bisa membuka file tujuan")
+            values.clear()
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+        } catch (e: Exception) {
+            resolver.delete(uri, null, null)
+            throw e
+        }
+        return uri.toString() to "$relativeDir/$finalName"
+    }
+    val baseDir = context.getExternalFilesDir(
+        android.os.Environment.DIRECTORY_DOCUMENTS)
+        ?: context.filesDir
+    var dir = File(baseDir, "MJR Files/AI")
+    for (part in folderParts) dir = File(dir, part)
+    dir.mkdirs()
+    var target = File(dir, cleanName)
+    var n = 2
+    while (target.exists()) {
+        val base = cleanName.substringBeforeLast('.', cleanName)
+        val ext = cleanName.substringAfterLast('.', "")
+        target = File(dir, if (ext.isEmpty() || base == cleanName) {
+            "$cleanName ($n)"
+        } else {
+            "$base ($n).$ext"
+        })
+        n++
+    }
+    target.writeBytes(bytes)
+    return Uri.fromFile(target).toString() to
+        "Documents/MJR Files/AI/" +
+        (folderParts + target.name).joinToString("/")
+}
+
 @Composable
 fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
-    val settings = remember { AISettings(store) }
-    val scope = rememberCoroutineScope()
-    val sessions = remember { settings.sessions() }
-    var session by remember {
-        mutableStateOf(sessions.firstOrNull() ?: AISession())
+    val context = LocalContext.current
+    // State + scope dari AIChatRuntime: keluar layar/tab atau
+    // app background tidak membatalkan loop yang jalan.
+    if (!AIChatRuntime.initialized) {
+        val rtSettings = AISettings(store)
+        AIChatRuntime.settings = rtSettings
+        AIChatRuntime.sessions = rtSettings.sessions()
+        val first = AIChatRuntime.sessions.firstOrNull()
+            ?: AISession()
+        AIChatRuntime.sessionState.value = first
+        AIChatRuntime.items.clear()
+        AIChatRuntime.items.addAll(first.items)
+        AIChatRuntime.serverIdState.value = first.serverId
+        AIChatRuntime.modelNameState.value = rtSettings.model
+        AIChatRuntime.usageState.value =
+            first.usage?.copyOf() ?: LongArray(7)
+        AIChatRuntime.allUsageState.value = rtSettings.usage()
+        AIChatRuntime.browser = AIBrowserSession(
+            context.applicationContext)
+        // Checkpoint running saat proses baru naik = proses lama
+        // mati di tengah: tandai terputus + kartu unknown.
+        if (first.cpStatus == "running") {
+            first.cpStatus = "interrupted"
+            for (pt in first.cpPending) {
+                if (pt.state == "running") pt.state = "unknown"
+            }
+            if (first.cpError.isEmpty()) {
+                first.cpError = "Terputus di langkah " +
+                    "${first.cpStep}. Hasil tool yang sudah " +
+                    "selesai tersimpan."
+            }
+            for (pt in first.cpPending.filter {
+                it.state == "unknown"
+            }) {
+                if (AIChatRuntime.items.none {
+                        it.callId == pt.callId
+                    }) {
+                    AIChatRuntime.items.add(AIItem(
+                        kind = "tool", tool = pt.tool,
+                        script = pt.detail,
+                        output = "Terputus di tengah jalan " +
+                            "(app keluar/dibunuh). Hasil tool " +
+                            "ini tidak diketahui; ketuk Retry " +
+                            "untuk menjalankan ulang, atau " +
+                            "Lanjutkan untuk konfirmasi dulu.",
+                        state = "failed", callId = pt.callId,
+                        argsJson = pt.argsJson,
+                        failureKind = "network"))
+                }
+            }
+            first.items.clear()
+            first.items.addAll(AIChatRuntime.items)
+            val idx = AIChatRuntime.sessions.indexOfFirst {
+                it.id == first.id
+            }
+            if (idx >= 0) {
+                AIChatRuntime.sessions[idx] = first
+            } else {
+                AIChatRuntime.sessions.add(0, first)
+            }
+            rtSettings.saveSessions(AIChatRuntime.sessions)
+        }
+        AIChatRuntime.initialized = true
     }
-    val items = remember { mutableStateListOf<AIItem>() }
-    var serverId by remember { mutableStateOf(session.serverId) }
+    val settings = AIChatRuntime.settings!!
+    val scope = AIChatRuntime.scope
+    val sessions = AIChatRuntime.sessions
+    var session by AIChatRuntime.sessionState
+    val items = AIChatRuntime.items
+    var serverId by AIChatRuntime.serverIdState
     var input by remember { mutableStateOf("") }
-    var thinking by remember { mutableStateOf(false) }
-    var streamingText by remember { mutableStateOf("") }
-    var streamingReasoning by remember { mutableStateOf("") }
+    var thinking by AIChatRuntime.thinkingState
+    var streamingText by AIChatRuntime.streamingTextState
+    var streamingReasoning by AIChatRuntime.streamingReasoningState
     var skillsVersion by remember { mutableStateOf(0) }
-    // Fungsi, bukan val berg getter: properti lokal Kotlin tidak
-    // boleh punya custom getter.
     fun activeSkills(): List<AISkill> {
-        skillsVersion // baca supaya recompose sesudah dialog
+        skillsVersion
         val all = settings.skills()
         val ids = session.skillIds
         return if (ids != null) all.filter { it.id in ids }
             else all.filter { it.enabled }
     }
-    var planMode by remember { mutableStateOf(false) }
-    var liveTool by remember { mutableStateOf<AIItem?>(null) }
-    var liveState by remember { mutableStateOf("") }
-    var modelName by remember { mutableStateOf(settings.model) }
-    var usage by remember {
-        mutableStateOf(session.usage?.copyOf() ?: LongArray(7))
-    }
-    var allUsage by remember { mutableStateOf(settings.usage()) }
+    var planMode by AIChatRuntime.planModeState
+    var liveTool by AIChatRuntime.liveToolState
+    var liveState by AIChatRuntime.liveStateState
+    var modelName by AIChatRuntime.modelNameState
+    var usage by AIChatRuntime.usageState
+    var allUsage by AIChatRuntime.allUsageState
     var dialog by remember { mutableStateOf("") }
-    // Triple(tool, detail query/url/script, deferred persetujuan)
-    var approval by remember {
-        mutableStateOf<Triple<String, String,
-            CompletableDeferred<Boolean>>?>(null)
-    }
-    var job by remember { mutableStateOf<Job?>(null) }
+    var approval by AIChatRuntime.approvalState
+    var rerunConfirm by AIChatRuntime.rerunState
+    var job by AIChatRuntime.jobState
     val listState = rememberLazyListState()
-    val context = LocalContext.current
-    val browser = remember { AIBrowserSession(context) }
-    val attachments = remember { mutableStateListOf<AIAttachment>() }
+    val browser = AIChatRuntime.browser!!
+    val attachments = AIChatRuntime.attachments
     var attachError by remember { mutableStateOf("") }
     var uploading by remember { mutableStateOf(false) }
-    // Pesan user yang sedang diedit: Pair(id item, teks lama).
     var editTarget by remember {
         mutableStateOf<Pair<String, String>?>(null)
     }
     var editText by remember { mutableStateOf("") }
     var pendingVideoUri by remember { mutableStateOf<Uri?>(null) }
+    // Izin notifikasi foreground service AI (Android 13+);
+    // ditolak pun loop tetap jalan, hanya tanpa notifikasi.
+    val notifLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+    fun ensureNotificationPermission() {
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(
+                android.Manifest.permission.POST_NOTIFICATIONS
+            ) != android.content.pm.PackageManager
+                .PERMISSION_GRANTED
+        ) {
+            notifLauncher.launch(
+                android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
 
     fun addAttachment(att: AIAttachment) {
         if (att.data.size > 100 * 1024 * 1024) {
@@ -1124,13 +1437,19 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
     }
 
     fun loadSession(picked: AISession) {
+        if (thinking || liveTool != null) return
         session = picked
         items.clear(); items.addAll(picked.items)
         serverId = picked.serverId
         usage = picked.usage?.copyOf() ?: LongArray(7)
+        if (picked.cpStatus == "running") {
+            picked.cpStatus = "interrupted"
+            for (pt in picked.cpPending) {
+                if (pt.state == "running") pt.state = "unknown"
+            }
+            persist()
+        }
     }
-
-    LaunchedEffect(Unit) { items.addAll(session.items) }
     LaunchedEffect(items.size, thinking) {
         if (items.isNotEmpty()) listState.animateScrollToItem(items.size + 1)
     }
@@ -1138,7 +1457,11 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
     fun systemPrompt(): String {
         var text = "Kamu asisten server di aplikasi MJR Files. Target server: " +
             "${server?.name ?: "-"} (${server?.detail ?: "-"}). Kamu punya alat " +
-            "run_script untuk menjalankan perintah shell di server itu, plus " +
+            "run_script untuk menjalankan perintah shell di server itu, " +
+            "save_file untuk menulis file teks langsung ke Files di HP " +
+            "(Documents/MJR Files/AI), save_script untuk menyimpan " +
+            "script ke menu Script app (kind shell/python/timpa, tidak " +
+            "auto-run). Jangan campur ketiganya. Plus " +
             "alat browser web_search (mencari web), web_fetch (membuka URL " +
             "di WebView ber-JavaScript dan membaca teks + linknya), dan " +
             "browser_action (navigasi sesi browser yang sama: " +
@@ -1176,345 +1499,916 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         return text
     }
 
-    // Loop agen dipisah dari send() supaya Buat ulang jawaban
-    // bisa menjalankannya lagi dari prompt user terakhir.
+    // --- Checkpoint / resume / retry tool ---
+    fun updateCheckpoint(block: (AISession) -> Unit) {
+        block(session)
+        persist()
+    }
+
+    fun toolDetail(toolName: String, args: JSONObject): String =
+        when (toolName) {
+            "web_search" -> args.optString("query")
+            "web_fetch" -> args.optString("url")
+            "browser_action" -> aiBrowserActionDetail(args)
+            "cpanel_action", "directadmin_action",
+            "plesk_action", "cloudflare_action" ->
+                aiPanelActionDetail(toolName, args)
+            "save_file" -> {
+                val name = args.optString("name", "file.txt")
+                val folder = args.optString("folder")
+                val bytes = args.optString("content")
+                    .toByteArray(Charsets.UTF_8).size
+                name + " · " + aiFileSizeText(bytes) +
+                    " · Documents/MJR Files/AI" +
+                    if (folder.isNotEmpty()) "/$folder" else ""
+            }
+            "save_script" -> {
+                val name = args.optString("name", "Script")
+                val kind = args.optString("kind", "shell")
+                val group = args.optString("group")
+                val preview = args.optString("code")
+                    .lines().take(6).joinToString("\n")
+                var text = name + " · grup " +
+                    group.ifEmpty {
+                        if (kind == "python") "Python" else "VM"
+                    } + " · " + kind
+                if (args.optBoolean("update_existing") &&
+                    store.scripts.any { it.name == name }
+                ) {
+                    text += " · TIMPA script lama"
+                }
+                text + "\n" + preview
+            }
+            else -> args.optString("script")
+        }
+
+    // Tool baca-saja boleh rerun otomatis sesudah terputus;
+    // sisanya mutasi: unknown wajib konfirmasi, tidak ada
+    // auto-retry tool mutasi.
+    fun toolIsMutating(toolName: String, args: JSONObject): Boolean =
+        when (toolName) {
+            "web_search", "web_fetch" -> false
+            "browser_action" -> args.optString("action") !in
+                listOf("open", "scroll", "back", "extract")
+            "cloudflare_action", "plesk_action" ->
+                args.optString("method", "GET")
+                    .uppercase() != "GET"
+            "cpanel_action" -> {
+                val fn = args.optString("function").lowercase()
+                !(fn.startsWith("list") || fn.startsWith("get"))
+            }
+            "directadmin_action" -> {
+                val cmd = args.optString("command").lowercase()
+                !(cmd.contains("list") || cmd.contains("show"))
+            }
+            else -> true
+        }
+
+    fun historyHasToolResult(callId: String): Boolean =
+        session.history.any { raw ->
+            try {
+                val o = JSONObject(raw)
+                o.optString("role") == "tool" &&
+                    o.optString("tool_call_id") == callId
+            } catch (e: Exception) { false }
+        }
+
+    // Hasil tool di history diganti satu entri terbaru (retry
+    // kartu), hasil gagal lama tidak terkirim dobel.
+    fun upsertToolHistory(callId: String, output: String) {
+        val content = output.take(12000)
+        for (i in session.history.indices) {
+            try {
+                val o = JSONObject(session.history[i])
+                if (o.optString("role") == "tool" &&
+                    o.optString("tool_call_id") == callId
+                ) {
+                    o.put("content", content)
+                    session.history[i] = o.toString()
+                    return
+                }
+            } catch (e: Exception) { }
+        }
+        session.history.add(JSONObject().put("role", "tool")
+            .put("tool_call_id", callId)
+            .put("content", content).toString())
+    }
+
+    fun isNetworkError(e: Exception): Boolean {
+        if (e is java.io.IOException) return true
+        val text = (e.message ?: "").lowercase()
+        return listOf(
+            "unable to resolve host", "failed to connect",
+            "connection reset", "network is unreachable",
+            "timed out", "timeout", "connection refused",
+            "software caused connection abort",
+            "network connection was lost"
+        ).any { text.contains(it) }
+    }
+
+    fun failureKindOf(e: Exception): String =
+        if (isNetworkError(e)) "network" else "error"
+
+    // Eksekusi satu tool (approval kecuali bypass). Kartu hasil
+    // menggantikan kartu unknown ber-callId sama bila ada.
+    suspend fun executeTool(
+        toolName: String, detail: String, args: JSONObject,
+        callId: String, argsJson: String,
+        bypassApproval: Boolean,
+        existing: AIItem? = null
+    ): AIItem {
+        var item = (existing ?: AIItem(
+            kind = "tool", tool = toolName, script = detail,
+            callId = callId, argsJson = argsJson
+        )).copy(script = detail, callId = callId,
+            argsJson = argsJson)
+        liveTool = item
+        var approved = true
+        if (!bypassApproval && settings.approvalMode != "auto" &&
+            toolName !in settings.alwaysAllowedTools
+        ) {
+            liveState = "waiting"
+            val deferred = CompletableDeferred<Boolean>()
+            approval = Triple(toolName, detail, deferred)
+            approved = deferred.await()
+            approval = null
+        }
+        if (!approved) {
+            item = item.copy(
+                output = "Dibatalkan user. Jangan ulangi yang " +
+                    "sama; tanya atau usulkan cara lain.",
+                state = "cancelled", failureKind = "")
+        } else {
+            liveState = "running"
+            val startMs = System.currentTimeMillis()
+            item = try {
+                when (toolName) {
+                    "web_search" -> item.copy(
+                        output = aiWebSearch(detail),
+                        state = "done", failureKind = "")
+                    "web_fetch" -> item.copy(
+                        output = aiWebFetch(detail, browser),
+                        state = "done", failureKind = "")
+                    "browser_action" -> item.copy(
+                        output = browser.perform(args),
+                        state = "done", failureKind = "")
+                    "cpanel_action", "directadmin_action",
+                    "plesk_action", "cloudflare_action" ->
+                        item.copy(
+                            output = aiPanelAction(
+                                toolName, server, args),
+                            state = "done", failureKind = "")
+                    "save_file" -> {
+                        val (uri, path) = aiSaveFileToDocuments(
+                            context,
+                            args.optString("name"),
+                            args.optString("content"),
+                            args.optString("folder"))
+                        val bytes = args.optString("content")
+                            .toByteArray(Charsets.UTF_8).size
+                        item.copy(
+                            output = "Tersimpan: $path · " +
+                                aiFileSizeText(bytes),
+                            state = "done", failureKind = "",
+                            savedPath = uri)
+                    }
+                    "save_script" -> {
+                        val saved = aiSaveScriptToLibrary(
+                            store,
+                            args.optString("name"),
+                            args.optString("code"),
+                            args.optString("group"),
+                            args.optString("kind", "shell"),
+                            args.optBoolean("update_existing"))
+                        item.copy(
+                            output = "Tersimpan di menu Script: " +
+                                "${saved.name} · grup " +
+                                "${saved.group} · " +
+                                args.optString("kind", "shell") +
+                                " · id ${saved.id}. " +
+                                "Tidak dijalankan.",
+                            state = "done", failureKind = "",
+                            savedScriptId = saved.id)
+                    }
+                    else -> {
+                        val target = server
+                            ?: throw RemoteException(
+                                "Belum ada server target. " +
+                                    "Pilih server dari chip di " +
+                                    "bawah composer (profil " +
+                                    "SFTP/Backend).")
+                        val captured = Remote(target, store)
+                            .runCaptured(detail)
+                        val code = captured.exitCode
+                        if (code != null && code != 0) {
+                            item.copy(
+                                output = captured.displayText,
+                                state = "failed",
+                                failureKind = "exit")
+                        } else {
+                            item.copy(
+                                output = captured.displayText,
+                                state = "done", failureKind = "")
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                item.copy(
+                    output = "Terputus di tengah jalan. Hasil " +
+                        "tool tidak diketahui.",
+                    state = "failed", failureKind = "network")
+            } catch (e: Exception) {
+                item.copy(output = "GAGAL: ${e.message}",
+                    state = "failed",
+                    failureKind = failureKindOf(e))
+            }
+            item = item.copy(duration =
+                (System.currentTimeMillis() - startMs) / 1000.0)
+        }
+        if (existing == null) {
+            val idx = items.indexOfFirst {
+                it.kind == "tool" && it.callId == callId &&
+                    callId.isNotEmpty()
+            }
+            if (idx >= 0) {
+                item = item.copy(id = items[idx].id,
+                    retryCount = items[idx].retryCount)
+                items[idx] = item
+            } else {
+                items.add(item)
+            }
+        }
+        liveTool = null
+        liveState = ""
+        persist()
+        return item
+    }
+
+    // Selesaikan tool pending checkpoint (resume). False =
+    // dibatalkan/di-stop di tengah.
+    suspend fun runPendingTools(): Boolean {
+        while (session.cpPending.isNotEmpty()) {
+            val pending = session.cpPending.first()
+            if (historyHasToolResult(pending.callId)) {
+                updateCheckpoint {
+                    it.cpPending.removeAll { pt ->
+                        pt.callId == pending.callId
+                    }
+                }
+                continue
+            }
+            val args = try { JSONObject(pending.argsJson) }
+                catch (e: Exception) { JSONObject() }
+            if (pending.state == "unknown" && pending.mutating) {
+                val deferred = CompletableDeferred<Boolean>()
+                rerunConfirm = pending.detail to deferred
+                val ok = deferred.await()
+                rerunConfirm = null
+                if (!ok) {
+                    upsertToolHistory(pending.callId,
+                        "Tool terputus di tengah dan user " +
+                            "memilih tidak menjalankan ulang. " +
+                            "Hasilnya tidak diketahui; jangan " +
+                            "anggap berhasil.")
+                    updateCheckpoint {
+                        it.cpPending.removeAll { pt ->
+                            pt.callId == pending.callId
+                        }
+                    }
+                    continue
+                }
+            }
+            updateCheckpoint {
+                it.cpPhase = "tool"
+                it.cpPending.firstOrNull { pt ->
+                    pt.callId == pending.callId
+                }?.state = "running"
+            }
+            val item = executeTool(
+                pending.tool, pending.detail, args,
+                pending.callId, pending.argsJson,
+                bypassApproval = pending.state != "pending")
+            if (!currentCoroutineContext().isActive) {
+                // Stop di tengah tool: pending unknown, history
+                // belum ditulis, Lanjutkan minta konfirmasi.
+                updateCheckpoint {
+                    it.cpStatus = "interrupted"
+                    it.cpPending.firstOrNull { pt ->
+                        pt.callId == pending.callId
+                    }?.state = "unknown"
+                }
+                throw CancellationException()
+            }
+            upsertToolHistory(pending.callId,
+                item.output.ifEmpty { "(tidak ada output)" })
+            updateCheckpoint {
+                it.cpPending.removeAll { pt ->
+                    pt.callId == pending.callId
+                }
+            }
+        }
+        return true
+    }
+
+    fun stopAgent() {
+        approval?.third?.complete(false)
+        rerunConfirm?.second?.complete(false)
+        browser.cancel()
+        updateCheckpoint {
+            if (it.cpStatus.isNotEmpty()) {
+                it.cpStatus = "interrupted"
+                for (pt in it.cpPending) {
+                    if (pt.state == "running") pt.state = "unknown"
+                }
+                if (it.cpError.isEmpty()) {
+                    it.cpError = "Dihentikan di langkah " +
+                        "${it.cpStep}. Checkpoint tersimpan."
+                }
+            }
+        }
+        job?.cancel()
+        AIChatService.stop(context)
+    }
+
+    // Loop agen: checkpoint tiap langkah, backoff network hanya
+    // request model (3x), tool pending diselesaikan dulu saat
+    // resume. Berjalan di scope runtime + foreground service.
     fun launchAgentLoop() {
+        if (AIChatRuntime.loopActiveState.value) return
+        ensureNotificationPermission()
+        AIChatService.start(context)
+        AIChatRuntime.loopActiveState.value = true
         job = scope.launch {
             try {
-                val key = settings.apiKey.trim()
-                if (key.isEmpty()) {
-                    items.add(AIItem(kind = "error", text = "API Key belum " +
-                        "diisi. Buka menu … → Model Settings, isi Base URL " +
-                        "+ API Key, lalu muat daftar model."))
-                    return@launch
-                }
-                var steps = 0
-                while (steps < 25) {
-                    steps++
-                    thinking = true
-                    val historyMsgs = mutableListOf<JSONObject>()
-                    for (rawMsg in session.history) {
-                        try { historyMsgs.add(JSONObject(rawMsg)) }
-                        catch (e: Exception) { }
-                    }
-                    var toolsArray: JSONArray? = null
-                    if (!planMode) {
-                        fun toolDef(name: String, desc: String,
-                                    arg: String, argDesc: String) =
-                            JSONObject().put("type", "function")
-                                .put("function", JSONObject()
-                                    .put("name", name)
-                                    .put("description", desc)
-                                    .put("parameters", JSONObject()
-                                        .put("type", "object")
-                                        .put("properties", JSONObject()
-                                            .put(arg, JSONObject()
-                                                .put("type", "string")
-                                                .put("description", argDesc)))
-                                        .put("required",
-                                            JSONArray().put(arg))))
-                        fun panelToolDef(
-                            name: String, desc: String,
-                            props: List<String>, required: List<String>
-                        ): JSONObject {
-                            val properties = JSONObject()
-                            for (prop in props) {
-                                properties.put(prop, JSONObject().put(
-                                    "type",
-                                    if (prop == "params" || prop == "body")
-                                        "object" else "string"))
-                            }
-                            val req = JSONArray()
-                            for (r in required) req.put(r)
-                            return JSONObject().put("type", "function")
-                                .put("function", JSONObject()
-                                    .put("name", name)
-                                    .put("description", desc)
-                                    .put("parameters", JSONObject()
-                                        .put("type", "object")
-                                        .put("properties", properties)
-                                        .put("required", req)))
-                        }
-                        toolsArray = JSONArray()
-                            .put(toolDef("run_script",
-                                "Jalankan perintah shell di server target " +
-                                "dan kembalikan outputnya.", "script",
-                                "Perintah shell non-interaktif"))
-                            .put(toolDef("web_search",
-                                "Cari di web (DuckDuckGo, dari HP) untuk " +
-                                "info terkini atau dokumentasi. " +
-                                "Mengembalikan judul, URL, dan cuplikan " +
-                                "hasil teratas.", "query",
-                                "Kata kunci pencarian"))
-                            .put(toolDef("web_fetch",
-                                "Buka URL http(s) di WebView " +
-                                "ber-JavaScript dari HP dan kembalikan " +
-                                "judul + teks bersih + link penting " +
-                                "halamannya (dipotong wajar).", "url",
-                                "URL halaman yang dibuka"))
-                            .put(JSONObject().put("type", "function")
-                                .put("function", JSONObject()
-                                    .put("name", "browser_action")
-                                    .put("description",
-                                        "Navigasi sesi browser WebView " +
-                                        "ber-JavaScript yang sama langkah " +
-                                        "demi langkah. action: open (url), " +
-                                        "click (text tombol/link atau " +
-                                        "selector CSS), type (selector + " +
-                                        "value, bukan password), scroll " +
-                                        "(direction down/up + amount px), " +
-                                        "back, extract. Mengembalikan " +
-                                        "judul, URL, teks halaman, link, " +
-                                        "dan kontrol penting. Tanpa login " +
-                                        "otomatis; captcha/OTP urusan " +
-                                        "user; jangan masukkan kredensial.")
-                                    .put("parameters", JSONObject()
-                                        .put("type", "object")
-                                        .put("properties", JSONObject()
-                                            .put("action", JSONObject()
-                                                .put("type", "string")
-                                                .put("enum", JSONArray()
-                                                    .put("open").put("click")
-                                                    .put("type").put("scroll")
-                                                    .put("back")
-                                                    .put("extract")))
-                                            .put("url", JSONObject()
-                                                .put("type", "string"))
-                                            .put("text", JSONObject()
-                                                .put("type", "string"))
-                                            .put("selector", JSONObject()
-                                                .put("type", "string"))
-                                            .put("value", JSONObject()
-                                                .put("type", "string"))
-                                            .put("direction", JSONObject()
-                                                .put("type", "string")
-                                                .put("enum", JSONArray()
-                                                    .put("down").put("up")))
-                                            .put("amount", JSONObject()
-                                                .put("type", "integer")))
-                                        .put("required",
-                                            JSONArray().put("action")))))
-                            .put(panelToolDef("cpanel_action",
-                                "Panggil cPanel UAPI di profil cPanel " +
-                                "target: module+function+params. Contoh " +
-                                "DomainInfo/list_domains, " +
-                                "Mysql/list_databases, " +
-                                "Fileman/list_files {dir: public_html}.",
-                                listOf("module", "function", "params"),
-                                listOf("module", "function")))
-                            .put(panelToolDef("directadmin_action",
-                                "Panggil DirectAdmin API: command " +
-                                "CMD_API_* + params.",
-                                listOf("command", "params"),
-                                listOf("command")))
-                            .put(panelToolDef("plesk_action",
-                                "Panggil Plesk REST API: method + path " +
-                                "/api/v2/... + body JSON opsional.",
-                                listOf("method", "path", "body"),
-                                listOf("method", "path")))
-                            .put(panelToolDef("cloudflare_action",
-                                "Panggil Cloudflare API v4: method + " +
-                                "path + body JSON opsional. Contoh GET " +
-                                "/zones, GET /zones/{zone_id}/" +
-                                "dns_records, POST /zones/{zone_id}/" +
-                                "purge_cache.",
-                                listOf("method", "path", "body"),
-                                listOf("method", "path")))
-                    }
-                    streamingText = ""
-                    streamingReasoning = ""
-                    val callStart = System.currentTimeMillis()
-                    val reply = aiCallProvider(settings, systemPrompt(),
-                        historyMsgs, toolsArray, key,
-                        onText = { text -> streamingText = text },
-                        onReasoning = { text ->
-                            streamingReasoning = text
-                        })
-                    val reasoningSecs =
-                        (System.currentTimeMillis() - callStart) / 1000.0
-                    streamingText = ""
-                    streamingReasoning = ""
-                    thinking = false
-                    // Hanya angka usage resmi server. Tidak ada
-                    // usage = tidak dilaporkan, tidak ditebak.
-                    val u = reply.optJSONObject("usage")
-                    val hasUsage = u != null && listOf(
-                        "prompt_tokens", "completion_tokens",
-                        "total_tokens", "promptTokenCount",
-                        "candidatesTokenCount", "totalTokenCount"
-                    ).any { u.has(it) && !u.isNull(it) }
-                    val next = usage.copyOf()
-                    val nextAll = allUsage.copyOf()
-                    if (hasUsage && u != null) {
-                        val inp = if (u.has("prompt_tokens"))
-                            u.optLong("prompt_tokens")
-                            else u.optLong("promptTokenCount")
-                        val out = if (u.has("completion_tokens"))
-                            u.optLong("completion_tokens")
-                            else u.optLong("candidatesTokenCount")
-                        val cached = u.optJSONObject(
-                            "prompt_tokens_details")
-                            ?.optLong("cached_tokens")
-                            ?: if (u.has("cached_tokens"))
-                                u.optLong("cached_tokens")
-                                else u.optLong("cachedContentTokenCount")
-                        val total = when {
-                            u.has("total_tokens") ->
-                                u.optLong("total_tokens")
-                            u.has("totalTokenCount") ->
-                                u.optLong("totalTokenCount")
-                            else -> inp + out
-                        }
-                        for (arr in listOf(next, nextAll)) {
-                            arr[1] += inp; arr[3] += out
-                            arr[2] += cached; arr[0] += total
-                            arr[4] += 1; arr[5] = inp
-                        }
-                    } else {
-                        next[6] += 1; nextAll[6] += 1
-                    }
-                    usage = next
-                    session.usage = next.copyOf()
-                    allUsage = nextAll
-                    settings.saveUsage(nextAll)
-                    persist()
-                    val message = reply.optJSONArray("choices")
-                        ?.optJSONObject(0)?.optJSONObject("message")
-                    if (message == null) {
-                        items.add(AIItem(kind = "error", text = "Respons " +
-                            "API tidak berisi choices/message. Cek Base " +
-                            "URL dan nama model di Model Settings."))
-                        return@launch
-                    }
-                    // Reasoning terpisah item terlipat; tidak
-                    // dikirim balik sebagai assistant content.
-                    val reasoningText = reply.optString("reasoning")
-                        .ifBlank { aiMessageReasoningText(message) }
-                    for (k in listOf("reasoning_content", "reasoning",
-                        "thinking")) {
-                        message.remove(k)
-                    }
-                    session.history.add(message.toString())
-                    if (reasoningText.isNotBlank()) {
-                        items.add(AIItem(kind = "reasoning",
-                            text = reasoningText,
-                            duration = reasoningSecs))
-                    }
-                    val content = aiMessageContentText(message)
-                    val calls = message.optJSONArray("tool_calls")
-                    if (calls == null || calls.length() == 0 || planMode) {
-                        if (content.isNotBlank()) {
-                            items.add(AIItem(kind = "assistant", text = content))
-                        } else if (calls == null || calls.length() == 0) {
-                            items.add(AIItem(kind = "error", text = "Model " +
-                                "menjawab kosong. Coba lagi atau ganti model."))
-                        }
-                        return@launch
-                    }
-                    if (content.isNotBlank()) {
-                        items.add(AIItem(kind = "assistant", text = content))
-                    }
-                    for (i in 0 until calls.length()) {
-                        val call = calls.getJSONObject(i)
-                        val callId = call.optString("id",
-                            UUID.randomUUID().toString())
-                        val fn = call.optJSONObject("function")
-                        val toolName = fn?.optString("name")
-                            ?.ifBlank { "run_script" } ?: "run_script"
-                        val argsText = fn?.optString("arguments") ?: "{}"
-                        val args = try { JSONObject(argsText) }
-                            catch (e: Exception) { JSONObject() }
-                        val script = when (toolName) {
-                            "web_search" -> args.optString("query")
-                            "web_fetch" -> args.optString("url")
-                            "browser_action" -> aiBrowserActionDetail(args)
-                            "cpanel_action", "directadmin_action",
-                            "plesk_action", "cloudflare_action" ->
-                                aiPanelActionDetail(toolName, args)
-                            else -> args.optString("script")
-                        }
-                        var item = AIItem(kind = "tool", tool = toolName,
-                            script = script)
-                        liveTool = item
-                        var output: String
-                        var approved = true
-                        if (settings.approvalMode != "auto" &&
-                            toolName !in settings.alwaysAllowedTools) {
-                            liveState = "waiting"
-                            val deferred = CompletableDeferred<Boolean>()
-                            approval = Triple(toolName, script, deferred)
-                            approved = deferred.await()
-                            approval = null
-                        }
-                        if (!approved) {
-                            item = item.copy(output = "Dibatalkan user.",
-                                state = "cancelled")
-                            output = "User membatalkan alat $toolName " +
-                                "ini. Jangan ulangi yang sama; tanya " +
-                                "atau usulkan cara lain."
-                        } else {
-                            liveState = "running"
-                            val start = System.currentTimeMillis()
-                            output = try {
-                                val out = when (toolName) {
-                                    "web_search" -> aiWebSearch(script)
-                                    "web_fetch" -> aiWebFetch(script, browser)
-                                    "browser_action" -> browser.perform(args)
-                                    "cpanel_action", "directadmin_action",
-                                    "plesk_action", "cloudflare_action" ->
-                                        aiPanelAction(toolName, server, args)
-                                    else -> {
-                                        val target = server
-                                            ?: throw RemoteException(
-                                                "Belum ada server target. " +
-                                                "Pilih server dari chip di " +
-                                                "bawah composer (profil " +
-                                                "SFTP/Backend).")
-                                        Remote(target, store).run(script)
-                                    }
-                                }
-                                item = item.copy(output = out, state = "done")
-                                out.ifEmpty { "(tidak ada output)" }
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                val msg = "GAGAL: ${e.message}"
-                                item = item.copy(output = msg, state = "failed")
-                                msg
-                            }
-                            item = item.copy(duration =
-                                (System.currentTimeMillis() - start) / 1000.0)
-                        }
-                        items.add(item)
-                        liveTool = null
-                        liveState = ""
-                        session.history.add(JSONObject().put("role", "tool")
-                            .put("tool_call_id", callId)
-                            .put("content", output.take(12000)).toString())
-                        persist()
-                    }
-                }
-                items.add(AIItem(kind = "error", text = "Berhenti: batas " +
-                    "25 langkah alat tercapai. Kirim pesan lagi untuk " +
-                    "melanjutkan."))
-            } catch (e: CancellationException) {
-                // Stop ditekan user.
-            } catch (e: Exception) {
-                items.add(AIItem(kind = "error",
-                    text = "Error API: ${e.message}"))
+                launchAgentLoopBody()
             } finally {
-                thinking = false
-                streamingText = ""
-                streamingReasoning = ""
-                liveTool = null
-                liveState = ""
-                approval = null
-                persist()
+                AIChatRuntime.loopActiveState.value = false
+                AIChatService.stop(context)
             }
         }
     }
 
+    suspend fun launchAgentLoopBody() {
+        try {
+            val key = settings.apiKey.trim()
+            updateCheckpoint {
+                it.cpStatus = "running"
+                if (it.cpPending.isEmpty()) it.cpPhase = "model"
+            }
+            if (key.isEmpty()) {
+                val message = "API Key belum diisi. Buka menu " +
+                    "… → Model Settings, isi Base URL + API " +
+                    "Key, lalu ketuk Lanjutkan."
+                updateCheckpoint {
+                    it.cpStatus = "interrupted"
+                    it.cpError = message
+                }
+                items.add(AIItem(kind = "error", text = message))
+                return
+            }
+            if (session.cpPending.isNotEmpty()) {
+                runPendingTools()
+            }
+            var steps = 0
+            while (steps < 25) {
+                steps++
+                thinking = true
+                updateCheckpoint {
+                    it.cpStatus = "running"
+                    it.cpPhase = "model"
+                    it.cpStep += 1
+                    it.cpError = ""
+                }
+                val step = session.cpStep
+                val historyMsgs = mutableListOf<JSONObject>()
+                for (rawMsg in session.history) {
+                    try { historyMsgs.add(JSONObject(rawMsg)) }
+                    catch (e: Exception) { }
+                }
+                var toolsArray: JSONArray? = null
+                if (!planMode) {
+                    fun toolDef(name: String, desc: String,
+                                arg: String, argDesc: String) =
+                        JSONObject().put("type", "function")
+                            .put("function", JSONObject()
+                                .put("name", name)
+                                .put("description", desc)
+                                .put("parameters", JSONObject()
+                                    .put("type", "object")
+                                    .put("properties", JSONObject()
+                                        .put(arg, JSONObject()
+                                            .put("type", "string")
+                                            .put("description",
+                                                argDesc)))
+                                    .put("required",
+                                        JSONArray().put(arg))))
+                    fun toolDefProps(
+                        name: String, desc: String,
+                        props: List<Pair<String, String>>,
+                        required: List<String>
+                    ): JSONObject {
+                        val properties = JSONObject()
+                        for ((prop, type) in props) {
+                            properties.put(prop, JSONObject()
+                                .put("type", type))
+                        }
+                        val req = JSONArray()
+                        for (r in required) req.put(r)
+                        return JSONObject().put("type", "function")
+                            .put("function", JSONObject()
+                                .put("name", name)
+                                .put("description", desc)
+                                .put("parameters", JSONObject()
+                                    .put("type", "object")
+                                    .put("properties", properties)
+                                    .put("required", req)))
+                    }
+                    fun panelToolDef(
+                        name: String, desc: String,
+                        props: List<String>, required: List<String>
+                    ): JSONObject {
+                        val properties = JSONObject()
+                        for (prop in props) {
+                            properties.put(prop, JSONObject().put(
+                                "type",
+                                if (prop == "params" ||
+                                    prop == "body"
+                                ) "object" else "string"))
+                        }
+                        val req = JSONArray()
+                        for (r in required) req.put(r)
+                        return JSONObject().put("type", "function")
+                            .put("function", JSONObject()
+                                .put("name", name)
+                                .put("description", desc)
+                                .put("parameters", JSONObject()
+                                    .put("type", "object")
+                                    .put("properties", properties)
+                                    .put("required", req)))
+                    }
+                    toolsArray = JSONArray()
+                        .put(toolDef("run_script",
+                            "Jalankan perintah shell di server " +
+                                "target dan kembalikan outputnya.",
+                            "script",
+                            "Perintah shell non-interaktif"))
+                        .put(toolDefProps("save_file",
+                            "Tulis file teks langsung ke Files " +
+                                "di HP (Documents/MJR Files/AI). " +
+                                "File sudah ada diberi suffix " +
+                                "(2), tidak ditimpa. Hasil hanya " +
+                                "nama+ukuran+path.",
+                            listOf("name" to "string",
+                                "content" to "string",
+                                "folder" to "string"),
+                            listOf("name", "content")))
+                        .put(toolDefProps("save_script",
+                            "Simpan script ke menu Script app " +
+                                "(tidak auto-run). Nama duplikat " +
+                                "suffix (2) kecuali " +
+                                "update_existing true. Hasil " +
+                                "hanya nama+grup+jenis+id.",
+                            listOf("name" to "string",
+                                "code" to "string",
+                                "group" to "string",
+                                "kind" to "string",
+                                "update_existing" to "boolean"),
+                            listOf("name", "code")))
+                        .put(toolDef("web_search",
+                            "Cari di web (DuckDuckGo, dari HP) " +
+                                "untuk info terkini atau " +
+                                "dokumentasi. Mengembalikan " +
+                                "judul, URL, dan cuplikan hasil " +
+                                "teratas.",
+                            "query", "Kata kunci pencarian"))
+                        .put(toolDef("web_fetch",
+                            "Buka URL http(s) di WebView " +
+                                "ber-JavaScript dari HP dan " +
+                                "kembalikan judul + teks bersih " +
+                                "+ link penting halamannya " +
+                                "(dipotong wajar).",
+                            "url", "URL halaman yang dibuka"))
+                        .put(JSONObject().put("type", "function")
+                            .put("function", JSONObject()
+                                .put("name", "browser_action")
+                                .put("description",
+                                    "Navigasi sesi browser WebView " +
+                                        "ber-JavaScript yang sama " +
+                                        "langkah demi langkah. " +
+                                        "action: open (url), click " +
+                                        "(text tombol/link atau " +
+                                        "selector CSS), type " +
+                                        "(selector + value, bukan " +
+                                        "password), scroll " +
+                                        "(direction down/up + " +
+                                        "amount px), back, extract. " +
+                                        "Tanpa login otomatis; " +
+                                        "captcha/OTP urusan user; " +
+                                        "jangan masukkan " +
+                                        "kredensial.")
+                                .put("parameters", JSONObject()
+                                    .put("type", "object")
+                                    .put("properties", JSONObject()
+                                        .put("action", JSONObject()
+                                            .put("type", "string")
+                                            .put("enum", JSONArray()
+                                                .put("open")
+                                                .put("click")
+                                                .put("type")
+                                                .put("scroll")
+                                                .put("back")
+                                                .put("extract")))
+                                        .put("url", JSONObject()
+                                            .put("type", "string"))
+                                        .put("text", JSONObject()
+                                            .put("type", "string"))
+                                        .put("selector", JSONObject()
+                                            .put("type", "string"))
+                                        .put("value", JSONObject()
+                                            .put("type", "string"))
+                                        .put("direction", JSONObject()
+                                            .put("type", "string")
+                                            .put("enum", JSONArray()
+                                                .put("down")
+                                                .put("up")))
+                                        .put("amount", JSONObject()
+                                            .put("type", "integer")))
+                                    .put("required",
+                                        JSONArray().put("action")))))
+                        .put(panelToolDef("cpanel_action",
+                            "Panggil cPanel UAPI di profil " +
+                                "cPanel target: module+function+" +
+                                "params.",
+                            listOf("module", "function", "params"),
+                            listOf("module", "function")))
+                        .put(panelToolDef("directadmin_action",
+                            "Panggil DirectAdmin API: command " +
+                                "CMD_API_* + params.",
+                            listOf("command", "params"),
+                            listOf("command")))
+                        .put(panelToolDef("plesk_action",
+                            "Panggil Plesk REST API: method + " +
+                                "path /api/v2/... + body JSON " +
+                                "opsional.",
+                            listOf("method", "path", "body"),
+                            listOf("method", "path")))
+                        .put(panelToolDef("cloudflare_action",
+                            "Panggil Cloudflare API v4: method " +
+                                "+ path + body JSON opsional.",
+                            listOf("method", "path", "body"),
+                            listOf("method", "path")))
+                }
+                streamingText = ""
+                streamingReasoning = ""
+                val callStart = System.currentTimeMillis()
+                // Backoff terbatas khusus network lost pada
+                // request model; tool tidak di-retry otomatis.
+                var reply: JSONObject? = null
+                var attempt = 0
+                while (reply == null) {
+                    try {
+                        reply = aiCallProvider(
+                            settings, systemPrompt(),
+                            historyMsgs, toolsArray, key,
+                            onText = { text ->
+                                streamingText = text
+                            },
+                            onReasoning = { text ->
+                                streamingReasoning = text
+                            })
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        attempt++
+                        if (!isNetworkError(e) || attempt > 3) {
+                            throw e
+                        }
+                        updateCheckpoint {
+                            it.cpError = "Koneksi terputus, " +
+                                "mencoba lagi request model " +
+                                "($attempt/3)… hasil tool " +
+                                "sebelumnya tersimpan."
+                        }
+                        delay(listOf(2000L, 5000L, 10000L)
+                            [attempt - 1])
+                    }
+                }
+                val replyObj = reply!!
+                val reasoningSecs =
+                    (System.currentTimeMillis() - callStart) / 1000.0
+                streamingText = ""
+                streamingReasoning = ""
+                thinking = false
+                // Hanya usage resmi server; resume/retry tidak
+                // dobel karena dicatat sekali sesudah sukses.
+                val u = replyObj.optJSONObject("usage")
+                val hasUsage = u != null && listOf(
+                    "prompt_tokens", "completion_tokens",
+                    "total_tokens", "promptTokenCount",
+                    "candidatesTokenCount", "totalTokenCount"
+                ).any { u.has(it) && !u.isNull(it) }
+                val next = usage.copyOf()
+                val nextAll = allUsage.copyOf()
+                if (hasUsage && u != null) {
+                    val inp = if (u.has("prompt_tokens"))
+                        u.optLong("prompt_tokens")
+                        else u.optLong("promptTokenCount")
+                    val out = if (u.has("completion_tokens"))
+                        u.optLong("completion_tokens")
+                        else u.optLong("candidatesTokenCount")
+                    val cached = u.optJSONObject(
+                        "prompt_tokens_details")
+                        ?.optLong("cached_tokens")
+                        ?: if (u.has("cached_tokens"))
+                            u.optLong("cached_tokens")
+                            else u.optLong(
+                                "cachedContentTokenCount")
+                    val total = when {
+                        u.has("total_tokens") ->
+                            u.optLong("total_tokens")
+                        u.has("totalTokenCount") ->
+                            u.optLong("totalTokenCount")
+                        else -> inp + out
+                    }
+                    for (arr in listOf(next, nextAll)) {
+                        arr[1] += inp; arr[3] += out
+                        arr[2] += cached; arr[0] += total
+                        arr[4] += 1; arr[5] = inp
+                    }
+                } else {
+                    next[6] += 1; nextAll[6] += 1
+                }
+                usage = next
+                session.usage = next.copyOf()
+                allUsage = nextAll
+                settings.saveUsage(nextAll)
+                persist()
+                val message = replyObj.optJSONArray("choices")
+                    ?.optJSONObject(0)?.optJSONObject("message")
+                if (message == null) {
+                    val text = "Respons API tidak berisi " +
+                        "choices/message di langkah $step. Cek " +
+                        "Base URL dan nama model, lalu ketuk " +
+                        "Lanjutkan."
+                    updateCheckpoint {
+                        it.cpStatus = "interrupted"
+                        it.cpPhase = "model"
+                        it.cpError = text
+                    }
+                    items.add(AIItem(kind = "error", text = text))
+                    return
+                }
+                val reasoningText = replyObj.optString("reasoning")
+                    .ifBlank { aiMessageReasoningText(message) }
+                for (k in listOf("reasoning_content", "reasoning",
+                    "thinking")) {
+                    message.remove(k)
+                }
+                session.history.add(message.toString())
+                if (reasoningText.isNotBlank()) {
+                    items.add(AIItem(kind = "reasoning",
+                        text = reasoningText,
+                        duration = reasoningSecs))
+                }
+                val content = aiMessageContentText(message)
+                val calls = message.optJSONArray("tool_calls")
+                if (calls == null || calls.length() == 0 ||
+                    planMode
+                ) {
+                    if (content.isNotBlank()) {
+                        items.add(AIItem(kind = "assistant",
+                            text = content))
+                        updateCheckpoint {
+                            it.cpStatus = ""
+                            it.cpPending.clear()
+                            it.cpError = ""
+                        }
+                    } else if (calls == null ||
+                        calls.length() == 0
+                    ) {
+                        val text = "Model menjawab kosong di " +
+                            "langkah $step. Ketuk Lanjutkan " +
+                            "untuk mengulang request model " +
+                            "terakhir, atau ganti model."
+                        updateCheckpoint {
+                            it.cpStatus = "interrupted"
+                            it.cpPhase = "model"
+                            it.cpError = text
+                        }
+                        items.add(AIItem(kind = "error",
+                            text = text))
+                    } else {
+                        updateCheckpoint {
+                            it.cpStatus = ""
+                            it.cpPending.clear()
+                        }
+                    }
+                    persist()
+                    return
+                }
+                if (content.isNotBlank()) {
+                    items.add(AIItem(kind = "assistant",
+                        text = content))
+                }
+                // Checkpoint pending SEBELUM tool pertama jalan.
+                val pending = mutableListOf<AIPendingTool>()
+                for (i in 0 until calls.length()) {
+                    val call = calls.getJSONObject(i)
+                    val callId = call.optString("id")
+                        .ifEmpty { UUID.randomUUID().toString() }
+                    val fn = call.optJSONObject("function")
+                    val toolName = fn?.optString("name")
+                        ?.ifBlank { "run_script" }
+                        ?: "run_script"
+                    val argsText = fn?.optString("arguments")
+                        ?: "{}"
+                    val args = try { JSONObject(argsText) }
+                        catch (e: Exception) { JSONObject() }
+                    pending.add(AIPendingTool(
+                        callId = callId, tool = toolName,
+                        detail = toolDetail(toolName, args),
+                        argsJson = argsText, state = "pending",
+                        mutating = toolIsMutating(toolName, args)))
+                }
+                updateCheckpoint {
+                    it.cpPhase = "tool"
+                    it.cpPending = pending
+                    it.cpError = ""
+                }
+                runPendingTools()
+            }
+            val text = "Berhenti: batas 25 langkah alat " +
+                "tercapai. Hasil tool tersimpan; ketuk " +
+                "Lanjutkan untuk meneruskan dari langkah " +
+                "terakhir."
+            updateCheckpoint {
+                it.cpStatus = "interrupted"
+                it.cpPhase = "model"
+                it.cpError = text
+            }
+            items.add(AIItem(kind = "error", text = text))
+        } catch (e: CancellationException) {
+            updateCheckpoint {
+                if (it.cpStatus.isNotEmpty()) {
+                    it.cpStatus = "interrupted"
+                    for (pt in it.cpPending) {
+                        if (pt.state == "running") {
+                            pt.state = "unknown"
+                        }
+                    }
+                    if (it.cpError.isEmpty()) {
+                        it.cpError = "Dihentikan di langkah " +
+                            "${it.cpStep}. Checkpoint tersimpan."
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            // Request model gagal tanpa usage: dicatat tidak
+            // dilaporkan sekali, token tidak ditebak.
+            val next = usage.copyOf()
+            val nextAll = allUsage.copyOf()
+            next[6] += 1; nextAll[6] += 1
+            usage = next
+            session.usage = next.copyOf()
+            allUsage = nextAll
+            settings.saveUsage(nextAll)
+            val step = session.cpStep
+            val text = if (isNetworkError(e)) {
+                "Koneksi terputus di langkah $step. Hasil " +
+                    "tool sebelumnya tersimpan dan tidak " +
+                    "dijalankan ulang. Ketuk Lanjutkan untuk " +
+                    "mengulang request model terakhir saja."
+            } else {
+                "Request model gagal di langkah $step: " +
+                    "${e.message}. Hasil tool sebelumnya " +
+                    "tersimpan. Ketuk Lanjutkan untuk " +
+                    "mengulang request model terakhir saja."
+            }
+            updateCheckpoint {
+                it.cpStatus = "interrupted"
+                it.cpPhase = "model"
+                it.cpError = text
+            }
+            items.add(AIItem(kind = "error", text = text))
+        } finally {
+            thinking = false
+            streamingText = ""
+            streamingReasoning = ""
+            liveTool = null
+            liveState = ""
+            approval = null
+            rerunConfirm = null
+            persist()
+        }
+    }
 
+
+
+    // Lanjutkan dari checkpoint: hanya request model terakhir /
+    // tool belum selesai, history tidak dipotong.
+    fun resumeAgent() {
+        if (running || session.cpStatus.isEmpty()) return
+        if (items.lastOrNull()?.kind == "error") {
+            items.removeAt(items.size - 1)
+        }
+        persist()
+        launchAgentLoop()
+    }
+
+    // Retry per kartu tool gagal/terputus: tool + argumen sama,
+    // TANPA request model (nol token). Hasil menggantikan kartu
+    // + entri history. Loop terputus menunggu tool ini -> lanjut
+    // otomatis sesudah berhasil; chat selesai -> kartu saja +
+    // banner Lanjutkan. Tap manual = konfirmasi mutasi.
+    fun retryTool(itemId: String) {
+        if (running || AIChatRuntime.loopActiveState.value) return
+        val idx = items.indexOfFirst {
+            it.id == itemId && it.kind == "tool" &&
+                (it.state == "failed" || it.state == "cancelled")
+        }
+        if (idx < 0) return
+        val old = items[idx]
+        val args = try { JSONObject(old.argsJson) }
+            catch (e: Exception) { JSONObject() }
+        val detail = if (old.tool == "save_file" ||
+            old.tool == "save_script"
+        ) {
+            toolDetail(old.tool, args)
+        } else {
+            old.script
+        }
+        val callId = old.callId.ifEmpty {
+            UUID.randomUUID().toString()
+        }
+        val item = old.copy(callId = callId,
+            retryCount = old.retryCount + 1)
+        items[idx] = item
+        persist()
+        ensureNotificationPermission()
+        AIChatService.start(context)
+        AIChatRuntime.loopActiveState.value = true
+        job = scope.launch {
+            try {
+                val wasWaitingTool =
+                    session.cpStatus == "interrupted" &&
+                        session.cpPhase == "tool"
+                thinking = true
+                val result = executeTool(
+                    old.tool, detail, args, callId,
+                    old.argsJson, bypassApproval = true,
+                    existing = item)
+                val i = items.indexOfFirst { it.id == itemId }
+                if (i >= 0) items[i] = result
+                upsertToolHistory(callId,
+                    result.output.ifEmpty { "(tidak ada output)" })
+                updateCheckpoint {
+                    it.cpPending.removeAll { pt ->
+                        pt.callId == callId
+                    }
+                }
+                thinking = false
+                when {
+                    result.state == "done" && wasWaitingTool &&
+                        session.cpPending.isEmpty() ->
+                        launchAgentLoopBody()
+                    result.state == "done" -> updateCheckpoint {
+                        it.cpStatus = "interrupted"
+                        it.cpPhase = if (it.cpPending.isEmpty()) {
+                            "model"
+                        } else {
+                            "tool"
+                        }
+                        it.cpError = "Hasil tool diperbarui " +
+                            "(retry ${result.retryCount}). Ketuk " +
+                            "Lanjutkan untuk mengirim hasil " +
+                            "terbaru ke model."
+                    }
+                    else -> updateCheckpoint {
+                        it.cpStatus = "interrupted"
+                        it.cpPhase = "tool"
+                        it.cpError = "Retry tool gagal lagi. " +
+                            "Ketuk Retry di kartu untuk mencoba " +
+                            "lagi tanpa token model, atau " +
+                            "Lanjutkan untuk mengirim hasil " +
+                            "gagal ini ke model."
+                    }
+                }
+            } catch (e: CancellationException) {
+                updateCheckpoint {
+                    if (it.cpStatus.isNotEmpty()) {
+                        it.cpStatus = "interrupted"
+                    }
+                }
+            } finally {
+                thinking = false
+                liveTool = null
+                liveState = ""
+                AIChatRuntime.loopActiveState.value = false
+                persist()
+                AIChatService.stop(context)
+            }
+        }
+    }
 
     // Buat ulang jawaban AI terakhir: buang item sesudah pesan
     // user terakhir dan potong history API sampai pesan user
@@ -1537,6 +2431,9 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                 session.history.removeAt(session.history.size - 1)
             }
         }
+        session.cpStatus = ""
+        session.cpPending.clear()
+        session.cpError = ""
         persist()
         launchAgentLoop()
     }
@@ -1562,6 +2459,9 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
     // dipotong sampai entri user itu. editedText mengganti teks
     // item + content history (bagian gambar lampiran dipertahankan).
     fun truncateToUser(userIndex: Int, editedText: String?) {
+        session.cpStatus = ""
+        session.cpPending.clear()
+        session.cpError = ""
         if (editedText != null) {
             items[userIndex] = items[userIndex].copy(text = editedText)
         }
@@ -1650,6 +2550,12 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
     // sebelum error itu yang dikirim ulang.
     fun retryError(id: String) {
         if (running || uploading) return
+        // Ada checkpoint: Lanjutkan dari langkah terakhir,
+        // prompt tidak dikirim ulang dari awal.
+        if (session.cpStatus.isNotEmpty()) {
+            resumeAgent()
+            return
+        }
         val e = items.indexOfFirst {
             it.id == id && it.kind == "error"
         }
@@ -1769,6 +2675,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         }
     }
 
+    AIChatRuntime.stopHook = { stopAgent() }
     val darkTheme = isSystemInDarkTheme()
     MaterialTheme(colorScheme = if (darkTheme) darkColorScheme(
         primary = Color(0xFF6FB1F0),
@@ -1945,6 +2852,15 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.BarChart, MJRAccent.Purple) },
                         { regenerate() }
                     } else null,
                     onRetry = retry,
+                    retryLabel = if (session.cpStatus
+                        .isNotEmpty()
+                    ) "Lanjutkan" else "Coba lagi",
+                    onToolRetry = if (item.kind == "tool" &&
+                        !running
+                    ) {
+                        { retryTool(item.id) }
+                    } else null,
+                    store = store,
                     onEdit = edit,
                     showEditIcon = item.kind == "user" &&
                         idx == lastUser && !running,
@@ -1959,7 +2875,7 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.BarChart, MJRAccent.Purple) },
                 item(key = "streaming") { AIMarkdownView(streamingText) }
             }
             liveTool?.let { live ->
-                item(key = "live") { AIToolCard(live, liveState) }
+                item(key = "live") { AIToolCard(live, liveState, null, store) }
             }
             if (thinking && streamingText.isEmpty() &&
                 streamingReasoning.isEmpty()) {
@@ -1986,6 +2902,53 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.BarChart, MJRAccent.Purple) },
                 }
             }
             item(key = "bottom") { Spacer(Modifier.height(1.dp)) }
+        }
+        // Banner checkpoint: berjalan di background (foreground
+        // service) atau terputus + Lanjutkan dari langkah
+        // terakhir, hasil tool tersimpan.
+        if (running) {
+            Row(
+                Modifier.fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(14.dp),
+                    strokeWidth = 2.dp)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "Berjalan di background — aman pindah " +
+                        "layar/tab, notifikasi tampil selama " +
+                        "generasi. Checkpoint tersimpan tiap " +
+                        "langkah.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme
+                        .onSurfaceVariant)
+            }
+        } else if (session.cpStatus == "interrupted") {
+            Row(
+                Modifier.fillMaxWidth()
+                    .background(Color(0xFFFF9800).copy(alpha = 0.12f))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Outlined.PauseCircle,
+                    contentDescription = null,
+                    tint = Color(0xFFFB8C00),
+                    modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    session.cpError.ifEmpty {
+                        "Terputus di langkah ${session.cpStep}. " +
+                            "Hasil tool tersimpan."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1f))
+                Spacer(Modifier.width(8.dp))
+                Button(onClick = { resumeAgent() }) {
+                    Text("Lanjutkan")
+                }
+            }
         }
         // Composer
         Surface(
@@ -2216,11 +3179,7 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.Dns, MJRAccent.Teal) },
                         accent = MJRAccent.Purple) { dialog = "usage" }
                     }
                     if (running) {
-                        IconButton(onClick = {
-                            approval?.third?.complete(false)
-                            browser.cancel()
-                            job?.cancel()
-                        }) {
+                        IconButton(onClick = { stopAgent() }) {
                             Icon(
                                 Icons.Filled.Stop,
                                 contentDescription = "Stop",
@@ -2289,6 +3248,8 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.Dns, MJRAccent.Teal) },
                 "directadmin_action" -> "DirectAdmin action?"
                 "plesk_action" -> "Plesk action?"
                 "cloudflare_action" -> "Cloudflare action?"
+                "save_file" -> "Simpan file ke Files?"
+                "save_script" -> "Simpan ke menu Script?"
                 else -> "Run this command?"
                     })
                 }
@@ -2310,10 +3271,16 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.Dns, MJRAccent.Teal) },
                             MJRAccent.Teal,
                             size = 15
                         )
-                        Text(if (toolName.startsWith("web_") ||
-                                toolName == "browser_action")
-                                "Browser (dari HP)"
-                            else server?.name ?: "-",
+                        Text(when {
+                                toolName.startsWith("web_") ||
+                                    toolName == "browser_action" ->
+                                    "Browser (dari HP)"
+                                toolName == "save_file" ->
+                                    "Files (di HP)"
+                                toolName == "save_script" ->
+                                    "Menu Script"
+                                else -> server?.name ?: "-"
+                            },
                             fontWeight = FontWeight.Bold)
                     }
                     Spacer(Modifier.height(8.dp))
@@ -2371,6 +3338,33 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.Dns, MJRAccent.Teal) },
                     )
                     Spacer(Modifier.width(6.dp))
                     Text("Cancel")
+                }
+            }
+        )
+    }
+
+    rerunConfirm?.let { (detail, deferred) ->
+        AlertDialog(
+            onDismissRequest = { deferred.complete(false) },
+            title = { Text("Jalankan ulang tool yang terputus?") },
+            text = {
+                Text(
+                    "Tool ini terputus di tengah, hasilnya " +
+                        "tidak diketahui dan bisa mengubah " +
+                        "server.\n\n" + detail,
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.bodySmall)
+            },
+            confirmButton = {
+                Button(onClick = { deferred.complete(true) }) {
+                    Text("Jalankan ulang")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { deferred.complete(false) }
+                ) {
+                    Text("Jangan jalankan ulang")
                 }
             }
         )
@@ -2632,6 +3626,9 @@ private fun AIItemRow(item: AIItem,
                       onReaction: (String) -> Unit = {},
                       onRegenerate: (() -> Unit)? = null,
                       onRetry: (() -> Unit)? = null,
+                      retryLabel: String = "Coba lagi",
+                      onToolRetry: (() -> Unit)? = null,
+                      store: AppStore? = null,
                       onEdit: (() -> Unit)? = null,
                       showEditIcon: Boolean = false,
                       actionsEnabled: Boolean = true) {
@@ -2757,7 +3754,7 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.Delete, MJRAccent.Red) },
                 }
             }
         }
-        "tool" -> AIToolCard(item, "")
+        "tool" -> AIToolCard(item, "", onToolRetry, store)
         "reasoning" -> AIReasoningView(item.text, item.duration,
             live = false)
         "error" -> Surface(shape = RoundedCornerShape(14.dp),
@@ -2788,7 +3785,7 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.Delete, MJRAccent.Red) },
                                     contentDescription = null,
                                     modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Coba lagi")
+                                Text(retryLabel)
                             }
                         }
                         if (onEdit != null) {
@@ -2915,12 +3912,41 @@ object AISpeaker {
 // like/dislike, speaker, bagikan, titik 3 (reaksi emoji, buat
 // ulang, salin markdown, ekspor .md).
 @Composable
+// Nama usulan simpan jawaban: slug heading pertama, else
+// jawaban-ai.md.
+fun aiAnswerFileName(text: String): String {
+    for (line in text.lines()) {
+        val trimmed = line.trim()
+        if (!trimmed.startsWith("#")) continue
+        val slug = trimmed.trimStart('#', ' ').lowercase()
+            .split(Regex("[^a-z0-9]+"))
+            .filter { it.isNotEmpty() }
+            .joinToString("-")
+        if (slug.isNotEmpty()) return slug.take(48) + ".md"
+        break
+    }
+    return "jawaban-ai.md"
+}
+
 private fun AIAssistantActionBar(
     item: AIItem,
     onFeedback: (String) -> Unit,
     onReaction: (String) -> Unit,
     onRegenerate: (() -> Unit)?
 ) {
+    val saveAnswerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/markdown")
+    ) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.openOutputStream(uri)
+                    ?.use {
+                        it.write(item.text
+                            .toByteArray(Charsets.UTF_8))
+                    }
+            } catch (e: Exception) { }
+        }
+    }
     val context = LocalContext.current
     var copied by remember(item.id) { mutableStateOf(false) }
     var menuOpen by remember(item.id) { mutableStateOf(false) }
@@ -3046,6 +4072,14 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.ContentCopy, MJRAccent.Gray) },
                         copyText()
                     })
                 DropdownMenuItem(
+leadingIcon = { MJRPlainIcon(Icons.Outlined.Download, MJRAccent.Green) },
+                    text = { Text("Simpan ke Files (.md)") },
+                    onClick = {
+                        menuOpen = false
+                        saveAnswerLauncher.launch(
+                            aiAnswerFileName(item.text))
+                    })
+                DropdownMenuItem(
 leadingIcon = { MJRPlainIcon(Icons.Outlined.IosShare, MJRAccent.Indigo) },
                     text = { Text("Ekspor .md") },
                     onClick = {
@@ -3157,17 +4191,41 @@ private fun AIReasoningView(text: String, duration: Double,
 // (script + output lengkap), tap lagi lipat ke mini. Mode gelap:
 // kartu sedikit lebih terang dari latar chat + tepi lebih terang.
 @Composable
-private fun AIToolCard(item: AIItem, liveState: String) {
+private fun AIToolCard(
+    item: AIItem, liveState: String,
+    onRetry: (() -> Unit)? = null,
+    store: AppStore? = null
+) {
     var expanded by remember(item.id) { mutableStateOf(false) }
     var copied by remember(item.id) { mutableStateOf(false) }
+    var editingScript by remember(item.id) {
+        mutableStateOf<SavedScript?>(null)
+    }
+    var runningScript by remember(item.id) {
+        mutableStateOf<SavedScript?>(null)
+    }
     val context = LocalContext.current
     val dark = isSystemInDarkTheme()
     val status = when {
         liveState == "waiting" -> "waiting"
         liveState == "running" -> "running"
         item.state == "cancelled" -> "cancelled"
-        item.state == "failed" ->
-            String.format("gagal · %.1fs", item.duration)
+        item.state == "failed" -> {
+            val kind = when (item.failureKind) {
+                "network" -> "terputus"
+                "exit" -> "exit gagal"
+                else -> "gagal"
+            }
+            var text = String.format(
+                "%s · %.1fs", kind, item.duration)
+            if (item.retryCount > 0) {
+                text += " · retry ${item.retryCount}"
+            }
+            text
+        }
+        item.retryCount > 0 ->
+            String.format("%.1fs · retry %d",
+                item.duration, item.retryCount)
         else -> String.format("%.1fs", item.duration)
     }
     val statusColor = when {
@@ -3185,6 +4243,8 @@ private fun AIToolCard(item: AIItem, liveState: String) {
         "directadmin_action" -> "DirectAdmin"
         "plesk_action" -> "Plesk"
         "cloudflare_action" -> "Cloudflare"
+        "save_file" -> "Simpan file"
+        "save_script" -> "Simpan script"
         else -> "Run script"
     }
     val detailLabel = when (item.tool) {
@@ -3192,6 +4252,7 @@ private fun AIToolCard(item: AIItem, liveState: String) {
         "web_fetch" -> "URL"
         "browser_action", "cpanel_action", "directadmin_action",
         "plesk_action", "cloudflare_action" -> "Aksi"
+        "save_file" -> "File"
         else -> "Script"
     }
     val lines = if (item.output.isEmpty()) 0
@@ -3321,6 +4382,118 @@ private fun AIToolCard(item: AIItem, liveState: String) {
                     contentDescription = null,
                     tint = Color.White.copy(alpha = 0.65f),
                     modifier = Modifier.size(18.dp))
+                if (liveState.isEmpty() &&
+                    (item.state == "failed" ||
+                        item.state == "cancelled") &&
+                    onRetry != null
+                ) {
+                    TextButton(
+                        contentPadding = PaddingValues(
+                            horizontal = 4.dp, vertical = 0.dp),
+                        onClick = onRetry
+                    ) {
+                        Icon(Icons.Outlined.Refresh,
+                            contentDescription = null,
+                            tint = Color(0xFFFF9800),
+                            modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Retry", color = Color(0xFFFF9800),
+                            fontWeight = FontWeight.SemiBold,
+                            style = MaterialTheme.typography
+                                .bodySmall)
+                    }
+                }
+                if (liveState.isEmpty() &&
+                    item.savedPath.isNotEmpty()
+                ) {
+                    TextButton(
+                        contentPadding = PaddingValues(
+                            horizontal = 4.dp, vertical = 0.dp),
+                        onClick = {
+                            try {
+                                val uri = Uri.parse(item.savedPath)
+                                val view = Intent(
+                                    Intent.ACTION_VIEW).apply {
+                                    setDataAndType(uri,
+                                        context.contentResolver
+                                            .getType(uri)
+                                            ?: "text/plain")
+                                    addFlags(Intent
+                                        .FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(view)
+                            } catch (e: Exception) { }
+                        }
+                    ) {
+                        Text("Buka", color = Color.White,
+                            fontWeight = FontWeight.SemiBold,
+                            style = MaterialTheme.typography
+                                .bodySmall)
+                    }
+                    TextButton(
+                        contentPadding = PaddingValues(
+                            horizontal = 4.dp, vertical = 0.dp),
+                        onClick = {
+                            try {
+                                val uri = Uri.parse(item.savedPath)
+                                val send = Intent(
+                                    Intent.ACTION_SEND).apply {
+                                    type = context.contentResolver
+                                        .getType(uri)
+                                        ?: "text/plain"
+                                    putExtra(Intent.EXTRA_STREAM,
+                                        uri)
+                                    addFlags(Intent
+                                        .FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(
+                                    Intent.createChooser(
+                                        send, "Bagikan file"))
+                            } catch (e: Exception) { }
+                        }
+                    ) {
+                        Text("Bagikan", color = Color.White,
+                            fontWeight = FontWeight.SemiBold,
+                            style = MaterialTheme.typography
+                                .bodySmall)
+                    }
+                }
+                if (liveState.isEmpty() &&
+                    item.savedScriptId.isNotEmpty() &&
+                    store != null
+                ) {
+                    TextButton(
+                        contentPadding = PaddingValues(
+                            horizontal = 4.dp, vertical = 0.dp),
+                        onClick = {
+                            editingScript = store.scripts
+                                .firstOrNull {
+                                    it.id == item.savedScriptId
+                                }
+                        }
+                    ) {
+                        Text("Buka di Script", color = Color.White,
+                            fontWeight = FontWeight.SemiBold,
+                            style = MaterialTheme.typography
+                                .bodySmall)
+                    }
+                    TextButton(
+                        contentPadding = PaddingValues(
+                            horizontal = 4.dp, vertical = 0.dp),
+                        onClick = {
+                            // Run hanya membuka sheet Set & Run.
+                            runningScript = store.scripts
+                                .firstOrNull {
+                                    it.id == item.savedScriptId
+                                }
+                        }
+                    ) {
+                        Text("Run", color = Color(0xFF66BB6A),
+                            fontWeight = FontWeight.SemiBold,
+                            style = MaterialTheme.typography
+                                .bodySmall)
+                    }
+                }
                 Spacer(Modifier.width(8.dp))
                 TextButton(contentPadding = PaddingValues(
                     horizontal = 4.dp, vertical = 0.dp), onClick = {
@@ -3341,6 +4514,49 @@ private fun AIToolCard(item: AIItem, liveState: String) {
                         color = Color.White,
                         fontWeight = FontWeight.SemiBold,
                         style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+    }
+    editingScript?.let { script ->
+        Dialog(
+            onDismissRequest = { editingScript = null },
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false)
+        ) {
+            Surface(Modifier.fillMaxSize()) {
+                ScriptEditorScreen(
+                    initial = script, isNew = false,
+                    searchProfiles = store?.profiles ?: emptyList(),
+                    onBack = { editingScript = null },
+                    onSave = { saved ->
+                        if (store != null) {
+                            val i = store.scripts.indexOfFirst {
+                                it.id == saved.id
+                            }
+                            if (i >= 0) {
+                                store.scripts[i] = saved
+                            } else {
+                                store.scripts.add(saved)
+                            }
+                            store.saveScripts()
+                        }
+                        editingScript = null
+                    })
+            }
+        }
+    }
+    runningScript?.let { script ->
+        if (store != null) {
+            Dialog(
+                onDismissRequest = { runningScript = null },
+                properties = DialogProperties(
+                    usePlatformDefaultWidth = false)
+            ) {
+                Surface(Modifier.fillMaxSize()) {
+                    ScriptRunScreen(store, script) {
+                        runningScript = null
+                    }
                 }
             }
         }
