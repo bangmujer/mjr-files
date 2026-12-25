@@ -39,6 +39,141 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
+      # proot + loader arm64 dibuild dari source resmi termux/proot
+      # (pin versi + SHA-256 source di bawah, sama dengan recipe
+      # termux-packages) dengan talloc statis single-file. Hasilnya
+      # libproot.so + libproot-loader.so (+loader32 bila Makefile
+      # membangunnya) di jniLibs/arm64-v8a; binary TIDAK di-commit
+      # ke repo (.gitignore), CI yang generate tiap build. Runtime
+      # EmbeddedTermux.kt mengeksekusi keduanya dari
+      # nativeLibraryDir (legacy packaging + extractNativeLibs)
+      # dan mengoper loader lewat env PROOT_LOADER, jadi
+      # PROOT_UNBUNDLE_LOADER sengaja tidak diset: loader tertanam
+      # hasil wrap Makefile tetap ada sebagai fallback, env menang.
+      # Flag lewat environment, BUKAN argumen make: assignment
+      # command-line menimpa `LDFLAGS += -ltalloc` di GNUmakefile
+      # proot, sedangkan env di-append Makefile seperti mestinya.
+      - name: Build proot + loader (arm64)
+        run: |
+          set -euo pipefail
+          NDK_VERSION="27.2.12479018"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          TOOLCHAIN="$SDK_ROOT/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64"
+          CC_BIN="$TOOLCHAIN/bin/aarch64-linux-android26-clang"
+          if [ ! -x "$CC_BIN" ]; then
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+            if [ ! -x "$SDKMANAGER" ]; then
+              echo "::error::sdkmanager tidak ada di $SDKMANAGER; NDK $NDK_VERSION tidak bisa dipasang."
+              exit 1
+            fi
+            yes | "$SDKMANAGER" --licenses >/dev/null || true
+            "$SDKMANAGER" "ndk;$NDK_VERSION"
+          fi
+          test -x "$CC_BIN"
+          for tool in curl unzip tar sha256sum readelf make; do
+            command -v "$tool" >/dev/null || { echo "::error::$tool tidak ada di runner."; exit 1; }
+          done
+          BUILD_DIR="$(mktemp -d)"
+          echo "proot build dir: $BUILD_DIR (NDK $NDK_VERSION)"
+          curl -fL --retry 3 -o "$BUILD_DIR/proot.zip" \
+            https://github.com/termux/proot/archive/v5.1.107.105.zip
+          echo "d41ccba799f2998b19f13b89cf1bcc756cdd1f264f8d74f41fbf6bcf77990971  $BUILD_DIR/proot.zip" | sha256sum -c -
+          curl -fL --retry 3 -o "$BUILD_DIR/talloc.tar.gz" \
+            https://www.samba.org/ftp/talloc/talloc-2.4.2.tar.gz
+          echo "85ecf9e465e20f98f9950a52e9a411e14320bc555fa257d87697b7e7a9b1d8a6  $BUILD_DIR/talloc.tar.gz" | sha256sum -c -
+          unzip -q "$BUILD_DIR/proot.zip" -d "$BUILD_DIR"
+          tar -xzf "$BUILD_DIR/talloc.tar.gz" -C "$BUILD_DIR"
+          # talloc 2.4.2 single-file statis: talloc.c + shim
+          # replace.h minimal (tanpa waf/configure Samba).
+          TALLOC_BUILD="$BUILD_DIR/talloc-build"
+          mkdir -p "$TALLOC_BUILD"
+          cp "$BUILD_DIR/talloc-2.4.2/talloc.c" "$BUILD_DIR/talloc-2.4.2/talloc.h" "$TALLOC_BUILD/"
+          cat > "$TALLOC_BUILD/replace.h" <<'REPLACE_H'
+          #ifndef REPLACE_H
+          #define REPLACE_H
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <stdarg.h>
+          #include <stdbool.h>
+          #include <stdint.h>
+          #include <unistd.h>
+          #include <errno.h>
+          #include <limits.h>
+          #include <sys/types.h>
+          #define HAVE_STDARG_H 1
+          #define HAVE_VA_COPY 1
+          #define HAVE_UNISTD_H 1
+          #define HAVE_INTPTR_T 1
+          #define HAVE_SYS_AUXV_H 1
+          #define HAVE_GETAUXVAL 1
+          #define HAVE_CONSTRUCTOR_ATTRIBUTE 1
+          #define TALLOC_BUILD_VERSION_MAJOR 2
+          #define TALLOC_BUILD_VERSION_MINOR 4
+          #define TALLOC_BUILD_VERSION_RELEASE 2
+          #define VALGRIND_MAKE_MEM_NOACCESS(a,b) ((void)0)
+          #define VALGRIND_MAKE_MEM_UNDEFINED(a,b) ((void)0)
+          #define VALGRIND_MAKE_MEM_DEFINED(a,b) ((void)0)
+          #ifndef ZERO_STRUCT
+          #define ZERO_STRUCT(x) memset(&(x), 0, sizeof(x))
+          #endif
+          #ifndef discard_const
+          #define discard_const(ptr) ((void *)((intptr_t)(ptr)))
+          #endif
+          #ifndef MIN
+          #define MIN(a,b) ((a) < (b) ? (a) : (b))
+          #endif
+          #ifndef MAX
+          #define MAX(a,b) ((a) > (b) ? (a) : (b))
+          #endif
+          #endif
+          REPLACE_H
+          "$CC_BIN" -O2 -fPIE -I"$TALLOC_BUILD" -c "$TALLOC_BUILD/talloc.c" -o "$TALLOC_BUILD/talloc.o"
+          "$TOOLCHAIN/bin/llvm-ar" rcs "$BUILD_DIR/libtalloc.a" "$TALLOC_BUILD/talloc.o"
+          cp "$BUILD_DIR/talloc-2.4.2/talloc.h" "$BUILD_DIR/talloc.h"
+          # proot in-tree. OBJCOPY/OBJDUMP/STRIP wajib llvm NDK:
+          # binutils host x86_64 tidak bisa output elf64-littleaarch64
+          # untuk wrap loader. readelf host (loader-info) bisa baca
+          # ELF aarch64 apa adanya.
+          export CPPFLAGS="-D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -I. -DARG_MAX=131072 -DVERSION=\"5.1.107.105\" -I$BUILD_DIR"
+          export CFLAGS="-O2 -fPIE"
+          export LDFLAGS="-pie -Wl,-z,noexecstack -Wl,-z,max-page-size=16384 -L$BUILD_DIR"
+          make -C "$BUILD_DIR/proot-5.1.107.105/src" -j"$(nproc)" V=1 \
+            CC="$CC_BIN" \
+            STRIP="$TOOLCHAIN/bin/llvm-strip" \
+            OBJCOPY="$TOOLCHAIN/bin/llvm-objcopy" \
+            OBJDUMP="$TOOLCHAIN/bin/llvm-objdump"
+          JNILIBS="app/src/main/jniLibs/arm64-v8a"
+          mkdir -p "$JNILIBS"
+          for pair in "proot libproot.so" "loader/loader libproot-loader.so"; do
+            set -- $pair
+            SRC="$BUILD_DIR/proot-5.1.107.105/src/$1"
+            if [ ! -s "$SRC" ]; then
+              echo "::error::Hasil build proot hilang/kosong: $SRC"
+              exit 1
+            fi
+            cp "$SRC" "$JNILIBS/$2"
+          done
+          if [ -s "$BUILD_DIR/proot-5.1.107.105/src/loader/loader-m32" ]; then
+            cp "$BUILD_DIR/proot-5.1.107.105/src/loader/loader-m32" "$JNILIBS/libproot-loader32.so"
+          else
+            echo "::warning::loader-m32 tidak dibangun Makefile; libproot-loader32.so dilewati (opsional, guest 32-bit tidak jalan)."
+          fi
+          "$TOOLCHAIN/bin/llvm-strip" "$JNILIBS"/libproot*.so
+          for lib in libproot.so libproot-loader.so; do
+            "$TOOLCHAIN/bin/llvm-readelf" -h "$JNILIBS/$lib" | grep -q "Machine:.*AArch64" || {
+              echo "::error::$lib bukan ELF AArch64."
+              "$TOOLCHAIN/bin/llvm-readelf" -h "$JNILIBS/$lib" || true
+              exit 1
+            }
+          done
+          if [ -f "$JNILIBS/libproot-loader32.so" ]; then
+            "$TOOLCHAIN/bin/llvm-readelf" -h "$JNILIBS/libproot-loader32.so" | grep -q "Machine:.*ARM" || {
+              echo "::error::libproot-loader32.so bukan ELF ARM 32-bit."
+              exit 1
+            }
+          fi
+          ls -l "$JNILIBS"
       # CATATAN: belum ada signingConfig di gradle, jadi APK release
       # ini unsigned (app-release-unsigned.apk) dan tidak bisa
       # dipasang langsung di Android. Perlu keystore lewat secret
@@ -60,6 +195,17 @@ jobs:
           assert any(n.startswith("classes") and n.endswith(".dex") for n in names), "tidak ada classes*.dex"
           assert "AndroidManifest.xml" in names, "tidak ada AndroidManifest.xml"
           assert "resources.arsc" in names, "tidak ada resources.arsc"
+          # Mode Termux Tertanam mati tanpa executable proot+loader
+          # di nativeLibraryDir; APK tanpa keduanya tidak boleh rilis.
+          for lib in ("lib/arm64-v8a/libproot.so",
+                      "lib/arm64-v8a/libproot-loader.so"):
+              assert lib in names, f"tidak ada {lib} di APK"
+              info = z.getinfo(lib)
+              assert info.file_size > 0, f"{lib} kosong di APK"
+              print(lib, info.file_size, "byte")
+          loader32 = "lib/arm64-v8a/libproot-loader32.so"
+          print(loader32, z.getinfo(loader32).file_size, "byte"
+                if loader32 in names else "tidak ada (opsional)")
           print("APK ok", len(names), "entri")
           PY
           cp "$APK" ../MJR-Files.apk
