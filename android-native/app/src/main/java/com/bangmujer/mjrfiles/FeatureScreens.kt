@@ -5264,6 +5264,16 @@ private fun ScriptEditorScreen(
     var editorIsFolder by remember(initial.id) {
         mutableStateOf(initial.isFolder)
     }
+    // Dideklarasikan di blok state: pickTarget/finishTargetSearch/
+    // LaunchedEffect di bawah memakainya, dan deklarasi lokal Kotlin
+    // harus mendahului pemakaian (CI #336 unresolved reference).
+    val folderFiles = remember(initial.id) {
+        mutableStateListOf<ScriptFile>().apply {
+            addAll(initial.folderFiles)
+        }
+    }
+
+    fun editorIsFileScript(): Boolean = editorFileName.isNotEmpty()
     val editorScope = rememberCoroutineScope()
     val editorContext = LocalContext.current
     var pendingImport by remember(initial.id) {
@@ -5512,12 +5522,7 @@ private fun ScriptEditorScreen(
         }
     }
 
-    val folderFiles = remember(initial.id) {
-        mutableStateListOf<ScriptFile>().apply { addAll(initial.folderFiles) }
-    }
     var editingFileIndex by remember(initial.id) { mutableStateOf<Int?>(null) }
-
-    fun editorIsFileScript(): Boolean = editorFileName.isNotEmpty()
 
     fun editorIsEmpty(): Boolean =
         folderFiles.isEmpty() &&
@@ -5532,6 +5537,9 @@ private fun ScriptEditorScreen(
             name = parsed.suggestedName
         }
         editorIsFolder = false
+        // Konversi jenis: isi folder lama tidak boleh tertinggal,
+        // editorIsEmpty/validasi harus mengikuti jenis baru.
+        folderFiles.clear()
         when (parsed.kind) {
             ScriptImportKind.MARKDOWN -> {
                 code = ""
