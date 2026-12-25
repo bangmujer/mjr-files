@@ -3472,7 +3472,7 @@ struct SettingsView: View {
                              + "dan AI Chat dalam satu app.")
                             .multilineTextAlignment(.center)
                             .foregroundStyle(.secondary)
-                        Text("Versi 0.3.70")
+                        Text("Versi 0.3.71")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Text("Mode Alpine memakai core emulator "
