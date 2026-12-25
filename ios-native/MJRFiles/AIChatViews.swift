@@ -46,6 +46,110 @@ struct AIItem: Identifiable, Codable, Equatable {
     var savedPath: String? = nil
     // save_script: id script di menu Script untuk Buka/Run.
     var savedScriptId: String? = nil
+    // Multi Agent: label segmen "Perencana · model" /
+    // "Eksekutor · model" / "Reviewer · model". Opsional
+    // supaya sesi lama tetap terbaca; nil = chat satu model.
+    var roleLabel: String? = nil
+}
+
+// Satu peran Multi Agent. provider kosong = ikut provider+
+// model chat saat ini (default semua peran); provider terisi =
+// provider tersimpan itu dengan model-nya sendiri (model
+// kosong = model tersimpan provider tersebut). Key tetap per
+// provider di Keychain, tidak pernah ditampilkan.
+struct AIRoleConfig: Codable, Equatable {
+    var provider: String = ""
+    var model: String = ""
+    var enabled: Bool = true
+
+    enum CodingKeys: String, CodingKey {
+        case provider, model, enabled
+    }
+}
+
+extension AIRoleConfig {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        provider = try c.decodeIfPresent(String.self,
+                                         forKey: .provider) ?? ""
+        model = try c.decodeIfPresent(String.self,
+                                      forKey: .model) ?? ""
+        enabled = try c.decodeIfPresent(Bool.self,
+                                        forKey: .enabled) ?? true
+    }
+}
+
+// Konfigurasi Multi Agent per chat. Eksekutor wajib aktif
+// (enabled-nya diabaikan/dipaksa true saat disimpan).
+struct AIMultiAgentConfig: Codable, Equatable {
+    var enabled: Bool = false
+    var planner = AIRoleConfig()
+    var executor = AIRoleConfig()
+    var reviewer = AIRoleConfig()
+
+    enum CodingKeys: String, CodingKey {
+        case enabled, planner, executor, reviewer
+    }
+}
+
+extension AIMultiAgentConfig {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self,
+                                        forKey: .enabled) ?? false
+        planner = try c.decodeIfPresent(AIRoleConfig.self,
+                                        forKey: .planner)
+            ?? AIRoleConfig()
+        executor = try c.decodeIfPresent(AIRoleConfig.self,
+                                         forKey: .executor)
+            ?? AIRoleConfig()
+        reviewer = try c.decodeIfPresent(AIRoleConfig.self,
+                                         forKey: .reviewer)
+            ?? AIRoleConfig()
+    }
+}
+
+// Usage server per peran+provider+model (Multi Agent).
+// Hanya angka usage resmi server; request tanpa usage masuk
+// unreported, token tidak ditebak.
+struct AIRoleUsage: Codable, Equatable, Identifiable {
+    var role: String = ""       // Perencana | Eksekutor | Reviewer
+    var provider: String = ""   // nama provider tampil
+    var model: String = ""
+    var total: Int = 0
+    var input: Int = 0
+    var cached: Int = 0
+    var output: Int = 0
+    var requests: Int = 0
+    var unreported: Int = 0
+
+    var id: String { role + "|" + provider + "|" + model }
+
+    enum CodingKeys: String, CodingKey {
+        case role, provider, model, total, input, cached
+        case output, requests, unreported
+    }
+}
+
+extension AIRoleUsage {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        role = try c.decodeIfPresent(String.self, forKey: .role) ?? ""
+        provider = try c.decodeIfPresent(String.self,
+                                         forKey: .provider) ?? ""
+        model = try c.decodeIfPresent(String.self,
+                                      forKey: .model) ?? ""
+        total = try c.decodeIfPresent(Int.self, forKey: .total) ?? 0
+        input = try c.decodeIfPresent(Int.self, forKey: .input) ?? 0
+        cached = try c.decodeIfPresent(Int.self,
+                                       forKey: .cached) ?? 0
+        output = try c.decodeIfPresent(Int.self,
+                                       forKey: .output) ?? 0
+        requests = try c.decodeIfPresent(Int.self,
+                                         forKey: .requests) ?? 0
+        unreported = try c.decodeIfPresent(Int.self,
+                                           forKey: .unreported) ?? 0
+    }
 }
 
 // Tool yang sudah diminta model tapi hasil akhirnya belum masuk
@@ -73,6 +177,54 @@ struct AICheckpoint: Codable, Equatable {
     var pendingTools: [AIPendingTool] = []
     var lastError: String = ""
     var updatedAt: Double = Date().timeIntervalSince1970
+    // Multi Agent: peran yang sedang/akan jalan
+    // ("" = satu model | planner | executor | reviewer),
+    // putaran review ke-N, rencana Perencana, catatan
+    // Reviewer untuk putaran perbaikan, dan ringkasan hasil
+    // Eksekutor untuk Reviewer. Resume melanjutkan peran ini,
+    // bukan mengulang Perencana. Decode lama aman lewat
+    // init(from:) di bawah (decodeIfPresent + default).
+    var multiRole: String = ""
+    var reviewRound: Int = 0
+    var planText: String = ""
+    var reviewNote: String = ""
+    var executorSummary: String = ""
+
+    enum CodingKeys: String, CodingKey {
+        case status, step, phase, pendingTools, lastError
+        case updatedAt, multiRole, reviewRound, planText
+        case reviewNote, executorSummary
+    }
+}
+
+extension AICheckpoint {
+    // Checkpoint sesi lama (sebelum Multi Agent) tidak punya
+    // field baru; semuanya default aman, sesi tidak hilang.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        status = try c.decodeIfPresent(String.self,
+                                       forKey: .status) ?? "running"
+        step = try c.decodeIfPresent(Int.self, forKey: .step) ?? 0
+        phase = try c.decodeIfPresent(String.self,
+                                      forKey: .phase) ?? "model"
+        pendingTools = try c.decodeIfPresent(
+            [AIPendingTool].self, forKey: .pendingTools) ?? []
+        lastError = try c.decodeIfPresent(String.self,
+                                          forKey: .lastError) ?? ""
+        updatedAt = try c.decodeIfPresent(Double.self,
+                                          forKey: .updatedAt)
+            ?? Date().timeIntervalSince1970
+        multiRole = try c.decodeIfPresent(String.self,
+                                          forKey: .multiRole) ?? ""
+        reviewRound = try c.decodeIfPresent(Int.self,
+                                            forKey: .reviewRound) ?? 0
+        planText = try c.decodeIfPresent(String.self,
+                                         forKey: .planText) ?? ""
+        reviewNote = try c.decodeIfPresent(String.self,
+                                           forKey: .reviewNote) ?? ""
+        executorSummary = try c.decodeIfPresent(
+            String.self, forKey: .executorSummary) ?? ""
+    }
 }
 
 struct AISession: Identifiable, Codable, Equatable {
@@ -92,6 +244,10 @@ struct AISession: Identifiable, Codable, Equatable {
     // bisa dilanjutkan setelah sesi dibuka lagi.
     var historyJSON: [String] = []
     var checkpoint: AICheckpoint? = nil
+    // Multi Agent khusus chat ini; nil = sesi lama / belum
+    // pernah diatur = OFF (satu model persis seperti dulu).
+    // Chat baru diisi template default terakhir (AIStore).
+    var multiAgent: AIMultiAgentConfig? = nil
 }
 
 // Angka token HANYA dari field usage resmi respons server.
@@ -105,6 +261,10 @@ struct AITokenUsage: Codable, Equatable {
     var requests: Int = 0
     var context: Int = 0
     var unreported: Int = 0
+    // Rincian Multi Agent per peran+provider+model. Total di
+    // atas tetap satu-satunya total (tidak dobel): byRole
+    // hanya rincian dari request peran yang sama.
+    var byRole: [AIRoleUsage] = []
 
     var totalShort: String { aiShortNumber(total) }
     // Chip composer: total chat ini; belum ada data server = —.
@@ -120,9 +280,48 @@ struct AITokenUsage: Codable, Equatable {
         context = input
     }
 
+    // Catat usage server satu request peran ke rincian.
+    // Dipanggil bersamaan dengan addServerUsage (total), jadi
+    // angka yang sama dirinci, bukan ditambah dua kali.
+    mutating func addRoleUsage(role: String, provider: String,
+                               model: String, input: Int,
+                               output: Int, cached: Int,
+                               total: Int) {
+        if let i = byRole.firstIndex(where: {
+            $0.role == role && $0.provider == provider
+                && $0.model == model
+        }) {
+            byRole[i].input += input
+            byRole[i].output += output
+            byRole[i].cached += cached
+            byRole[i].total += total
+            byRole[i].requests += 1
+        } else {
+            byRole.append(AIRoleUsage(
+                role: role, provider: provider, model: model,
+                total: total, input: input, cached: cached,
+                output: output, requests: 1, unreported: 0))
+        }
+    }
+
+    mutating func addRoleUnreported(role: String,
+                                    provider: String,
+                                    model: String) {
+        if let i = byRole.firstIndex(where: {
+            $0.role == role && $0.provider == provider
+                && $0.model == model
+        }) {
+            byRole[i].unreported += 1
+        } else {
+            byRole.append(AIRoleUsage(
+                role: role, provider: provider, model: model,
+                unreported: 1))
+        }
+    }
+
     enum CodingKeys: String, CodingKey {
         case total, input, cached, output, requests, context
-        case unreported
+        case unreported, byRole
     }
 }
 
@@ -139,6 +338,8 @@ extension AITokenUsage {
         context = try c.decodeIfPresent(Int.self, forKey: .context) ?? 0
         unreported = try c.decodeIfPresent(Int.self,
                                            forKey: .unreported) ?? 0
+        byRole = try c.decodeIfPresent([AIRoleUsage].self,
+                                       forKey: .byRole) ?? []
     }
 }
 
@@ -225,29 +426,90 @@ enum AIStore {
         get { defaults.string(forKey: "ai_provider") ?? "arxpays" }
         set { defaults.set(newValue, forKey: "ai_provider") }
     }
-    static var preset: AIProviderPreset {
-        providers.first { $0.id == provider } ?? providers[0]
+    static var preset: AIProviderPreset { preset(for: provider) }
+    static func preset(for id: String) -> AIProviderPreset {
+        providers.first { $0.id == id } ?? providers[0]
     }
     static var isClaude: Bool { provider == "claude" }
     private static func scoped(_ field: String) -> String {
+        scoped(field, for: provider)
+    }
+    private static func scoped(_ field: String,
+                               for id: String) -> String {
         // ArxPays memakai kunci legacy supaya pengaturan lama utuh.
-        provider == "arxpays" ? "ai_\(field)" : "ai_\(field)_\(provider)"
+        id == "arxpays" ? "ai_\(field)" : "ai_\(field)_\(id)"
+    }
+    // Bacaan per provider tersimpan (Multi Agent: tiap peran
+    // bisa provider/model beda tanpa mengubah provider aktif
+    // chat). Setter tetap hanya untuk provider aktif di atas.
+    static func baseURL(for id: String) -> String {
+        defaults.string(forKey: scoped("base_url", for: id))
+            ?? preset(for: id).defaultBase
+    }
+    static func model(for id: String) -> String {
+        defaults.string(forKey: scoped("model", for: id))
+            ?? preset(for: id).defaultModel
+    }
+    static func models(for id: String) -> [String] {
+        defaults.stringArray(forKey: scoped("models", for: id))
+            ?? preset(for: id).defaultModels
+    }
+    static func apiKey(for id: String) -> String {
+        let key = id == "arxpays" ? "ai_api_key" : "ai_api_key_\(id)"
+        guard let data = Keychain.read(key) else { return "" }
+        return String(data: data, encoding: .utf8) ?? ""
+    }
+    // Konfigurasi request satu peran: provider kosong = ikut
+    // provider+model chat saat ini; model kosong = model
+    // tersimpan provider peran itu.
+    static func providerConfig(for role: AIRoleConfig)
+        -> AIProviderConfig {
+        if role.provider.isEmpty {
+            return AIProviderConfig(
+                providerId: provider, providerName: preset.name,
+                baseURL: baseURL, model: model, apiKey: apiKey)
+        }
+        let p = preset(for: role.provider)
+        return AIProviderConfig(
+            providerId: p.id, providerName: p.name,
+            baseURL: baseURL(for: p.id),
+            model: role.model.isEmpty ? model(for: p.id)
+                : role.model,
+            apiKey: apiKey(for: p.id))
+    }
+    // Template Multi Agent terakhir yang diatur user: chat
+    // baru mengikuti ini (toggle + peran). nil = belum pernah
+    // diatur = OFF, peran ikut chat saat ini.
+    static var multiAgentTemplate: AIMultiAgentConfig? {
+        get {
+            guard let data = defaults.data(
+                    forKey: "ai_multi_agent_template_v1"),
+                  let decoded = try? JSONDecoder().decode(
+                    AIMultiAgentConfig.self, from: data)
+            else { return nil }
+            return decoded
+        }
+        set {
+            if let newValue,
+               let data = try? JSONEncoder().encode(newValue) {
+                defaults.set(data,
+                             forKey: "ai_multi_agent_template_v1")
+            } else if newValue == nil {
+                defaults.removeObject(
+                    forKey: "ai_multi_agent_template_v1")
+            }
+        }
     }
     static var baseURL: String {
-        get { defaults.string(forKey: scoped("base_url"))
-            ?? preset.defaultBase }
+        get { baseURL(for: provider) }
         set { defaults.set(newValue, forKey: scoped("base_url")) }
     }
     static var model: String {
-        get { defaults.string(forKey: scoped("model"))
-            ?? preset.defaultModel }
+        get { model(for: provider) }
         set { defaults.set(newValue, forKey: scoped("model")) }
     }
     static var models: [String] {
-        get {
-            defaults.stringArray(forKey: scoped("models"))
-                ?? preset.defaultModels
-        }
+        get { models(for: provider) }
         set { defaults.set(newValue, forKey: scoped("models")) }
     }
     static var approvalMode: String {
@@ -294,10 +556,7 @@ enum AIStore {
         get {
             // Key per provider di Keychain, tidak saling menimpa
             // dan tidak pernah ditampilkan/log.
-            let key = provider == "arxpays"
-                ? "ai_api_key" : "ai_api_key_\(provider)"
-            guard let data = Keychain.read(key) else { return "" }
-            return String(data: data, encoding: .utf8) ?? ""
+            apiKey(for: provider)
         }
         set {
             let key = provider == "arxpays"
@@ -349,6 +608,66 @@ enum AIStore {
     static var providerHost: String {
         URL(string: baseURL)?.host ?? baseURL
     }
+}
+
+// Nama tampil peran Multi Agent dari kunci checkpoint.
+func aiRoleDisplayName(_ role: String) -> String {
+    switch role {
+    case "planner": return "Perencana"
+    case "executor": return "Eksekutor"
+    case "reviewer": return "Reviewer"
+    default: return ""
+    }
+}
+
+// Peringatan tool calling untuk Eksekutor (heuristik nama
+// model yang dikenal): model teks/embedding/gambar dan
+// reasoning murni yang API-nya dikenal tidak mendukung tool
+// call, plus varian uncensored/abliterated yang dukungannya
+// tidak terjamin di gateway. Ini peringatan saja, tidak
+// memblokir: bila model ternyata bisa, tetap jalan; bila
+// tidak, Eksekutor hanya menjawab teks tanpa menjalankan
+// tool dan itu terlihat di segmen + catatan Reviewer.
+func aiToolCallingWarning(providerId: String,
+                          model: String) -> String? {
+    let m = model.lowercased()
+        .trimmingCharacters(in: .whitespaces)
+    if m.isEmpty {
+        return "Model Eksekutor kosong. Pilih/isi model dulu; "
+            + "tanpa model request Eksekutor pasti gagal."
+    }
+    let noTool = ["embedding", "whisper", "tts", "dall-e",
+                  "moderation", "rerank", "imagen", "veo-",
+                  "deepseek-r1", "deepseek-reasoner",
+                  "o1-preview", "o1-mini", "llama-2", "llama2",
+                  "gemma-2", "gemma2", "gemma-3", "gemma3",
+                  "phi-3-mini", "phi-3-medium"]
+    if noTool.contains(where: { m.contains($0) })
+        || m.hasSuffix("-r1") || m.contains("-r1-")
+        || m.contains("image-generation") {
+        return "Model ini dikenal tidak mendukung tool "
+            + "calling. Sebagai Eksekutor ia kemungkinan hanya "
+            + "menjawab teks dan tidak menjalankan tool apa "
+            + "pun. Pakai model dengan tool/function calling "
+            + "untuk Eksekutor; model ini tetap boleh jadi "
+            + "Perencana/Reviewer."
+    }
+    if m.contains("uncensored") || m.contains("abliterated") {
+        return "Varian uncensored/abliterated: dukungan tool "
+            + "calling di gateway tidak terjamin. Boleh dicoba "
+            + "sebagai Eksekutor, tapi perhatikan segmen "
+            + "Eksekutor: bila ia hanya menjawab teks tanpa "
+            + "kartu tool, ganti model Eksekutor yang mendukung "
+            + "tool calling."
+    }
+    if providerId == "custom" {
+        return "Provider Custom: dukungan tool calling "
+            + "tergantung server/modelnya dan tidak bisa "
+            + "dipastikan dari sini. Bila Eksekutor hanya "
+            + "menjawab teks tanpa kartu tool, model/server "
+            + "itu tidak meneruskan tool call."
+    }
+    return nil
 }
 
 // MARK: - Hemat Token
@@ -841,6 +1160,15 @@ func aiTempExportURL(name: String, content: String) -> URL? {
     } catch { return nil }
 }
 
+// Konteks satu peran Multi Agent saat request jalan:
+// kunci peran checkpoint + provider/model teresolusi.
+struct AIRoleContext {
+    let role: String  // planner | executor | reviewer
+    let config: AIProviderConfig
+    var display: String { aiRoleDisplayName(role) }
+    var label: String { display + " · " + config.model }
+}
+
 @MainActor
 final class AIChatEngine: ObservableObject {
     @Published var session: AISession
@@ -865,12 +1193,16 @@ final class AIChatEngine: ObservableObject {
     // Assertion background iOS habis di tengah jalan: checkpoint
     // sudah tersimpan, banner menjelaskan batasnya.
     @Published var backgroundExpired = false
+    // Label peran Multi Agent yang sedang jalan
+    // ("Perencana · model"); kosong di mode satu model.
+    @Published var activeRoleLabel: String = ""
 
     // Engine bersama, TIDAK terikat lifecycle view: pindah tab,
     // keluar layar chat, atau masuk background tidak membatalkan
     // Task/URLSession/SSH yang sedang jalan.
     static let shared = AIChatEngine(
-        session: AIStore.sessions.first ?? AISession())
+        session: AIStore.sessions.first
+            ?? AISession(multiAgent: AIStore.multiAgentTemplate))
 
     var activeSkills: [AISkill] {
         if let ids = session.skillIds {
@@ -881,6 +1213,29 @@ final class AIChatEngine: ObservableObject {
     func setSkillIds(_ ids: [String]) {
         session.skillIds = ids
         persist()
+    }
+
+    // Multi Agent chat ini. Sesi lama (nil) = OFF. Mengubah
+    // di tengah chat/checkpoint tidak mengganggu loop yang
+    // sedang jalan: dispatcher membaca konfigurasi saat loop
+    // dimulai, checkpoint Multi Agent yang terputus
+    // diselesaikan sebagai Multi Agent, toggle baru berlaku
+    // pesan/loop berikutnya. Setiap perubahan juga jadi
+    // template default chat baru.
+    var multiAgent: AIMultiAgentConfig {
+        session.multiAgent ?? AIMultiAgentConfig()
+    }
+    func setMultiAgent(_ config: AIMultiAgentConfig) {
+        var config = config
+        config.executor.enabled = true  // Eksekutor wajib
+        session.multiAgent = config
+        AIStore.multiAgentTemplate = config
+        persist()
+    }
+    func setMultiAgentEnabled(_ on: Bool) {
+        var config = multiAgent
+        config.enabled = on
+        setMultiAgent(config)
     }
 
     // Like/dislike eksklusif per pesan; tap yang sama = batal.
@@ -1112,8 +1467,14 @@ final class AIChatEngine: ObservableObject {
             cp.pendingTools[i].state = "unknown"
         }
         if cp.lastError.isEmpty {
-            cp.lastError = "Terputus di langkah \(cp.step). "
-                + "Hasil tool yang sudah selesai tersimpan."
+            let role = aiRoleDisplayName(cp.multiRole)
+            cp.lastError = role.isEmpty
+                ? "Terputus di langkah \(cp.step). Hasil tool "
+                    + "yang sudah selesai tersimpan."
+                : "Terputus saat peran \(role) di langkah "
+                    + "\(cp.step). Checkpoint + hasil tool "
+                    + "tersimpan; Lanjutkan melanjutkan peran "
+                    + "\(role), bukan dari awal."
         }
         session.checkpoint = cp
         for pending in cp.pendingTools
@@ -1146,8 +1507,13 @@ final class AIChatEngine: ObservableObject {
                 cp.pendingTools[i].state = "unknown"
             }
             if cp.lastError.isEmpty {
-                cp.lastError = "Dihentikan di langkah \(cp.step). "
-                    + "Checkpoint tersimpan."
+                let role = aiRoleDisplayName(cp.multiRole)
+                cp.lastError = role.isEmpty
+                    ? "Dihentikan di langkah \(cp.step). "
+                        + "Checkpoint tersimpan."
+                    : "Dihentikan saat peran \(role). "
+                        + "Checkpoint tersimpan; Lanjutkan "
+                        + "melanjutkan peran \(role)."
             }
             session.checkpoint = cp
             persist()
@@ -1194,9 +1560,12 @@ final class AIChatEngine: ObservableObject {
         backgroundExpired = true
         if var cp = session.checkpoint, cp.status == "running" {
             cp.status = "interrupted"
-            cp.lastError = "Waktu background iOS habis di langkah "
-                + "\(cp.step). Checkpoint + hasil tool tersimpan; "
-                + "buka app lalu ketuk Lanjutkan."
+            let role = aiRoleDisplayName(cp.multiRole)
+            cp.lastError = "Waktu background iOS habis"
+                + (role.isEmpty ? " di langkah \(cp.step)"
+                   : " saat peran \(role)")
+                + ". Checkpoint + hasil tool tersimpan; buka "
+                + "app lalu ketuk Lanjutkan."
             cp.updatedAt = Date().timeIntervalSince1970
             session.checkpoint = cp
             persist()
@@ -1502,13 +1871,18 @@ final class AIChatEngine: ObservableObject {
     // (3x: 2/5/10 detik). Tool TIDAK pernah di-retry otomatis di
     // sini. Usage hanya dicatat callModel sesudah respons sukses,
     // jadi resume/retry tidak dobel hitung.
-    private func callModelWithRetry(server: HostProfile?,
-                                    key: String)
+    private func callModelWithRetry(
+        server: HostProfile?, key: String,
+        config: AIProviderConfig? = nil,
+        roleCtx: AIRoleContext? = nil,
+        ephemeral: String = "")
         async throws -> [String: Any] {
         var attempt = 0
         while true {
             do {
-                return try await callModel(server: server, key: key)
+                return try await callModel(
+                    server: server, key: key, config: config,
+                    roleCtx: roleCtx, ephemeral: ephemeral)
             } catch {
                 if Task.isCancelled { throw CancellationError() }
                 attempt += 1
@@ -1517,7 +1891,9 @@ final class AIChatEngine: ObservableObject {
                 }
                 updateCheckpoint {
                     $0.lastError = "Koneksi terputus, mencoba lagi "
-                        + "request model (\(attempt)/3)… hasil tool "
+                        + "request "
+                        + (roleCtx.map { $0.display + " " } ?? "")
+                        + "model (\(attempt)/3)… hasil tool "
                         + "sebelumnya tersimpan."
                 }
                 try await Task.sleep(
@@ -1615,7 +1991,36 @@ final class AIChatEngine: ObservableObject {
         return true
     }
 
+    // Dispatcher loop: Multi Agent ON (atau checkpoint Multi
+    // Agent yang terputus, yang diselesaikan sebagai Multi
+    // Agent walau toggle baru saja dimatikan) -> alur peran.
+    // Selain itu jalur satu model lama persis seperti dulu.
+    // Toggle di tengah chat karena itu berlaku pesan/loop
+    // berikutnya, checkpoint + history utuh.
     private func runLoop(server: HostProfile?) async {
+        let checkpointRole = session.checkpoint?.multiRole ?? ""
+        if multiAgent.enabled || !checkpointRole.isEmpty {
+            await runMultiLoop(server: server)
+        } else {
+            _ = await runModelLoop(server: server)
+        }
+    }
+
+    // Loop model+tool yang sudah ada. roleCtx nil = satu
+    // model (perilaku lama persis, checkpoint dibersihkan
+    // saat jawaban akhir). roleCtx terisi = Eksekutor Multi
+    // Agent: provider/model peran itu, segmen berlabel,
+    // konteks ephemeral rencana/catatan Reviewer, dan saat
+    // jawaban akhir checkpoint diteruskan ke Reviewer
+    // (multiRole=reviewer + ringkasan hasil) alih-alih
+    // dibersihkan. Mengembalikan teks jawaban akhir, atau
+    // nil bila terputus/gagal/kosong (checkpoint + bubble
+    // error sudah ditulis di sini, peran+provider disebut).
+    private func runModelLoop(
+        server: HostProfile?,
+        config: AIProviderConfig? = nil,
+        roleCtx: AIRoleContext? = nil,
+        ephemeral: String = "") async -> String? {
         defer {
             thinking = false
             streamingText = ""
@@ -1624,27 +2029,50 @@ final class AIChatEngine: ObservableObject {
             liveToolState = ""
             persist()
         }
-        let key = AIStore.apiKey.trimmingCharacters(in: .whitespaces)
+        let key = (config?.apiKey ?? AIStore.apiKey)
+            .trimmingCharacters(in: .whitespaces)
+        let modelName = (config?.model ?? AIStore.model)
+            .trimmingCharacters(in: .whitespaces)
         updateCheckpoint {
             $0.status = "running"
             if $0.pendingTools.isEmpty { $0.phase = "model" }
+            if let roleCtx { $0.multiRole = roleCtx.role }
         }
-        guard !key.isEmpty else {
+        guard !key.isEmpty, !modelName.isEmpty else {
+            let message: String
+            if let roleCtx {
+                message = "\(roleCtx.display) "
+                    + "(\(roleCtx.config.label)) belum bisa jalan: "
+                    + (key.isEmpty
+                        ? "API Key provider \(roleCtx.config.providerName) belum diisi. Buka menu … → Model Settings, pilih provider itu, isi API Key"
+                        : "model peran ini kosong. Pilih model di Chat Settings → Multi Agent")
+                    + ", lalu ketuk Lanjutkan. Hanya peran "
+                    + "\(roleCtx.display) yang diulang; checkpoint "
+                    + "dan hasil tool tersimpan."
+            } else if key.isEmpty {
+                message = "API Key belum diisi. Buka menu … → "
+                    + "Model Settings, isi Base URL + API Key, "
+                    + "lalu ketuk Lanjutkan."
+            } else {
+                message = "Model belum dipilih. Buka menu … → "
+                    + "Model Settings, pilih/isi model, lalu "
+                    + "ketuk Lanjutkan."
+            }
             updateCheckpoint {
                 $0.status = "interrupted"
-                $0.lastError = "API Key belum diisi."
+                $0.phase = "model"
+                if let roleCtx { $0.multiRole = roleCtx.role }
+                $0.lastError = message
             }
-            session.items.append(AIItem(
-                kind: "error",
-                text: "API Key belum diisi. Buka menu … → Model Settings, "
-                    + "isi Base URL + API Key, lalu ketuk Lanjutkan."))
-            return
+            session.items.append(AIItem(kind: "error",
+                                        text: message))
+            return nil
         }
         // Resume: selesaikan dulu tool pending dari checkpoint,
         // baru request model. Tool selesai tidak diulang.
         if !(session.checkpoint?.pendingTools.isEmpty ?? true) {
             guard await runPendingTools(server: server) else {
-                return
+                return nil
             }
         }
         for _ in 0..<25 {
@@ -1652,73 +2080,107 @@ final class AIChatEngine: ObservableObject {
                 updateCheckpoint {
                     $0.status = "interrupted"
                     $0.phase = "model"
+                    if let roleCtx {
+                        $0.multiRole = roleCtx.role
+                        $0.lastError = "Dihentikan saat peran "
+                            + "\(roleCtx.display). Checkpoint "
+                            + "tersimpan; Lanjutkan melanjutkan "
+                            + "peran \(roleCtx.display)."
+                    }
                 }
-                return
+                return nil
             }
             thinking = true
             updateCheckpoint {
                 $0.status = "running"
                 $0.phase = "model"
                 $0.step += 1
+                if let roleCtx { $0.multiRole = roleCtx.role }
             }
             let step = session.checkpoint?.step ?? 1
             let reply: [String: Any]
             do {
                 reply = try await callModelWithRetry(
-                    server: server, key: key)
+                    server: server, key: key, config: config,
+                    roleCtx: roleCtx, ephemeral: ephemeral)
             } catch {
                 if Task.isCancelled || error is CancellationError {
                     updateCheckpoint {
                         $0.status = "interrupted"
                         $0.phase = "model"
-                        $0.lastError = "Dihentikan di langkah "
-                            + "\(step). Checkpoint tersimpan."
+                        if let roleCtx {
+                            $0.multiRole = roleCtx.role
+                            $0.lastError = "Dihentikan saat peran "
+                                + "\(roleCtx.display) di langkah "
+                                + "\(step). Checkpoint tersimpan; "
+                                + "Lanjutkan melanjutkan peran "
+                                + "\(roleCtx.display)."
+                        } else {
+                            $0.lastError = "Dihentikan di langkah "
+                                + "\(step). Checkpoint tersimpan."
+                        }
                     }
-                    return
+                    return nil
                 }
                 // Request gagal tanpa usage server: dicatat tidak
                 // dilaporkan sekali, token tidak ditebak.
-                var sessionUsage = session.usage ?? AITokenUsage()
-                var globalUsage = AIStore.usage
-                sessionUsage.unreported += 1
-                globalUsage.unreported += 1
-                session.usage = sessionUsage
-                AIStore.usage = globalUsage
+                recordUnreported(roleCtx: roleCtx)
                 let network = isNetworkError(error)
-                let message = network
-                    ? "Koneksi terputus di langkah \(step). Hasil "
-                        + "tool sebelumnya tersimpan dan tidak "
-                        + "dijalankan ulang. Ketuk Lanjutkan untuk "
-                        + "mengulang request model terakhir saja."
-                    : "Request model gagal di langkah \(step): "
-                        + "\(error.localizedDescription) Hasil tool "
-                        + "sebelumnya tersimpan. Ketuk Lanjutkan "
-                        + "untuk mengulang request model terakhir "
-                        + "saja."
+                let message: String
+                if let roleCtx {
+                    message = "\(roleCtx.display) "
+                        + "(\(roleCtx.config.label)) "
+                        + (network
+                            ? "koneksi terputus di langkah \(step)."
+                            : "gagal di langkah \(step): "
+                                + error.localizedDescription)
+                        + " Hasil tool sebelumnya tersimpan dan "
+                        + "tidak dijalankan ulang. Ganti model "
+                        + "\(roleCtx.display) di Chat Settings "
+                        + "bila perlu, lalu ketuk Lanjutkan — "
+                        + "hanya peran \(roleCtx.display) yang "
+                        + "diulang."
+                } else {
+                    message = network
+                        ? "Koneksi terputus di langkah \(step). Hasil "
+                            + "tool sebelumnya tersimpan dan tidak "
+                            + "dijalankan ulang. Ketuk Lanjutkan untuk "
+                            + "mengulang request model terakhir saja."
+                        : "Request model gagal di langkah \(step): "
+                            + "\(error.localizedDescription) Hasil tool "
+                            + "sebelumnya tersimpan. Ketuk Lanjutkan "
+                            + "untuk mengulang request model terakhir "
+                            + "saja."
+                }
                 updateCheckpoint {
                     $0.status = "interrupted"
                     $0.phase = "model"
+                    if let roleCtx { $0.multiRole = roleCtx.role }
                     $0.lastError = message
                 }
                 session.items.append(AIItem(kind: "error",
                                             text: message))
-                return
+                return nil
             }
             thinking = false
             guard let choices = reply["choices"] as? [[String: Any]],
                   var message = choices.first?["message"] as? [String: Any]
             else {
-                let message = "Respons API tidak berisi "
-                    + "choices/message di langkah \(step). Cek Base "
-                    + "URL dan nama model, lalu ketuk Lanjutkan."
+                let message = (roleCtx.map {
+                        "\($0.display) (\($0.config.label)): "
+                    } ?? "")
+                    + "Respons API tidak berisi choices/message "
+                    + "di langkah \(step). Cek Base URL dan nama "
+                    + "model, lalu ketuk Lanjutkan."
                 updateCheckpoint {
                     $0.status = "interrupted"
                     $0.phase = "model"
+                    if let roleCtx { $0.multiRole = roleCtx.role }
                     $0.lastError = message
                 }
                 session.items.append(AIItem(kind: "error",
                                             text: message))
-                return
+                return nil
             }
             let reasoning = ((reply["reasoning"] as? String) ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1739,16 +2201,61 @@ final class AIChatEngine: ObservableObject {
             let content = aiMessageContentText(message)
             if toolCalls.isEmpty || planMode {
                 if !content.isEmpty {
-                    session.items.append(AIItem(kind: "assistant",
-                                                text: content))
-                    session.checkpoint = nil
+                    session.items.append(AIItem(
+                        kind: "assistant", text: content,
+                        roleLabel: roleCtx?.label))
+                    if let roleCtx {
+                        // Serahkan ke Reviewer; app mati di sini
+                        // -> resume langsung Reviewer dengan
+                        // ringkasan ini, Eksekutor tidak diulang.
+                        updateCheckpoint {
+                            $0.status = "running"
+                            $0.phase = "model"
+                            $0.multiRole = "reviewer"
+                            $0.executorSummary = String(
+                                content.prefix(6000))
+                            $0.pendingTools = []
+                            $0.lastError = ""
+                        }
+                    } else {
+                        session.checkpoint = nil
+                    }
+                    persist()
+                    return content
                 } else if toolCalls.isEmpty {
-                    let message = "Model menjawab kosong di langkah "
-                        + "\(step). Ketuk Lanjutkan untuk mengulang "
-                        + "request model terakhir, atau ganti model."
+                    let message = (roleCtx.map {
+                            "\($0.display) (\($0.config.label)) "
+                                + "menjawab kosong"
+                        } ?? "Model menjawab kosong")
+                        + " di langkah \(step). Ketuk Lanjutkan "
+                        + "untuk mengulang request "
+                        + (roleCtx?.display ?? "model")
+                        + " terakhir, atau ganti model"
+                        + (roleCtx == nil
+                            ? "."
+                            : " peran itu di Chat Settings.")
                     updateCheckpoint {
                         $0.status = "interrupted"
                         $0.phase = "model"
+                        if let roleCtx {
+                            $0.multiRole = roleCtx.role
+                        }
+                        $0.lastError = message
+                    }
+                    session.items.append(AIItem(kind: "error",
+                                                text: message))
+                } else if let roleCtx {
+                    // Mode Plan + model tetap minta tool tanpa
+                    // teks: jangan diam-diam selesai di Multi.
+                    let message = "\(roleCtx.display) "
+                        + "(\(roleCtx.config.label)) meminta tool "
+                        + "padahal Mode Plan aktif dan tidak "
+                        + "memberi teks jawaban. Matikan Mode "
+                        + "Plan, lalu ketuk Lanjutkan."
+                    updateCheckpoint {
+                        $0.status = "interrupted"
+                        $0.phase = "model"
+                        $0.multiRole = roleCtx.role
                         $0.lastError = message
                     }
                     session.items.append(AIItem(kind: "error",
@@ -1757,10 +2264,12 @@ final class AIChatEngine: ObservableObject {
                     session.checkpoint = nil
                 }
                 persist()
-                return
+                return nil
             }
             if !content.isEmpty {
-                session.items.append(AIItem(kind: "assistant", text: content))
+                session.items.append(AIItem(
+                    kind: "assistant", text: content,
+                    roleLabel: roleCtx?.label))
             }
             // Checkpoint pending SEBELUM tool pertama jalan:
             // app mati di tengah batch -> resume tahu persis
@@ -1783,20 +2292,659 @@ final class AIChatEngine: ObservableObject {
                 $0.phase = "tool"
                 $0.pendingTools = pending
                 $0.lastError = ""
+                if let roleCtx { $0.multiRole = roleCtx.role }
             }
             guard await runPendingTools(server: server) else {
-                return
+                return nil
             }
         }
-        let message = "Berhenti: batas 25 langkah alat tercapai. "
+        let message = (roleCtx.map {
+                "Berhenti: \($0.display) (\($0.config.label)) "
+                    + "mencapai batas 25 langkah alat. "
+            } ?? "Berhenti: batas 25 langkah alat tercapai. ")
             + "Hasil tool tersimpan; ketuk Lanjutkan untuk "
             + "meneruskan dari langkah terakhir."
         updateCheckpoint {
             $0.status = "interrupted"
             $0.phase = "model"
+            if let roleCtx { $0.multiRole = roleCtx.role }
             $0.lastError = message
         }
         session.items.append(AIItem(kind: "error", text: message))
+        return nil
+    }
+
+    // MARK: Multi Agent (Perencana -> Eksekutor -> Reviewer)
+    //
+    // Per pesan user: Perencana (bila aktif) satu request
+    // TANPA tool sama sekali, rencana bernomor tampil sebagai
+    // segmen berlabel dan TIDAK masuk historyJSON (history
+    // tidak dobel; rencana diteruskan ke Eksekutor sebagai
+    // konteks ephemeral + tersimpan di checkpoint). Eksekutor
+    // memakai loop tool yang sama dengan provider/model
+    // perannya dan history hemat token yang ada. Reviewer
+    // (bila aktif) satu request tanpa tool atas ringkasan
+    // hasil + output tool terakhir; PERLU PERBAIKAN kembali
+    // ke Eksekutor dengan catatannya, maks 2 putaran review,
+    // sesudah itu berhenti dan laporkan apa adanya. Jawaban
+    // akhir Eksekutor tetap jawaban utama. Checkpoint
+    // mencatat peran+putaran+rencana/catatan/ringkasan, jadi
+    // resume melanjutkan peran itu saja dan tool yang sudah
+    // selesai tidak diulang. Konfigurasi peran dibaca segar
+    // tiap fase: ganti model peran di Chat Settings lalu
+    // Lanjutkan memakai model baru tanpa kehilangan
+    // checkpoint.
+
+    private func roleContext(_ role: String) -> AIRoleContext {
+        let cfg = multiAgent
+        let roleConfig = role == "planner" ? cfg.planner
+            : role == "reviewer" ? cfg.reviewer : cfg.executor
+        return AIRoleContext(
+            role: role,
+            config: AIStore.providerConfig(for: roleConfig))
+    }
+
+    private func lastUserTaskText() -> String {
+        session.items.last(where: { $0.kind == "user" })?.text
+            ?? ""
+    }
+
+    // Konteks teks datar hemat token untuk Perencana/
+    // Reviewer: dari aiHistoryForModel (sudah dibatasi
+    // setting history + output tool), diratakan jadi teks
+    // supaya tidak ada pesan tool/tool_calls yang dikirim ke
+    // request tanpa tool (sebagian provider menolak itu).
+    private func flattenedRoleContext() -> String {
+        var lines: [String] = []
+        for message in aiHistoryForModel(session.historyJSON) {
+            let role = (message["role"] as? String) ?? ""
+            switch role {
+            case "user":
+                let text = aiHistoryPlainText(message)
+                if !text.isEmpty {
+                    lines.append("User: " + aiHeadTailTruncate(
+                        text, limit: 1500))
+                }
+            case "assistant":
+                let text = aiHistoryPlainText(message)
+                if !text.isEmpty {
+                    lines.append("AI: " + aiHeadTailTruncate(
+                        text, limit: 1000))
+                }
+                for call in (message["tool_calls"]
+                    as? [[String: Any]]) ?? [] {
+                    let fn = call["function"] as? [String: Any]
+                    let name = (fn?["name"] as? String) ?? "tool"
+                    let args = (fn?["arguments"] as? String) ?? ""
+                    lines.append("[tool " + name + " "
+                        + aiFlatShort(args, 200) + "]")
+                }
+            case "tool":
+                let text = aiHistoryPlainText(message)
+                if !text.isEmpty {
+                    lines.append("Hasil tool: "
+                        + aiHeadTailTruncate(text, limit: 1000))
+                }
+            default:
+                break
+            }
+        }
+        let joined = lines.joined(separator: "\n")
+        let cap = max(6000, AIStore.toolOutputLimit * 3)
+        if joined.count > cap {
+            return "[konteks awal dipotong demi hemat token]\n"
+                + String(joined.suffix(cap))
+        }
+        return joined
+    }
+
+    // Output tool terakhir sesudah pesan user terakhir, untuk
+    // bahan Reviewer (dibatasi setting output tool).
+    private func lastToolOutputsText() -> String {
+        let items = session.items
+        let start = items.lastIndex(where: { $0.kind == "user" })
+            .map { $0 + 1 } ?? 0
+        let tools = items[start...].filter { $0.kind == "tool" }
+        if tools.isEmpty { return "(tidak ada tool dijalankan)" }
+        let cap = min(AIStore.toolOutputLimit, 2000)
+        return tools.suffix(3).map { item in
+            "[" + (item.tool ?? "tool") + " · " + item.state
+                + "] " + aiHeadTailTruncate(
+                    item.output.isEmpty ? "(tidak ada output)"
+                        : item.output, limit: cap)
+        }.joined(separator: "\n---\n")
+    }
+
+    private func plannerSystemPrompt(server: HostProfile?)
+        -> String {
+        "Kamu Perencana dalam mode Multi Agent MJR Files. "
+            + "Target server: \(server?.name ?? "-") "
+            + "(\(server?.detail ?? "-")). Tugasmu HANYA menyusun "
+            + "rencana langkah bernomor yang ringkas (maks 8 "
+            + "langkah) untuk Eksekutor yang punya tool "
+            + "run_script, save_file, save_script, web_search, "
+            + "web_fetch, browser_action, dan aksi panel "
+            + "(cpanel/directadmin/plesk/cloudflare). Kamu tidak "
+            + "punya tool dan tidak mengeksekusi apa pun: jangan "
+            + "klaim sudah menjalankan/memeriksa sesuatu. Sebut "
+            + "langkah verifikasi hasil di akhir. Tool yang "
+            + "sudah dijalankan di konteks jangan direncanakan "
+            + "ulang tanpa alasan baru. Bila tugas sederhana/"
+            + "pertanyaan biasa, rencana cukup 1-2 langkah "
+            + "jawab langsung tanpa tool. Jawab dalam bahasa "
+            + "user, hanya daftar bernomor + catatan risiko "
+            + "singkat bila ada."
+    }
+
+    private func reviewerSystemPrompt() -> String {
+        "Kamu Reviewer dalam mode Multi Agent MJR Files. "
+            + "Kamu tidak punya tool. Periksa apakah hasil "
+            + "Eksekutor benar-benar menyelesaikan tugas user "
+            + "berdasarkan rencana, jawaban akhir Eksekutor, dan "
+            + "output tool terakhir yang diberikan. Jangan "
+            + "mengarang bukti yang tidak ada di bahan itu. "
+            + "Format keluaran WAJIB: baris pertama persis "
+            + "LOLOS atau PERLU PERBAIKAN, lalu alasan singkat "
+            + "berpoin dalam bahasa user. PERLU PERBAIKAN hanya "
+            + "bila ada kekurangan nyata yang bisa diperbaiki "
+            + "Eksekutor (tugas belum selesai, error tool belum "
+            + "ditangani, klaim tanpa bukti output, langkah "
+            + "rencana penting terlewat); sebut persis apa yang "
+            + "harus diperbaiki. Bila hasil sudah cukup, LOLOS "
+            + "walau gaya jawaban bisa lebih bagus."
+    }
+
+    // Satu request teks tanpa tool untuk Perencana/Reviewer
+    // lewat provider/model peran itu. Usage server dicatat
+    // per peran di sini sekali; kegagalan request dicatat
+    // tidak dilaporkan oleh pemanggil sekali. Mengembalikan
+    // teks + catatan bila teks kosong (mis. model malah
+    // mengembalikan tool call) supaya tidak gagal diam-diam.
+    private func callRoleText(ctx: AIRoleContext,
+                              system: String,
+                              userText: String)
+        async throws -> (text: String, emptyNote: String) {
+        streamingText = ""
+        streamingReasoning = ""
+        let callStart = Date()
+        let reply = try await aiCallProvider(
+            system: system,
+            history: [["role": "user", "content": userText]],
+            tools: nil, key: ctx.config.apiKey,
+            config: ctx.config,
+            onText: { [weak self] text in
+                Task { @MainActor in self?.streamingText = text }
+            },
+            onReasoning: { [weak self] text in
+                Task { @MainActor in
+                    self?.streamingReasoning = text
+                }
+            })
+        recordUsage(reply.usage, roleCtx: ctx)
+        let reasoning = reply.reasoning.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        if !reasoning.isEmpty {
+            session.items.append(AIItem(
+                kind: "reasoning", text: reasoning,
+                duration: Date().timeIntervalSince(callStart)))
+        }
+        streamingText = ""
+        streamingReasoning = ""
+        let text = aiMessageContentText(reply.message)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let toolCalls = (reply.message["tool_calls"]
+            as? [[String: Any]]) ?? []
+        if text.isEmpty && !toolCalls.isEmpty {
+            return ("", "model mengembalikan tool call padahal "
+                + "peran \(ctx.display) berjalan tanpa tool")
+        }
+        return (text, "")
+    }
+
+    // Backoff network terbatas yang sama seperti Eksekutor
+    // (3x: 2/5/10 detik), khusus request peran tanpa tool.
+    private func callRoleTextWithRetry(ctx: AIRoleContext,
+                                       system: String,
+                                       userText: String)
+        async throws -> (text: String, emptyNote: String) {
+        var attempt = 0
+        while true {
+            do {
+                return try await callRoleText(
+                    ctx: ctx, system: system, userText: userText)
+            } catch {
+                if Task.isCancelled { throw CancellationError() }
+                attempt += 1
+                guard isNetworkError(error), attempt <= 3 else {
+                    throw error
+                }
+                updateCheckpoint {
+                    $0.multiRole = ctx.role
+                    $0.lastError = "Koneksi terputus, mencoba "
+                        + "lagi request \(ctx.display) "
+                        + "(\(attempt)/3)… checkpoint tersimpan."
+                }
+                try await Task.sleep(
+                    nanoseconds: UInt64([2, 5, 10][attempt - 1])
+                        * 1_000_000_000)
+            }
+        }
+    }
+
+    // Kegagalan satu peran: checkpoint menyebut peran+
+    // provider, Lanjutkan mengulang peran itu saja.
+    private func failRole(ctx: AIRoleContext, detail: String,
+                          reviewRound: Int, planText: String,
+                          reviewNote: String,
+                          executorSummary: String) {
+        let message = "\(ctx.display) (\(ctx.config.label)) "
+            + "gagal: \(detail) Checkpoint tersimpan; ganti "
+            + "model \(ctx.display) di Chat Settings → Multi "
+            + "Agent bila perlu, lalu ketuk Lanjutkan — hanya "
+            + "peran \(ctx.display) yang diulang, tool yang "
+            + "sudah selesai tidak dijalankan ulang."
+        updateCheckpoint {
+            $0.status = "interrupted"
+            $0.phase = "model"
+            $0.multiRole = ctx.role
+            $0.reviewRound = reviewRound
+            $0.planText = planText
+            $0.reviewNote = reviewNote
+            $0.executorSummary = executorSummary
+            $0.lastError = message
+        }
+        session.items.append(AIItem(kind: "error", text: message))
+        thinking = false
+        streamingText = ""
+        streamingReasoning = ""
+        persist()
+    }
+
+    private func interruptRole(ctx: AIRoleContext,
+                               reviewRound: Int,
+                               planText: String,
+                               reviewNote: String,
+                               executorSummary: String) {
+        updateCheckpoint {
+            $0.status = "interrupted"
+            $0.phase = "model"
+            $0.multiRole = ctx.role
+            $0.reviewRound = reviewRound
+            $0.planText = planText
+            $0.reviewNote = reviewNote
+            $0.executorSummary = executorSummary
+            $0.lastError = "Dihentikan saat peran "
+                + "\(ctx.display) (\(ctx.config.label)). "
+                + "Checkpoint tersimpan; Lanjutkan melanjutkan "
+                + "peran \(ctx.display), bukan dari awal."
+        }
+        thinking = false
+        streamingText = ""
+        streamingReasoning = ""
+        persist()
+    }
+
+    // Cek key/model peran sebelum request; gagal = banner
+    // peran itu, tanpa request (tanpa usage ditebak).
+    private func roleReady(ctx: AIRoleContext,
+                           reviewRound: Int, planText: String,
+                           reviewNote: String,
+                           executorSummary: String) -> Bool {
+        let key = ctx.config.apiKey
+            .trimmingCharacters(in: .whitespaces)
+        let model = ctx.config.model
+            .trimmingCharacters(in: .whitespaces)
+        guard !key.isEmpty, !model.isEmpty else {
+            failRole(
+                ctx: ctx,
+                detail: key.isEmpty
+                    ? "API Key provider \(ctx.config.providerName) belum diisi. Buka menu … → Model Settings, pilih provider itu, isi API Key."
+                    : "model peran ini kosong. Pilih model di Chat Settings → Multi Agent.",
+                reviewRound: reviewRound, planText: planText,
+                reviewNote: reviewNote,
+                executorSummary: executorSummary)
+            return false
+        }
+        return true
+    }
+
+    private func executorEphemeral(planText: String,
+                                   reviewNote: String,
+                                   reviewRound: Int) -> String {
+        var text = "[Multi Agent — kamu Eksekutor. Kerjakan "
+            + "tugas user terakhir memakai tool bila perlu, "
+            + "verifikasi hasilnya, lalu jawaban akhir ringkas "
+            + "berisi hasil + bukti verifikasi. Hasil tool yang "
+            + "sudah ada di history jangan dijalankan ulang "
+            + "tanpa alasan baru.]"
+        if !planText.isEmpty {
+            text += "\n\nRencana Perencana:\n"
+                + aiHeadTailTruncate(planText, limit: 2500)
+                + "\nIkuti rencana itu; sesuaikan hanya bila "
+                + "hasil tool menunjukkan rencana keliru, dan "
+                + "sebut penyesuaiannya di jawaban akhir."
+        }
+        if !reviewNote.isEmpty {
+            text += "\n\nCatatan Reviewer (putaran "
+                + "\(max(reviewRound, 1))):\n"
+                + aiHeadTailTruncate(reviewNote, limit: 2000)
+                + "\nPerbaiki hanya yang disebut Reviewer, "
+                + "jangan ulangi tool yang sudah selesai dan "
+                + "tidak terkait perbaikan."
+        }
+        return text
+    }
+
+    private func runMultiLoop(server: HostProfile?) async {
+        defer {
+            activeRoleLabel = ""
+            thinking = false
+            streamingText = ""
+            streamingReasoning = ""
+            persist()
+        }
+        let checkpoint = session.checkpoint
+        let checkpointRole = checkpoint?.multiRole ?? ""
+        let hasPendingTools =
+            !(checkpoint?.pendingTools.isEmpty ?? true)
+        var reviewRound = checkpoint?.reviewRound ?? 0
+        var planText = checkpoint?.planText ?? ""
+        var reviewNote = checkpoint?.reviewNote ?? ""
+        var executorSummary = checkpoint?.executorSummary ?? ""
+        if planText.isEmpty {
+            planText = session.items.last(where: {
+                ($0.roleLabel ?? "").hasPrefix("Perencana")
+            })?.text ?? ""
+        }
+        if executorSummary.isEmpty {
+            executorSummary = String((session.items.last(where: {
+                $0.kind == "assistant"
+                    && ($0.roleLabel ?? "")
+                        .hasPrefix("Eksekutor")
+            })?.text ?? "").prefix(6000))
+        }
+        // Fase awal: resume peran checkpoint; tool pending
+        // selalu diselesaikan Eksekutor dulu (Perencana tidak
+        // mengulang rencana di atas tool yang belum selesai);
+        // pesan baru mulai dari Perencana bila aktif.
+        var phase: String
+        if hasPendingTools {
+            phase = "executor"
+        } else if ["planner", "executor", "reviewer"]
+            .contains(checkpointRole) {
+            phase = checkpointRole
+        } else {
+            // Tugas baru: putaran/catatan lama tidak dibawa.
+            reviewRound = 0
+            planText = ""
+            reviewNote = ""
+            executorSummary = ""
+            phase = multiAgent.planner.enabled
+                ? "planner" : "executor"
+        }
+        var phaseCount = 0
+        while true {
+            phaseCount += 1
+            if phaseCount > 12 || Task.isCancelled {
+                let ctx = roleContext(
+                    ["planner", "executor", "reviewer"]
+                        .contains(phase) ? phase : "executor")
+                interruptRole(ctx: ctx,
+                              reviewRound: reviewRound,
+                              planText: planText,
+                              reviewNote: reviewNote,
+                              executorSummary: executorSummary)
+                return
+            }
+            switch phase {
+            case "planner":
+                if !multiAgent.planner.enabled {
+                    phase = "executor"
+                    continue
+                }
+                let ctx = roleContext("planner")
+                activeRoleLabel = ctx.label
+                thinking = true
+                updateCheckpoint {
+                    $0.status = "running"
+                    $0.phase = "model"
+                    $0.multiRole = "planner"
+                    $0.reviewRound = reviewRound
+                    $0.planText = planText
+                    $0.reviewNote = reviewNote
+                    $0.executorSummary = executorSummary
+                    $0.lastError = ""
+                }
+                guard roleReady(ctx: ctx,
+                                reviewRound: reviewRound,
+                                planText: planText,
+                                reviewNote: reviewNote,
+                                executorSummary: executorSummary)
+                else { return }
+                let userText = "Tugas user terakhir:\n"
+                    + aiHeadTailTruncate(lastUserTaskText(),
+                                         limit: 3000)
+                    + "\n\nKonteks percakapan (ringkasan hemat "
+                    + "token; tool berikut sudah dijalankan, "
+                    + "jangan direncanakan ulang tanpa alasan "
+                    + "baru):\n" + flattenedRoleContext()
+                    + "\n\nSusun rencana langkah bernomor untuk "
+                    + "Eksekutor."
+                do {
+                    let result = try await callRoleTextWithRetry(
+                        ctx: ctx,
+                        system: plannerSystemPrompt(server: server),
+                        userText: userText)
+                    thinking = false
+                    guard !result.text.isEmpty else {
+                        failRole(
+                            ctx: ctx,
+                            detail: result.emptyNote.isEmpty
+                                ? "menjawab kosong."
+                                : result.emptyNote + ".",
+                            reviewRound: reviewRound,
+                            planText: planText,
+                            reviewNote: reviewNote,
+                            executorSummary: executorSummary)
+                        return
+                    }
+                    planText = result.text
+                    session.items.append(AIItem(
+                        kind: "assistant", text: result.text,
+                        roleLabel: ctx.label))
+                    updateCheckpoint {
+                        $0.status = "running"
+                        $0.phase = "model"
+                        $0.multiRole = "executor"
+                        $0.reviewRound = reviewRound
+                        $0.planText = planText
+                        $0.reviewNote = reviewNote
+                        $0.lastError = ""
+                    }
+                    persist()
+                    phase = "executor"
+                } catch {
+                    if Task.isCancelled
+                        || error is CancellationError {
+                        interruptRole(
+                            ctx: ctx, reviewRound: reviewRound,
+                            planText: planText,
+                            reviewNote: reviewNote,
+                            executorSummary: executorSummary)
+                    } else {
+                        recordUnreported(roleCtx: ctx)
+                        failRole(
+                            ctx: ctx,
+                            detail: error.localizedDescription,
+                            reviewRound: reviewRound,
+                            planText: planText,
+                            reviewNote: reviewNote,
+                            executorSummary: executorSummary)
+                    }
+                    return
+                }
+            case "reviewer":
+                if !multiAgent.reviewer.enabled {
+                    // Reviewer dimatikan user: tugas selesai,
+                    // jawaban Eksekutor tetap jawaban utama.
+                    session.checkpoint = nil
+                    persist()
+                    return
+                }
+                let ctx = roleContext("reviewer")
+                activeRoleLabel = ctx.label
+                thinking = true
+                updateCheckpoint {
+                    $0.status = "running"
+                    $0.phase = "model"
+                    $0.multiRole = "reviewer"
+                    $0.reviewRound = reviewRound
+                    $0.planText = planText
+                    $0.reviewNote = reviewNote
+                    $0.executorSummary = executorSummary
+                    $0.lastError = ""
+                }
+                guard roleReady(ctx: ctx,
+                                reviewRound: reviewRound,
+                                planText: planText,
+                                reviewNote: reviewNote,
+                                executorSummary: executorSummary)
+                else { return }
+                let userText = "Tugas user terakhir:\n"
+                    + aiHeadTailTruncate(lastUserTaskText(),
+                                         limit: 3000)
+                    + (planText.isEmpty ? ""
+                        : "\n\nRencana Perencana:\n"
+                            + aiHeadTailTruncate(planText,
+                                                 limit: 2500))
+                    + "\n\nJawaban akhir Eksekutor:\n"
+                    + aiHeadTailTruncate(
+                        executorSummary.isEmpty
+                            ? "(Eksekutor tidak memberi jawaban akhir)"
+                            : executorSummary,
+                        limit: max(3000,
+                                   AIStore.toolOutputLimit))
+                    + "\n\nOutput tool terakhir:\n"
+                    + lastToolOutputsText()
+                    + "\n\nNilai dengan format wajib: baris "
+                    + "pertama LOLOS atau PERLU PERBAIKAN, lalu "
+                    + "alasan singkat."
+                do {
+                    let result = try await callRoleTextWithRetry(
+                        ctx: ctx,
+                        system: reviewerSystemPrompt(),
+                        userText: userText)
+                    thinking = false
+                    guard !result.text.isEmpty else {
+                        failRole(
+                            ctx: ctx,
+                            detail: result.emptyNote.isEmpty
+                                ? "menjawab kosong."
+                                : result.emptyNote + ".",
+                            reviewRound: reviewRound,
+                            planText: planText,
+                            reviewNote: reviewNote,
+                            executorSummary: executorSummary)
+                        return
+                    }
+                    reviewRound += 1
+                    let firstLine = result.text
+                        .components(separatedBy: "\n")
+                        .map { $0.trimmingCharacters(
+                            in: .whitespaces) }
+                        .first(where: { !$0.isEmpty })?
+                        .uppercased() ?? ""
+                    let needsFix = firstLine
+                        .contains("PERLU PERBAIKAN")
+                    let passed = !needsFix
+                        && firstLine.contains("LOLOS")
+                    var segment = result.text
+                    if needsFix && reviewRound >= 2 {
+                        segment += "\n\n— Batas 2 putaran review "
+                            + "tercapai; berhenti di sini dan "
+                            + "laporkan apa adanya. Jawaban "
+                            + "Eksekutor di atas tetap jawaban "
+                            + "utama, catatan Reviewer ini belum "
+                            + "terpenuhi."
+                    } else if !needsFix && !passed {
+                        segment += "\n\n— Format Reviewer tidak "
+                            + "jelas (baris pertama bukan LOLOS/"
+                            + "PERLU PERBAIKAN), jadi tidak ada "
+                            + "putaran perbaikan otomatis; "
+                            + "jawaban Eksekutor tetap jawaban "
+                            + "utama."
+                    }
+                    session.items.append(AIItem(
+                        kind: "assistant", text: segment,
+                        roleLabel: ctx.label))
+                    if needsFix && reviewRound < 2 {
+                        reviewNote = result.text
+                        updateCheckpoint {
+                            $0.status = "running"
+                            $0.phase = "model"
+                            $0.multiRole = "executor"
+                            $0.reviewRound = reviewRound
+                            $0.planText = planText
+                            $0.reviewNote = reviewNote
+                            $0.executorSummary = executorSummary
+                            $0.lastError = ""
+                        }
+                        persist()
+                        phase = "executor"
+                    } else {
+                        session.checkpoint = nil
+                        persist()
+                        return
+                    }
+                } catch {
+                    if Task.isCancelled
+                        || error is CancellationError {
+                        interruptRole(
+                            ctx: ctx, reviewRound: reviewRound,
+                            planText: planText,
+                            reviewNote: reviewNote,
+                            executorSummary: executorSummary)
+                    } else {
+                        recordUnreported(roleCtx: ctx)
+                        failRole(
+                            ctx: ctx,
+                            detail: error.localizedDescription,
+                            reviewRound: reviewRound,
+                            planText: planText,
+                            reviewNote: reviewNote,
+                            executorSummary: executorSummary)
+                    }
+                    return
+                }
+            default:  // executor (wajib, tidak bisa dimatikan)
+                let ctx = roleContext("executor")
+                activeRoleLabel = ctx.label
+                updateCheckpoint {
+                    $0.status = "running"
+                    $0.multiRole = "executor"
+                    $0.reviewRound = reviewRound
+                    $0.planText = planText
+                    $0.reviewNote = reviewNote
+                    $0.executorSummary = executorSummary
+                }
+                let outcome = await runModelLoop(
+                    server: server, config: ctx.config,
+                    roleCtx: ctx,
+                    ephemeral: executorEphemeral(
+                        planText: planText,
+                        reviewNote: reviewNote,
+                        reviewRound: reviewRound))
+                guard let outcome else { return }
+                executorSummary = String(outcome.prefix(6000))
+                reviewNote = ""
+                if !multiAgent.reviewer.enabled {
+                    session.checkpoint = nil
+                    persist()
+                    return
+                }
+                phase = "reviewer"
+            }
+        }
     }
 
     // Retry per kartu tool gagal/terputus: tool + argumen persis
@@ -2049,30 +3197,15 @@ final class AIChatEngine: ObservableObject {
         return value
     }
 
-    private func callModel(server: HostProfile?,
-                           key: String) async throws -> [String: Any] {
-        let history = aiHistoryForModel(session.historyJSON)
-        streamingText = ""
-        streamingReasoning = ""
-        let callStart = Date()
-        let reply = try await aiCallProvider(
-            system: systemPrompt(server: server), history: history,
-            tools: planMode ? nil : aiToolDefinitions(), key: key,
-            onText: { [weak self] text in
-                Task { @MainActor in self?.streamingText = text }
-            },
-            onReasoning: { [weak self] text in
-                Task { @MainActor in
-                    self?.streamingReasoning = text
-                }
-            })
-        let reasoningSecs = reply.reasoning.isEmpty
-            ? 0 : Date().timeIntervalSince(callStart)
-        // Hanya angka usage resmi server. Tidak ada usage =
-        // request dicatat tidak dilaporkan, token tidak ditebak.
+    // Catat usage satu request selesai: total chat + global
+    // sekali, plus rincian per peran bila Multi Agent (angka
+    // yang sama dirinci, bukan dobel). Tanpa usage server =
+    // tidak dilaporkan, token tidak ditebak.
+    private func recordUsage(_ usage: [String: Any]?,
+                             roleCtx: AIRoleContext?) {
         var sessionUsage = session.usage ?? AITokenUsage()
         var globalUsage = AIStore.usage
-        if let u = reply.usage, aiUsageHasServerData(u) {
+        if let u = usage, aiUsageHasServerData(u) {
             let input = aiUsageInt(u, "prompt_tokens")
                 ?? aiUsageInt(u, "promptTokenCount") ?? 0
             let output = aiUsageInt(u, "completion_tokens")
@@ -2089,13 +3222,78 @@ final class AIChatEngine: ObservableObject {
                                         cached: cached, total: total)
             globalUsage.addServerUsage(input: input, output: output,
                                        cached: cached, total: total)
+            if let roleCtx {
+                sessionUsage.addRoleUsage(
+                    role: roleCtx.display,
+                    provider: roleCtx.config.providerName,
+                    model: roleCtx.config.model, input: input,
+                    output: output, cached: cached, total: total)
+                globalUsage.addRoleUsage(
+                    role: roleCtx.display,
+                    provider: roleCtx.config.providerName,
+                    model: roleCtx.config.model, input: input,
+                    output: output, cached: cached, total: total)
+            }
         } else {
             sessionUsage.unreported += 1
             globalUsage.unreported += 1
+            if let roleCtx {
+                sessionUsage.addRoleUnreported(
+                    role: roleCtx.display,
+                    provider: roleCtx.config.providerName,
+                    model: roleCtx.config.model)
+                globalUsage.addRoleUnreported(
+                    role: roleCtx.display,
+                    provider: roleCtx.config.providerName,
+                    model: roleCtx.config.model)
+            }
         }
         session.usage = sessionUsage
         AIStore.usage = globalUsage
         persist()
+    }
+
+    // Request gagal sebelum ada usage server: dicatat tidak
+    // dilaporkan sekali (total + rincian peran), tidak ditebak.
+    private func recordUnreported(roleCtx: AIRoleContext?) {
+        recordUsage(nil, roleCtx: roleCtx)
+    }
+
+    // Request Eksekutor / satu model: history hemat token
+    // yang ada + konteks ephemeral Multi Agent (rencana/
+    // catatan Reviewer) sebagai pesan user tambahan yang
+    // TIDAK masuk historyJSON, jadi history tidak dobel dan
+    // urutan pesan user untuk edit/retry tidak berubah.
+    // config nil = provider chat saat ini (jalur lama persis).
+    private func callModel(server: HostProfile?,
+                           key: String,
+                           config: AIProviderConfig? = nil,
+                           roleCtx: AIRoleContext? = nil,
+                           ephemeral: String = "")
+        async throws -> [String: Any] {
+        var history = aiHistoryForModel(session.historyJSON)
+        if !ephemeral.isEmpty {
+            history.append(["role": "user",
+                            "content": ephemeral])
+        }
+        streamingText = ""
+        streamingReasoning = ""
+        let callStart = Date()
+        let reply = try await aiCallProvider(
+            system: systemPrompt(server: server), history: history,
+            tools: planMode ? nil : aiToolDefinitions(), key: key,
+            config: config,
+            onText: { [weak self] text in
+                Task { @MainActor in self?.streamingText = text }
+            },
+            onReasoning: { [weak self] text in
+                Task { @MainActor in
+                    self?.streamingReasoning = text
+                }
+            })
+        let reasoningSecs = reply.reasoning.isEmpty
+            ? 0 : Date().timeIntervalSince(callStart)
+        recordUsage(reply.usage, roleCtx: roleCtx)
         return ["choices": [["message": reply.message]],
                 "reasoning": reply.reasoning,
                 "reasoning_seconds": reasoningSecs]
@@ -2816,7 +4014,12 @@ struct AIChatView: View {
             AIChatSettingsView(
                 historyJSON: engine.session.historyJSON,
                 systemChars: engine.systemPromptChars(
-                    server: server))
+                    server: server),
+                multiAgent: engine.multiAgent,
+                usage: engine.usage,
+                onMultiAgentChange: {
+                    engine.setMultiAgent($0)
+                })
         }
         .sheet(isPresented: $showSkills) {
             AISkillsView(
@@ -2936,6 +4139,32 @@ struct AIChatView: View {
             }
             .buttonStyle(.plain)
             Spacer()
+            Button {
+                engine.setMultiAgentEnabled(
+                    !engine.multiAgent.enabled)
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "person.3.fill")
+                        .font(.caption)
+                    Text("Multi")
+                        .font(.caption.weight(.semibold))
+                }
+                .foregroundStyle(engine.multiAgent.enabled
+                    ? Color.white : Color.primary)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(
+                    engine.multiAgent.enabled
+                        ? MJRAccent.purple
+                        : Color(.secondarySystemBackground)
+                            .opacity(0.9)))
+                .overlay(Capsule().stroke(
+                    Color.primary.opacity(0.12), lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(engine.multiAgent.enabled
+                ? "Multi Agent aktif, ketuk untuk mematikan"
+                : "Multi Agent nonaktif, ketuk untuk mengaktifkan")
             Button { newChat() } label: {
                 Image(systemName: "square.and.pencil").font(.title3)
                     .foregroundStyle(Color.primary)
@@ -2955,6 +4184,17 @@ struct AIChatView: View {
                     Label("Sent Messages", systemImage: "text.bubble")
                 }
                 Divider()
+                Button {
+                    engine.setMultiAgentEnabled(
+                        !engine.multiAgent.enabled)
+                } label: {
+                    Label(engine.multiAgent.enabled
+                            ? "Multi Agent: ON"
+                            : "Multi Agent: OFF",
+                          systemImage: engine.multiAgent.enabled
+                            ? "checkmark.circle.fill"
+                            : "person.3")
+                }
                 Button { showModelSettings = true } label: {
                     Label("Model Settings",
                               systemImage: "cpu")
@@ -2992,10 +4232,13 @@ struct AIChatView: View {
 
     private func newChat() {
         engine.stop()
+        // Chat baru mengikuti Multi Agent terakhir yang
+        // diatur (toggle + peran); belum pernah diatur = OFF.
         engine.loadSession(AISession(
             serverId: server?.id ?? "",
             serverName: server?.name ?? "",
-            model: AIStore.model))
+            model: AIStore.model,
+            multiAgent: AIStore.multiAgentTemplate))
     }
 
     private var lastAssistantIndex: Int? {
@@ -3092,7 +4335,14 @@ struct AIChatView: View {
                             duration: 0, live: true)
                     }
                     if !engine.streamingText.isEmpty {
-                        AIMarkdownView(text: engine.streamingText)
+                        VStack(alignment: .leading, spacing: 6) {
+                            if !engine.activeRoleLabel.isEmpty {
+                                AIRoleLabelView(
+                                    label: engine.activeRoleLabel)
+                            }
+                            AIMarkdownView(
+                                text: engine.streamingText)
+                        }
                     }
                     if engine.thinking
                         && engine.streamingText.isEmpty
@@ -3106,7 +4356,10 @@ struct AIChatView: View {
                                     .fill(Color.primary.opacity(0.55))
                                     .frame(width: 7, height: 7)
                             }
-                            Text("Thinking...")
+                            Text(engine.activeRoleLabel.isEmpty
+                                ? "Thinking..."
+                                : engine.activeRoleLabel
+                                    + " berpikir...")
                                 .foregroundStyle(.secondary)
                         }
                         .padding(.vertical, 4)
@@ -3177,7 +4430,10 @@ struct AIChatView: View {
         if engine.isRunning {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text(engine.backgroundExpired
+                Text((engine.activeRoleLabel.isEmpty
+                        ? ""
+                        : engine.activeRoleLabel + " · ")
+                    + (engine.backgroundExpired
                     ? "Waktu background iOS habis; checkpoint "
                         + "tersimpan, hasil tool tidak hilang."
                     : keepAlive.isActive
@@ -3192,7 +4448,7 @@ struct AIChatView: View {
                     : "Berjalan di background — aman pindah "
                         + "layar/tab. iOS memberi waktu terbatas "
                         + "(±30 detik–3 menit); checkpoint "
-                        + "tersimpan tiap langkah.")
+                        + "tersimpan tiap langkah."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 0)
@@ -3734,6 +4990,43 @@ struct AIChatView: View {
     }
 }
 
+// Chip label segmen Multi Agent: "Perencana · model" /
+// "Eksekutor · model" / "Reviewer · model".
+struct AIRoleLabelView: View {
+    let label: String
+    private var icon: String {
+        if label.hasPrefix("Perencana") {
+            return "list.bullet.clipboard"
+        }
+        if label.hasPrefix("Reviewer") {
+            return "checkmark.shield"
+        }
+        return "hammer"
+    }
+    private var accent: Color {
+        if label.hasPrefix("Perencana") { return MJRAccent.indigo }
+        if label.hasPrefix("Reviewer") { return MJRAccent.green }
+        return MJRAccent.purple
+    }
+    var body: some View {
+        HStack(spacing: 5) {
+            MJRPlainIcon(systemName: icon, accent: accent,
+                         size: 13)
+            Text(label)
+                .font(.caption.weight(.semibold))
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .foregroundStyle(Color.primary)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 4)
+        .background(Capsule().fill(accent.opacity(0.14)))
+        .overlay(Capsule().stroke(accent.opacity(0.35),
+                                  lineWidth: 1))
+        .accessibilityLabel("Segmen " + label)
+    }
+}
+
 struct AIItemView: View {
     @Environment(\.colorScheme) var colorScheme
     let item: AIItem
@@ -3958,6 +5251,10 @@ struct AIItemView: View {
     @ViewBuilder
     private var assistantBubble: some View {
             VStack(alignment: .leading, spacing: 6) {
+                if let roleLabel = item.roleLabel,
+                   !roleLabel.isEmpty {
+                    AIRoleLabelView(label: roleLabel)
+                }
                 AICollapsibleMarkdownView(
                     text: item.text,
                     initiallyExpanded: initiallyExpanded)
@@ -5042,6 +6339,21 @@ struct AIChatSettingsView: View {
     @Environment(\.dismiss) var dismiss
     var historyJSON: [String] = []
     var systemChars: Int = 0
+    var usage: AITokenUsage = AITokenUsage()
+    var onMultiAgentChange: (AIMultiAgentConfig) -> Void = { _ in }
+    @State var multi: AIMultiAgentConfig
+
+    init(historyJSON: [String] = [], systemChars: Int = 0,
+         multiAgent: AIMultiAgentConfig = AIMultiAgentConfig(),
+         usage: AITokenUsage = AITokenUsage(),
+         onMultiAgentChange: @escaping (AIMultiAgentConfig)
+            -> Void = { _ in }) {
+        self.historyJSON = historyJSON
+        self.systemChars = systemChars
+        self.usage = usage
+        self.onMultiAgentChange = onMultiAgentChange
+        _multi = State(initialValue: multiAgent)
+    }
     // Hidup mengikuti picker di layar ini, bukan nilai statis
     // saat sheet dibuka.
     private var nextRequestChars: Int {
@@ -5059,6 +6371,32 @@ struct AIChatSettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                multiAgentSection
+                multiRoleSection(
+                    title: "Perencana", icon: "list.bullet.clipboard",
+                    accent: MJRAccent.indigo, role: $multi.planner,
+                    canDisable: true, isExecutor: false)
+                multiRoleSection(
+                    title: "Eksekutor", icon: "hammer",
+                    accent: MJRAccent.purple, role: $multi.executor,
+                    canDisable: false, isExecutor: true)
+                multiRoleSection(
+                    title: "Reviewer", icon: "checkmark.shield",
+                    accent: MJRAccent.green, role: $multi.reviewer,
+                    canDisable: true, isExecutor: false)
+                if !usage.byRole.isEmpty {
+                    Section(header: MJRSectionHeader(title: "Usage per peran (chat ini)", systemName: "gauge", accent: MJRAccent.purple)) {
+                        ForEach(usage.byRole) { entry in
+                            aiRoleUsageRow(entry)
+                        }
+                        Text("Hanya angka usage resmi server per "
+                            + "request peran. Request tanpa usage "
+                            + "server ditandai tidak dilaporkan, "
+                            + "tokennya tidak ditebak.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 Section(header: MJRSectionHeader(title: "Persetujuan perintah", systemName: "checkmark.shield", accent: MJRAccent.green)) {
                     Picker("Mode", selection: $approvalMode) {
                         Text("Tanya dulu").tag("ask")
@@ -5192,11 +6530,184 @@ struct AIChatSettingsView: View {
                     }
                 }
             }
+            .onChange(of: multi) { value in
+                onMultiAgentChange(value)
+            }
             .navigationTitle("Chat Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Tutup") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+// Baris rincian usage satu peran (dipakai Chat Settings +
+// sheet Token Usage).
+@ViewBuilder
+func aiRoleUsageRow(_ entry: AIRoleUsage) -> some View {
+    HStack(spacing: 10) {
+        MJRPlainIcon(
+            systemName: entry.role == "Perencana"
+                ? "list.bullet.clipboard"
+                : entry.role == "Reviewer"
+                    ? "checkmark.shield" : "hammer",
+            accent: MJRAccent.purple, size: 20)
+        VStack(alignment: .leading, spacing: 1) {
+            Text(entry.role + " · " + entry.provider)
+                .font(.subheadline)
+            Text(entry.model)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        Spacer(minLength: 0)
+        VStack(alignment: .trailing, spacing: 1) {
+            Text(aiFullNumber(entry.total) + " token")
+                .font(.subheadline)
+                .monospacedDigit()
+            Text("\(entry.requests) request"
+                + (entry.unreported > 0
+                    ? " · \(entry.unreported) tidak dilaporkan"
+                    : ""))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+extension AIChatSettingsView {
+    @ViewBuilder
+    var multiAgentSection: some View {
+        Section(header: MJRSectionHeader(
+            title: "Multi Agent", systemName: "person.3",
+            accent: MJRAccent.purple)) {
+            Toggle("Multi Agent untuk chat ini", isOn: $multi.enabled)
+            Text(multi.enabled
+                ? "Per pesan: Perencana menyusun rencana tanpa "
+                    + "tool, Eksekutor menjalankan tool, Reviewer "
+                    + "memeriksa hasil (maks 2 putaran perbaikan). "
+                    + "Tiap peran bisa beda provider/model/API. "
+                    + "Berlaku pesan/loop berikutnya; checkpoint "
+                    + "yang terputus diselesaikan dengan peran "
+                    + "terakhirnya, tool selesai tidak diulang. "
+                    + "Chat baru mengikuti pengaturan terakhir ini."
+                : "OFF = satu model persis seperti biasa. ON = "
+                    + "Perencana (tanpa tool) → Eksekutor (tool) "
+                    + "→ Reviewer (tanpa tool), tiap peran bisa "
+                    + "beda provider/model/API dari provider "
+                    + "tersimpan. Pengaturan ini khusus chat ini; "
+                    + "chat baru mengikuti pengaturan terakhir.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    func multiRoleSection(title: String, icon: String,
+                          accent: Color,
+                          role: Binding<AIRoleConfig>,
+                          canDisable: Bool,
+                          isExecutor: Bool) -> some View {
+        let resolved = AIStore.providerConfig(
+            for: role.wrappedValue)
+        Section(header: MJRSectionHeader(
+            title: title, systemName: icon, accent: accent)) {
+            if canDisable {
+                Toggle("\(title) aktif", isOn: role.enabled)
+            } else {
+                HStack(spacing: 10) {
+                    MJRPlainIcon(systemName: "lock.fill",
+                                 accent: accent, size: 18)
+                    Text("Eksekutor wajib aktif (yang menjalankan "
+                        + "tool dan memberi jawaban utama).")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if !canDisable || role.wrappedValue.enabled {
+                Picker("Provider \(title)",
+                       selection: role.provider) {
+                    Text("Ikut chat saat ini").tag("")
+                    ForEach(AIStore.providers) { preset in
+                        Text(preset.name).tag(preset.id)
+                    }
+                }
+                .onChange(of: role.wrappedValue.provider) { id in
+                    // Ganti provider peran: model mulai dari
+                    // model tersimpan provider itu.
+                    role.wrappedValue.model = id.isEmpty
+                        ? "" : AIStore.model(for: id)
+                }
+                if role.wrappedValue.provider.isEmpty {
+                    Text("Mengikuti chat saat ini: "
+                        + "\(AIStore.preset.name) · "
+                        + "\(AIStore.model). Ganti provider di "
+                        + "atas untuk memakai API/model lain "
+                        + "khusus peran ini.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } else {
+                    let providerId = role.wrappedValue.provider
+                    let savedModels = AIStore.models(
+                        for: providerId)
+                    let currentModel = role.wrappedValue.model
+                        .isEmpty
+                        ? AIStore.model(for: providerId)
+                        : role.wrappedValue.model
+                    let modelOptions = savedModels.contains(
+                        currentModel) || currentModel.isEmpty
+                        ? savedModels
+                        : [currentModel] + savedModels
+                    if !modelOptions.isEmpty {
+                        Picker("Model \(title)",
+                               selection: Binding(
+                                get: { currentModel },
+                                set: { role.wrappedValue.model = $0 })) {
+                            ForEach(modelOptions, id: \.self) { name in
+                                Text(name).tag(name)
+                            }
+                        }
+                    }
+                    TextField("Atau ketik model \(title)",
+                              text: role.model)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .font(.footnote.monospaced())
+                    if AIStore.apiKey(for: providerId)
+                        .trimmingCharacters(in: .whitespaces)
+                        .isEmpty {
+                        Label("API Key \(AIStore.preset(for: providerId).name) belum diisi. Isi di Model Settings dengan provider itu dipilih; peran ini gagal sampai key-nya ada. Key tidak ditampilkan di sini.",
+                              systemImage: "key")
+                            .font(.footnote)
+                            .foregroundStyle(Color.orange)
+                    }
+                }
+                if isExecutor,
+                   let warning = aiToolCallingWarning(
+                    providerId: resolved.providerId,
+                    model: resolved.model) {
+                    Label(warning,
+                          systemImage: "exclamationmark.triangle")
+                        .font(.footnote)
+                        .foregroundStyle(Color.orange)
+                }
+                if !isExecutor {
+                    Text(title == "Perencana"
+                        ? "Satu request tanpa tool sama sekali; "
+                            + "rencana bernomor tampil sebagai "
+                            + "segmen berlabel. Model teks biasa "
+                            + "boleh."
+                        : "Satu request tanpa tool; baris "
+                            + "pertama LOLOS atau PERLU "
+                            + "PERBAIKAN. Perlu perbaikan kembali "
+                            + "ke Eksekutor, maks 2 putaran "
+                            + "review. Model teks biasa boleh.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
             }
         }
@@ -5407,6 +6918,20 @@ struct AIUsageView: View {
                             .foregroundStyle(.secondary)
                     } else {
                         rows(usage)
+                    }
+                }
+                if !usage.byRole.isEmpty {
+                    Section(header: MJRSectionHeader(title: "Per peran Multi Agent (chat ini)", systemName: "person.3", accent: MJRAccent.purple)) {
+                        ForEach(usage.byRole) { entry in
+                            aiRoleUsageRow(entry)
+                        }
+                    }
+                }
+                if !all.byRole.isEmpty {
+                    Section(header: MJRSectionHeader(title: "Per peran Multi Agent (semua chat)", systemName: "person.3.fill", accent: MJRAccent.indigo)) {
+                        ForEach(all.byRole) { entry in
+                            aiRoleUsageRow(entry)
+                        }
                     }
                 }
                 Section(header: MJRSectionHeader(title: "Semua chat", systemName: "tray.full", accent: MJRAccent.indigo)) {

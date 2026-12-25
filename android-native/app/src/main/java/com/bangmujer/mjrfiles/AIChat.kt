@@ -63,6 +63,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
@@ -171,7 +172,10 @@ data class AIItem(
     // save_file: content URI file tersimpan (Buka/Bagikan).
     val savedPath: String = "",
     // save_script: id script di menu Script.
-    val savedScriptId: String = ""
+    val savedScriptId: String = "",
+    // Multi Agent: label segmen "Perencana · model" dsb.
+    // "" = chat satu model / sesi lama, tampil seperti dulu.
+    val roleLabel: String = ""
 )
 
 // Tool yang diminta model tapi hasilnya belum masuk history.
@@ -219,7 +223,114 @@ data class AISession(
     var cpStep: Int = 0,
     var cpPhase: String = "model",
     var cpPending: MutableList<AIPendingTool> = mutableListOf(),
-    var cpError: String = ""
+    var cpError: String = "",
+    // --- Multi Agent (v0.3.64) ---
+    // Per chat, persisten. Sesi lama JSON tanpa field ini =
+    // false (satu model persis dulu). Provider/model peran
+    // "" = mengikuti provider/model chat saat ini; picker
+    // Chat Settings menulis eksplisit. Eksekutor tidak bisa
+    // dimatikan (tidak ada field on/off untuknya).
+    var multiAgent: Boolean = false,
+    var maPlannerOn: Boolean = true,
+    var maReviewerOn: Boolean = true,
+    var maPlannerProvider: String = "",
+    var maPlannerModel: String = "",
+    var maExecutorProvider: String = "",
+    var maExecutorModel: String = "",
+    var maReviewerProvider: String = "",
+    var maReviewerModel: String = "",
+    // Usage server per peran+provider+model chat ini.
+    var maUsage: MutableList<AIRoleUsage> = mutableListOf(),
+    // Checkpoint peran: cpRole = peran yang sedang/berikutnya
+    // jalan (planner|executor|reviewer, "" = satu model /
+    // belum mulai). Resume/Lanjutkan meneruskan peran itu
+    // saja. cpPlan/cpReviewNote/cpExecutorAnswer disimpan
+    // supaya resume tidak mengulang peran sebelumnya dan
+    // tidak masuk history API (hemat token, history utuh).
+    var cpRole: String = "",
+    var cpReviewRound: Int = 0,
+    var cpTask: String = "",
+    var cpPlan: String = "",
+    var cpReviewNote: String = "",
+    var cpExecutorAnswer: String = ""
+)
+
+// Usage resmi server satu peran pada satu provider+model:
+// usage = [total,input,cached,output,requests,context,
+// unreported], bentuk sama dengan usage chat. Request gagal /
+// tanpa field usage hanya menaikkan unreported, token tidak
+// ditebak dan tidak dihitung dobel.
+data class AIRoleUsage(
+    val role: String,
+    val provider: String,
+    val model: String,
+    val usage: LongArray = LongArray(7)
+) {
+    fun toJson(): JSONObject {
+        val arr = JSONArray()
+        for (v in usage) arr.put(v)
+        return JSONObject().put("role", role)
+            .put("provider", provider).put("model", model)
+            .put("usage", arr)
+    }
+    companion object {
+        fun fromJson(o: JSONObject): AIRoleUsage {
+            val arr = o.optJSONArray("usage")
+            return AIRoleUsage(
+                o.optString("role"), o.optString("provider"),
+                o.optString("model"),
+                LongArray(7) { arr?.optLong(it) ?: 0L })
+        }
+    }
+}
+
+fun aiRoleName(roleId: String): String = when (roleId) {
+    "planner" -> "Perencana"
+    "executor" -> "Eksekutor"
+    "reviewer" -> "Reviewer"
+    else -> "Model"
+}
+
+// Label segmen di atas jawaban peran: "Perencana · model".
+fun aiRoleLabel(roleId: String, model: String): String =
+    aiRoleName(roleId) + " · " + model.ifBlank { "model belum diisi" }
+
+// Heuristik nama model yang dikenal BUKAN model chat tool
+// calling (embedding/tts/gambar/base/instruct lama dsb).
+// Hanya peringatan untuk Eksekutor, tidak pernah memblokir:
+// nama model saja tidak membuktikan kemampuan provider, dan
+// model tak dikenal tidak diperingatkan.
+fun aiExecutorToolWarning(provider: String, model: String): String? {
+    val m = model.lowercase()
+    if (m.isBlank()) return null
+    val knownNoTool = listOf(
+        "embedding", "whisper", "tts", "dall-e", "dalle",
+        "stable-diffusion", "flux", "moderation", "rerank",
+        "bge-", "llama-guard", "guard-", "gpt-3.5-turbo-instruct",
+        "davinci", "babbage", "o1-preview", "o1-mini",
+        "imagen", "sora", "veo-", "lyria", "chirp",
+        "text-embedding", "image-generation"
+    ).any { m.contains(it) } || m.endsWith("-base") ||
+        m.contains("-base-")
+    if (!knownNoTool) return null
+    return "Model ini dikenal kemungkinan tidak mendukung " +
+        "tool calling (heuristik nama model). Eksekutor " +
+        "butuh tool calling untuk run_script/save_file/" +
+        "save_script/web/panel; kalau provider menolak " +
+        "tools atau model tidak pernah memanggil tool, " +
+        "ganti model Eksekutor. Tetap bisa dipilih, " +
+        "tidak diblokir."
+}
+
+// Konfigurasi efektif satu peran untuk satu request:
+// settings tampilan provider peran itu + key provider itu
+// (hanya di memori selama request, tidak ditampilkan/dilog).
+data class AIRoleConfig(
+    val roleId: String,
+    val provider: String,
+    val model: String,
+    val settings: AISettings,
+    val key: String
 )
 
 data class AISkill(
@@ -431,13 +542,29 @@ fun aiNextRequestChars(
     history, settings, toolLimit, historyLimit
 ).sumOf { it.toString().length }
 
-class AISettings(private val store: AppStore) {
+// providerOverride/modelOverride: tampilan settings untuk
+// satu peran Multi Agent pada provider lain TANPA mengubah
+// provider/model chat utama. Base URL/model/key tetap dibaca
+// dari slot per-provider yang sama (encrypted prefs), jadi
+// key tiap provider dipakai apa adanya dan tidak ditampilkan.
+class AISettings(
+    private val store: AppStore,
+    private val providerOverride: String? = null,
+    private val modelOverride: String? = null
+) {
     // Provider preset (ArxPays default lama / ChatGPT OpenAI /
     // Gemini / Claude / Custom). Base URL/model/key per provider
     // terpisah; ArxPays memakai kunci legacy supaya data lama utuh.
     var provider: String
-        get() = store.aiGet("provider") ?: "arxpays"
-        set(v) = store.aiPut("provider", v)
+        get() = providerOverride ?: store.aiGet("provider")
+            ?: "arxpays"
+        set(v) {
+            // Instance peran tidak boleh mengganti provider
+            // chat utama; hanya settings utama yang menulis.
+            if (providerOverride == null) {
+                store.aiPut("provider", v)
+            }
+        }
     private fun scoped(field: String): String =
         if (provider == "arxpays") field else "${field}_$provider"
     private val preset: AIProviderPreset
@@ -447,8 +574,13 @@ class AISettings(private val store: AppStore) {
         get() = store.aiGet(scoped("base_url")) ?: preset.defaultBase
         set(v) = store.aiPut(scoped("base_url"), v)
     var model: String
-        get() = store.aiGet(scoped("model")) ?: preset.defaultModel
-        set(v) = store.aiPut(scoped("model"), v)
+        get() = modelOverride?.takeIf { it.isNotBlank() }
+            ?: store.aiGet(scoped("model")) ?: preset.defaultModel
+        set(v) {
+            if (modelOverride == null) {
+                store.aiPut(scoped("model"), v)
+            }
+        }
     var models: List<String>
         get() = (store.aiGet(scoped("models"))
             ?: preset.defaultModels.joinToString("\n"))
@@ -486,6 +618,62 @@ class AISettings(private val store: AppStore) {
         set(v) = store.aiPut("always_allowed_tools", v.joinToString("\n"))
     val providerHost: String
         get() = try { URL(baseUrl).host } catch (e: Exception) { baseUrl }
+
+    // Settings untuk peran pada provider+model tertentu.
+    // model "" = model tersimpan provider itu.
+    fun forRole(providerId: String, model: String): AISettings =
+        AISettings(store, providerId.ifBlank { provider }, model)
+
+    // Default Multi Agent untuk chat baru: toggle + konfigurasi
+    // peran terakhir yang dipilih user (prefs). Belum pernah
+    // diatur = off, Perencana/Reviewer on, peran mengikuti
+    // provider/model chat saat ini (field kosong).
+    var multiAgentDefault: Boolean
+        get() = store.aiGet("multi_agent_default") == "1"
+        set(v) = store.aiPut("multi_agent_default",
+            if (v) "1" else "0")
+
+    fun saveMultiDefaults(session: AISession) {
+        multiAgentDefault = session.multiAgent
+        store.aiPut("multi_def_planner_on",
+            if (session.maPlannerOn) "1" else "0")
+        store.aiPut("multi_def_reviewer_on",
+            if (session.maReviewerOn) "1" else "0")
+        store.aiPut("multi_def_planner_provider",
+            session.maPlannerProvider)
+        store.aiPut("multi_def_planner_model",
+            session.maPlannerModel)
+        store.aiPut("multi_def_executor_provider",
+            session.maExecutorProvider)
+        store.aiPut("multi_def_executor_model",
+            session.maExecutorModel)
+        store.aiPut("multi_def_reviewer_provider",
+            session.maReviewerProvider)
+        store.aiPut("multi_def_reviewer_model",
+            session.maReviewerModel)
+    }
+
+    fun applyMultiDefaults(session: AISession) {
+        session.multiAgent = multiAgentDefault
+        store.aiGet("multi_def_planner_on")?.let {
+            session.maPlannerOn = it == "1"
+        }
+        store.aiGet("multi_def_reviewer_on")?.let {
+            session.maReviewerOn = it == "1"
+        }
+        session.maPlannerProvider =
+            store.aiGet("multi_def_planner_provider") ?: ""
+        session.maPlannerModel =
+            store.aiGet("multi_def_planner_model") ?: ""
+        session.maExecutorProvider =
+            store.aiGet("multi_def_executor_provider") ?: ""
+        session.maExecutorModel =
+            store.aiGet("multi_def_executor_model") ?: ""
+        session.maReviewerProvider =
+            store.aiGet("multi_def_reviewer_provider") ?: ""
+        session.maReviewerModel =
+            store.aiGet("multi_def_reviewer_model") ?: ""
+    }
 
     fun skills(): MutableList<AISkill> {
         val raw = store.aiGet("skills") ?: return mutableListOf()
@@ -546,7 +734,8 @@ class AISettings(private val store: AppStore) {
                         it.optInt("retryCount"),
                         it.optString("failureKind"),
                         it.optString("savedPath"),
-                        it.optString("savedScriptId")))
+                        it.optString("savedScriptId"),
+                        it.optString("roleLabel")))
                 }
                 val history = o.optJSONArray("history") ?: JSONArray()
                 for (j in 0 until history.length()) {
@@ -562,6 +751,39 @@ class AISettings(private val store: AppStore) {
                 session.cpStep = o.optInt("cpStep")
                 session.cpPhase = o.optString("cpPhase", "model")
                 session.cpError = o.optString("cpError")
+                // Multi Agent; sesi lama tanpa field = off,
+                // peran mengikuti chat saat ini.
+                session.multiAgent = o.optBoolean("multiAgent", false)
+                session.maPlannerOn = o.optBoolean("maPlannerOn", true)
+                session.maReviewerOn =
+                    o.optBoolean("maReviewerOn", true)
+                session.maPlannerProvider =
+                    o.optString("maPlannerProvider")
+                session.maPlannerModel = o.optString("maPlannerModel")
+                session.maExecutorProvider =
+                    o.optString("maExecutorProvider")
+                session.maExecutorModel =
+                    o.optString("maExecutorModel")
+                session.maReviewerProvider =
+                    o.optString("maReviewerProvider")
+                session.maReviewerModel =
+                    o.optString("maReviewerModel")
+                val maUsageArr = o.optJSONArray("maUsage")
+                if (maUsageArr != null) {
+                    for (j in 0 until maUsageArr.length()) {
+                        maUsageArr.optJSONObject(j)?.let {
+                            session.maUsage.add(
+                                AIRoleUsage.fromJson(it))
+                        }
+                    }
+                }
+                session.cpRole = o.optString("cpRole")
+                session.cpReviewRound = o.optInt("cpReviewRound")
+                session.cpTask = o.optString("cpTask")
+                session.cpPlan = o.optString("cpPlan")
+                session.cpReviewNote = o.optString("cpReviewNote")
+                session.cpExecutorAnswer =
+                    o.optString("cpExecutorAnswer")
                 val pendingArr = o.optJSONArray("cpPending")
                 if (pendingArr != null) {
                     for (j in 0 until pendingArr.length()) {
@@ -603,6 +825,7 @@ class AISettings(private val store: AppStore) {
                     .put("failureKind", it.failureKind)
                     .put("savedPath", it.savedPath)
                     .put("savedScriptId", it.savedScriptId)
+                    .put("roleLabel", it.roleLabel)
                 if (it.images.isNotEmpty()) {
                     val imgs = JSONArray()
                     for (img in it.images) imgs.put(img)
@@ -622,7 +845,21 @@ class AISettings(private val store: AppStore) {
                 for (v in u) usageArr.put(v)
                 sessionObj.put("usage", usageArr)
             }
-            if (s.cpStatus.isNotEmpty()) {
+            sessionObj.put("multiAgent", s.multiAgent)
+                .put("maPlannerOn", s.maPlannerOn)
+                .put("maReviewerOn", s.maReviewerOn)
+                .put("maPlannerProvider", s.maPlannerProvider)
+                .put("maPlannerModel", s.maPlannerModel)
+                .put("maExecutorProvider", s.maExecutorProvider)
+                .put("maExecutorModel", s.maExecutorModel)
+                .put("maReviewerProvider", s.maReviewerProvider)
+                .put("maReviewerModel", s.maReviewerModel)
+            if (s.maUsage.isNotEmpty()) {
+                val maArr = JSONArray()
+                for (entry in s.maUsage) maArr.put(entry.toJson())
+                sessionObj.put("maUsage", maArr)
+            }
+            if (s.cpStatus.isNotEmpty() || s.cpRole.isNotEmpty()) {
                 val pending = JSONArray()
                 for (pt in s.cpPending) pending.put(pt.toJson())
                 sessionObj.put("cpStatus", s.cpStatus)
@@ -630,6 +867,12 @@ class AISettings(private val store: AppStore) {
                     .put("cpPhase", s.cpPhase)
                     .put("cpError", s.cpError)
                     .put("cpPending", pending)
+                    .put("cpRole", s.cpRole)
+                    .put("cpReviewRound", s.cpReviewRound)
+                    .put("cpTask", s.cpTask)
+                    .put("cpPlan", s.cpPlan)
+                    .put("cpReviewNote", s.cpReviewNote)
+                    .put("cpExecutorAnswer", s.cpExecutorAnswer)
             }
             s.skillIds?.let { ids ->
                 val skillArr = JSONArray()
@@ -1269,6 +1512,9 @@ object AIChatRuntime {
     val thinkingState = mutableStateOf(false)
     val streamingTextState = mutableStateOf("")
     val streamingReasoningState = mutableStateOf("")
+    // Label peran yang sedang streaming (Multi Agent);
+    // "" = satu model.
+    val streamingLabelState = mutableStateOf("")
     val planModeState = mutableStateOf(false)
     val liveToolState = mutableStateOf<AIItem?>(null)
     val liveStateState = mutableStateOf("")
@@ -1425,7 +1671,9 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         AIChatRuntime.settings = rtSettings
         AIChatRuntime.sessions = rtSettings.sessions()
         val first = AIChatRuntime.sessions.firstOrNull()
-            ?: AISession()
+            ?: AISession().also {
+                rtSettings.applyMultiDefaults(it)
+            }
         AIChatRuntime.sessionState.value = first
         AIChatRuntime.items.clear()
         AIChatRuntime.items.addAll(first.items)
@@ -1444,9 +1692,17 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                 if (pt.state == "running") pt.state = "unknown"
             }
             if (first.cpError.isEmpty()) {
-                first.cpError = "Terputus di langkah " +
-                    "${first.cpStep}. Hasil tool yang sudah " +
-                    "selesai tersimpan."
+                first.cpError = if (first.cpRole.isNotEmpty()) {
+                    "Terputus saat peran " +
+                        aiRoleName(first.cpRole) +
+                        " di langkah ${first.cpStep}. " +
+                        "Checkpoint tersimpan; Lanjutkan " +
+                        "meneruskan peran itu saja."
+                } else {
+                    "Terputus di langkah ${first.cpStep}. " +
+                        "Hasil tool yang sudah selesai " +
+                        "tersimpan."
+                }
             }
             for (pt in first.cpPending.filter {
                 it.state == "unknown"
@@ -1491,6 +1747,11 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
     var thinking by AIChatRuntime.thinkingState
     var streamingText by AIChatRuntime.streamingTextState
     var streamingReasoning by AIChatRuntime.streamingReasoningState
+    var streamingLabel by AIChatRuntime.streamingLabelState
+    // Session bukan snapshot state: naikkan ini tiap toggle /
+    // konfigurasi Multi Agent berubah supaya header + settings
+    // membaca ulang field sesi.
+    var multiTick by remember { mutableStateOf(0) }
     var skillsVersion by remember { mutableStateOf(0) }
     fun activeSkills(): List<AISkill> {
         skillsVersion
@@ -1680,6 +1941,97 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         if (items.isNotEmpty()) listState.animateScrollToItem(items.size + 1)
     }
 
+    // --- Multi Agent: konfigurasi per chat ---
+    // Chat baru mengikuti default terakhir (prefs): toggle +
+    // konfigurasi peran terakhir; belum pernah diatur =
+    // off dan peran mengikuti provider/model chat saat ini.
+    fun newSession(): AISession {
+        val created = AISession(
+            serverId = server?.id ?: "",
+            serverName = server?.name ?: "",
+            model = settings.model)
+        settings.applyMultiDefaults(created)
+        return created
+    }
+
+    // Toggle on/off tengah chat: hanya field sesi + default
+    // chat baru yang berubah. Checkpoint, history, rencana,
+    // dan putaran review utuh; loop yang sedang jalan tidak
+    // berubah, berlaku mulai loop berikutnya.
+    fun setMultiAgent(on: Boolean) {
+        session.multiAgent = on
+        settings.saveMultiDefaults(session)
+        persist()
+        multiTick++
+    }
+
+    // Konfigurasi peran berubah di Chat Settings (termasuk
+    // saat checkpoint terputus): simpan ke sesi + default
+    // chat baru, checkpoint tidak disentuh. Lanjutkan akan
+    // memakai provider/model peran yang baru.
+    fun multiConfigChanged() {
+        settings.saveMultiDefaults(session)
+        persist()
+        multiTick++
+    }
+
+    // Provider+model efektif satu peran: field kosong =
+    // mengikuti provider/model chat saat ini; provider
+    // eksplisit tanpa model = model tersimpan provider itu.
+    fun effectiveRole(roleId: String): Pair<String, String> {
+        val stored = when (roleId) {
+            "planner" -> session.maPlannerProvider to
+                session.maPlannerModel
+            "reviewer" -> session.maReviewerProvider to
+                session.maReviewerModel
+            else -> session.maExecutorProvider to
+                session.maExecutorModel
+        }
+        val provider = stored.first.ifBlank { settings.provider }
+        val model = stored.second.ifBlank {
+            if (provider == settings.provider) settings.model
+            else settings.forRole(provider, "").model
+        }
+        return provider to model
+    }
+
+    fun roleProviderName(providerId: String): String =
+        AI_PROVIDERS.firstOrNull { it.id == providerId }?.name
+            ?: providerId
+
+    // Tugas terakhir user dari history API (untuk checkpoint
+    // yang dimulai tanpa cpTask, mis. toggle on di tengah
+    // checkpoint satu model).
+    fun lastUserTaskText(): String {
+        for (raw in session.history.reversed()) {
+            try {
+                val obj = JSONObject(raw)
+                if (obj.optString("role") == "user") {
+                    val text = aiHistoryPlainText(obj)
+                    if (!text.startsWith("[Ringkasan lokal") &&
+                        !text.startsWith("[Konteks Multi Agent")
+                    ) return text
+                }
+            } catch (e: Exception) { }
+        }
+        return items.lastOrNull { it.kind == "user" }?.text ?: ""
+    }
+
+    // Tugas baru (kirim/edit/regenerate): checkpoint peran
+    // dimulai bersih dari Perencana (atau Eksekutor bila
+    // Perencana off). History + cpPending tidak disentuh di
+    // sini; semantik tool pending lama tetap seperti dulu.
+    fun resetMultiCheckpoint(task: String) {
+        session.cpTask = task
+        session.cpPlan = ""
+        session.cpReviewNote = ""
+        session.cpExecutorAnswer = ""
+        session.cpReviewRound = 0
+        session.cpRole = if (!session.multiAgent) ""
+            else if (session.maPlannerOn) "planner"
+            else "executor"
+    }
+
     fun systemPrompt(): String {
         var text = "Kamu asisten server di aplikasi MJR Files. Target server: " +
             "${server?.name ?: "-"} (${server?.detail ?: "-"}). Kamu punya alat " +
@@ -1849,6 +2201,435 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
 
     fun failureKindOf(e: Exception): String =
         if (isNetworkError(e)) "network" else "error"
+
+    // --- Multi Agent: request per peran ---
+    fun resolveRoleConfig(roleId: String): AIRoleConfig {
+        val (provider, model) = effectiveRole(roleId)
+        val roleSettings = settings.forRole(provider, model)
+        return AIRoleConfig(roleId, provider, model,
+            roleSettings, roleSettings.apiKey.trim())
+    }
+
+    // Key/model peran belum siap: checkpoint berhenti di
+    // peran itu saja, peran sebelumnya tidak diulang.
+    // Ganti provider/model peran di Chat Settings atau isi
+    // key provider itu di Model Settings, lalu Lanjutkan.
+    fun roleConfigOrInterrupt(roleId: String): AIRoleConfig? {
+        val config = resolveRoleConfig(roleId)
+        val problem = when {
+            config.model.isBlank() ->
+                "model provider ini belum diisi. Pilih model " +
+                    "peran ini di Chat Settings, lalu Lanjutkan."
+            config.key.isEmpty() ->
+                "API key provider ini belum diisi. Isi di " +
+                    "Model Settings (pilih provider " +
+                    roleProviderName(config.provider) +
+                    ") atau ganti provider/model peran ini di " +
+                    "Chat Settings, lalu Lanjutkan."
+            else -> ""
+        }
+        if (problem.isEmpty()) return config
+        val message = aiRoleName(roleId) + " (" +
+            roleProviderName(config.provider) + " · " +
+            config.model.ifBlank { "model kosong" } + "): " +
+            problem + " Peran sebelumnya tidak diulang."
+        updateCheckpoint {
+            it.cpStatus = "interrupted"
+            it.cpPhase = "model"
+            it.cpRole = roleId
+            it.cpError = message
+        }
+        items.add(AIItem(kind = "error", text = message,
+            roleLabel = aiRoleLabel(roleId, config.model)))
+        persist()
+        return null
+    }
+
+    // Catat usage resmi server sekali per request selesai /
+    // gagal: total chat + semua chat + rincian peran (bila
+    // Multi Agent). Tanpa field usage = tidak dilaporkan,
+    // token tidak ditebak. Resume/retry tidak dobel karena
+    // hanya dipanggil sesudah request itu benar-benar jalan.
+    fun recordModelUsage(
+        roleId: String, provider: String, model: String,
+        u: JSONObject?
+    ) {
+        val hasUsage = u != null && listOf(
+            "prompt_tokens", "completion_tokens",
+            "total_tokens", "promptTokenCount",
+            "candidatesTokenCount", "totalTokenCount"
+        ).any { u.has(it) && !u.isNull(it) }
+        var inp = 0L
+        var out = 0L
+        var cached = 0L
+        var total = 0L
+        if (hasUsage && u != null) {
+            inp = if (u.has("prompt_tokens"))
+                u.optLong("prompt_tokens")
+                else u.optLong("promptTokenCount")
+            out = if (u.has("completion_tokens"))
+                u.optLong("completion_tokens")
+                else u.optLong("candidatesTokenCount")
+            cached = u.optJSONObject("prompt_tokens_details")
+                ?.optLong("cached_tokens")
+                ?: if (u.has("cached_tokens"))
+                    u.optLong("cached_tokens")
+                    else u.optLong("cachedContentTokenCount")
+            total = when {
+                u.has("total_tokens") -> u.optLong("total_tokens")
+                u.has("totalTokenCount") ->
+                    u.optLong("totalTokenCount")
+                else -> inp + out
+            }
+        }
+        val next = usage.copyOf()
+        val nextAll = allUsage.copyOf()
+        for (arr in listOf(next, nextAll)) {
+            if (hasUsage) {
+                arr[1] += inp; arr[3] += out
+                arr[2] += cached; arr[0] += total
+                arr[4] += 1; arr[5] = inp
+            } else {
+                arr[6] += 1
+            }
+        }
+        usage = next
+        session.usage = next.copyOf()
+        allUsage = nextAll
+        settings.saveUsage(nextAll)
+        if (roleId.isNotEmpty()) {
+            var entry = session.maUsage.firstOrNull {
+                it.role == roleId && it.provider == provider &&
+                    it.model == model
+            }
+            if (entry == null) {
+                entry = AIRoleUsage(roleId, provider, model)
+                session.maUsage.add(entry)
+            }
+            if (hasUsage) {
+                entry.usage[1] += inp; entry.usage[3] += out
+                entry.usage[2] += cached; entry.usage[0] += total
+                entry.usage[4] += 1; entry.usage[5] = inp
+            } else {
+                entry.usage[6] += 1
+            }
+        }
+        persist()
+    }
+
+    // Satu request model dengan backoff network terbatas
+    // (3x), dipakai loop Eksekutor/satu model dan request
+    // Perencana/Reviewer. toolsArray null = field tools
+    // TIDAK dikirim sama sekali (provider menolak tools
+    // kosong); lihat aiCallProvider di AIProviders.kt.
+    suspend fun callModelWithBackoff(
+        callSettings: AISettings, system: String,
+        historyMsgs: List<JSONObject>, toolsArray: JSONArray?,
+        key: String
+    ): JSONObject {
+        var attempt = 0
+        while (true) {
+            try {
+                return aiCallProvider(
+                    callSettings, system, historyMsgs,
+                    toolsArray, key,
+                    onText = { text -> streamingText = text },
+                    onReasoning = { text ->
+                        streamingReasoning = text
+                    })
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                attempt++
+                if (!isNetworkError(e) || attempt > 3) throw e
+                updateCheckpoint {
+                    it.cpError = "Koneksi terputus, " +
+                        "mencoba lagi request model " +
+                        "($attempt/3)… hasil tool " +
+                        "sebelumnya tersimpan."
+                }
+                delay(listOf(2000L, 5000L, 10000L)[attempt - 1])
+            }
+        }
+    }
+
+    // Satu request Perencana/Reviewer tanpa tool. Hasilnya
+    // segmen berlabel di chat, TIDAK masuk history API
+    // (rencana/catatan disimpan di checkpoint dan disuntik
+    // hemat token ke Eksekutor/Reviewer). Null = berhenti
+    // di peran ini (checkpoint interrupted, error tampil);
+    // exception request diteruskan ke penangkap loop yang
+    // mencatat tidak-dilaporkan + banner peran+provider.
+    suspend fun runRoleOnce(
+        config: AIRoleConfig, system: String,
+        historyMsgs: List<JSONObject>, label: String
+    ): String? {
+        val roleId = config.roleId
+        val prefix = aiRoleName(roleId) + " (" +
+            roleProviderName(config.provider) + " · " +
+            config.model + ")"
+        thinking = true
+        streamingText = ""
+        streamingReasoning = ""
+        streamingLabel = label
+        updateCheckpoint {
+            it.cpStatus = "running"
+            it.cpPhase = "model"
+            it.cpRole = roleId
+            it.cpStep += 1
+            it.cpError = ""
+        }
+        val step = session.cpStep
+        val callStart = System.currentTimeMillis()
+        val replyObj = callModelWithBackoff(
+            config.settings, system, historyMsgs, null,
+            config.key)
+        val reasoningSecs =
+            (System.currentTimeMillis() - callStart) / 1000.0
+        streamingText = ""
+        streamingReasoning = ""
+        thinking = false
+        recordModelUsage(roleId, config.provider, config.model,
+            replyObj.optJSONObject("usage"))
+        val message = replyObj.optJSONArray("choices")
+            ?.optJSONObject(0)?.optJSONObject("message")
+        if (message == null) {
+            val text = prefix + ": respons API tidak berisi " +
+                "choices/message di langkah $step. Cek Base " +
+                "URL dan nama model peran ini, lalu ketuk " +
+                "Lanjutkan untuk mengulang peran ini saja."
+            updateCheckpoint {
+                it.cpStatus = "interrupted"
+                it.cpPhase = "model"
+                it.cpRole = roleId
+                it.cpError = text
+            }
+            items.add(AIItem(kind = "error", text = text,
+                roleLabel = label))
+            persist()
+            return null
+        }
+        val reasoningText = replyObj.optString("reasoning")
+            .ifBlank { aiMessageReasoningText(message) }
+        if (reasoningText.isNotBlank()) {
+            items.add(AIItem(kind = "reasoning",
+                text = reasoningText, duration = reasoningSecs,
+                roleLabel = label))
+        }
+        val content = aiMessageContentText(message)
+        if (content.isBlank()) {
+            val text = prefix + ": menjawab kosong di " +
+                "langkah $step. Ketuk Lanjutkan untuk " +
+                "mengulang peran ini saja, atau ganti " +
+                "model peran ini di Chat Settings."
+            updateCheckpoint {
+                it.cpStatus = "interrupted"
+                it.cpPhase = "model"
+                it.cpRole = roleId
+                it.cpError = text
+            }
+            items.add(AIItem(kind = "error", text = text,
+                roleLabel = label))
+            persist()
+            return null
+        }
+        items.add(AIItem(kind = "assistant", text = content,
+            roleLabel = label))
+        persist()
+        return content
+    }
+
+    fun plannerSystemPrompt(): String {
+        var text = "Kamu Perencana dalam mode Multi Agent di " +
+            "aplikasi MJR Files. Target server: " +
+            (server?.name ?: "-") + " (" +
+            (server?.detail ?: "-") + "). Tugasmu hanya " +
+            "menyusun rencana, kamu TIDAK punya tool dan " +
+            "tidak menjalankan apa pun. Eksekutor sesudahmu " +
+            "punya tool run_script, save_file, save_script, " +
+            "web_search, web_fetch, browser_action, dan " +
+            "panel action. Jawab dalam bahasa user, hemat " +
+            "token. Jangan menulis reasoning internal."
+        val active = activeSkills()
+        if (active.isNotEmpty()) {
+            text += "\n\nSkills aktif:\n" +
+                active.joinToString("\n") {
+                    "- ${it.name}: ${it.instruction}"
+                }
+        }
+        return text
+    }
+
+    // Konteks Perencana: history hemat token (maks 10 pesan
+    // terakhir + ringkasan lokal pesan lama, output tool
+    // dipotong 1.000) + instruksi rencana. Protokol tool
+    // (tool_calls/hasil tool) diubah jadi teks ringkas:
+    // request tanpa tool tidak boleh membawa blok tool
+    // mentah, sebagian provider menolaknya, dan Perencana
+    // cukup tahu ringkasannya.
+    fun plannerHistoryMsgs(
+        config: AIRoleConfig
+    ): List<JSONObject> {
+        val limit = if (settings.historyLimit == 0) 10
+            else minOf(settings.historyLimit, 10)
+        val rawMsgs = aiHistoryForModel(
+            session.history, config.settings,
+            toolLimit = 1000, historyLimit = limit)
+        val msgs = mutableListOf<JSONObject>()
+        for (msg in rawMsgs) {
+            when (msg.optString("role")) {
+                "tool" -> msgs.add(JSONObject()
+                    .put("role", "user")
+                    .put("content",
+                        "[Hasil tool sebelumnya] " +
+                            aiFlatShort(
+                                msg.optString("content"),
+                                300)))
+                "assistant" -> {
+                    val calls = msg.optJSONArray("tool_calls")
+                    if (calls == null || calls.length() == 0) {
+                        msgs.add(msg)
+                    } else {
+                        val names = mutableListOf<String>()
+                        for (i in 0 until calls.length()) {
+                            val name = calls.optJSONObject(i)
+                                ?.optJSONObject("function")
+                                ?.optString("name") ?: ""
+                            if (name.isNotEmpty()) {
+                                names.add(name)
+                            }
+                        }
+                        val text = aiMessageContentText(msg)
+                        msgs.add(JSONObject()
+                            .put("role", "assistant")
+                            .put("content",
+                                if (text.isNotBlank()) text
+                                else "[Memanggil tool: " +
+                                    names.joinToString(", ") +
+                                    "]"))
+                    }
+                }
+                else -> msgs.add(msg)
+            }
+        }
+        msgs.add(JSONObject().put("role", "user").put(
+            "content",
+            "[Instruksi Perencana] Susun rencana bernomor " +
+                "untuk tugas user terakhir di atas, maks " +
+                "sekitar 12 langkah singkat. Tiap langkah: " +
+                "tindakan konkret + tool yang dipakai " +
+                "Eksekutor bila perlu + cara verifikasi " +
+                "hasilnya. Sebut risiko/izin yang mungkin " +
+                "dibutuhkan. Jangan mengklaim sudah " +
+                "menjalankan apa pun, jangan menjawab " +
+                "tugasnya langsung."))
+        return msgs
+    }
+
+    // Konteks suntikan Eksekutor (tidak disimpan di history
+    // API, dikirim ulang tiap request Eksekutor karena di
+    // situlah rencana hidup): tugas + rencana + catatan
+    // Reviewer, semua dipotong hemat token. Tanpa rencana
+    // dan tanpa catatan = kosong, tugas sudah di history.
+    fun executorEphemeralContext(): String {
+        if (session.cpPlan.isBlank() &&
+            session.cpReviewNote.isBlank()
+        ) return ""
+        var text = "[Konteks Multi Agent — bukan pesan " +
+            "user baru]\nTugas user:\n" +
+            aiHeadTailTruncate(session.cpTask, 2000)
+        if (session.cpPlan.isNotBlank()) {
+            text += "\n\nRencana Perencana:\n" +
+                aiHeadTailTruncate(session.cpPlan, 4000)
+        }
+        if (session.cpReviewNote.isNotBlank()) {
+            text += "\n\nCatatan Reviewer (perlu " +
+                "perbaikan):\n" +
+                aiHeadTailTruncate(session.cpReviewNote, 3000) +
+                "\nPerbaiki hanya yang disebut Reviewer, " +
+                "verifikasi ulang hasilnya, jangan ulangi " +
+                "tool yang sudah berhasil tanpa alasan baru."
+        }
+        return text
+    }
+
+    fun reviewerSystemPrompt(): String =
+        "Kamu Reviewer dalam mode Multi Agent di aplikasi " +
+            "MJR Files. Kamu TIDAK punya tool. Nilai hasil " +
+            "Eksekutor hanya dari bukti yang diberikan: " +
+            "apakah tugas user benar-benar selesai sesuai " +
+            "rencana, ada klaim tanpa bukti, error tool " +
+            "diabaikan, atau langkah penting terlewat. " +
+            "Jawab dalam bahasa user, hemat token. Baris " +
+            "pertama WAJIB persis LOLOS atau PERLU " +
+            "PERBAIKAN, sesudahnya alasan singkat; bila " +
+            "perlu perbaikan, daftar perbaikan konkret " +
+            "yang harus dikerjakan Eksekutor. Jangan " +
+            "mengarang hasil tool di luar bukti."
+
+    // Ringkasan mekanis lokal tool yang sudah dijalankan
+    // untuk Reviewer (hemat token, dibuat di HP).
+    fun reviewerToolSummary(): String {
+        val lines = mutableListOf<String>()
+        for (raw in session.history) {
+            val obj = try { JSONObject(raw) }
+                catch (e: Exception) { continue }
+            when (obj.optString("role")) {
+                "assistant" -> {
+                    val calls = obj.optJSONArray("tool_calls")
+                    if (calls != null && calls.length() > 0) {
+                        val names = mutableListOf<String>()
+                        for (i in 0 until calls.length()) {
+                            val name = calls.optJSONObject(i)
+                                ?.optJSONObject("function")
+                                ?.optString("name") ?: ""
+                            if (name.isNotEmpty()) names.add(name)
+                        }
+                        if (names.isNotEmpty()) {
+                            lines.add("- Tool dipanggil: " +
+                                names.joinToString(", "))
+                        }
+                    }
+                }
+                "tool" -> {
+                    val text = aiFlatShort(
+                        obj.optString("content"), 220)
+                    if (text.isNotEmpty()) {
+                        lines.add("- Hasil tool: $text")
+                    }
+                }
+            }
+        }
+        if (lines.isEmpty()) {
+            return "(tidak ada tool yang dijalankan)"
+        }
+        return lines.takeLast(12).joinToString("\n")
+    }
+
+    // Konteks Reviewer satu pesan user sintetis (tidak masuk
+    // history API): tugas + rencana + jawaban Eksekutor +
+    // ringkasan tool, dipotong hemat token.
+    fun reviewerHistoryMsgs(): List<JSONObject> {
+        val planText = if (session.cpPlan.isBlank()) {
+            "(tanpa rencana)"
+        } else {
+            aiHeadTailTruncate(session.cpPlan, 3000)
+        }
+        val content = "Tugas user:\n" +
+            aiHeadTailTruncate(
+                session.cpTask.ifBlank { lastUserTaskText() },
+                3000) +
+            "\n\nRencana Perencana:\n" + planText +
+            "\n\nJawaban/hasil Eksekutor:\n" +
+            aiHeadTailTruncate(session.cpExecutorAnswer, 6000) +
+            "\n\nRingkasan lokal tool yang sudah " +
+            "dijalankan (mekanis, dari HP, bukan dari " +
+            "model):\n" + reviewerToolSummary() +
+            "\n\nNilai sekarang. Baris pertama persis " +
+            "LOLOS atau PERLU PERBAIKAN."
+        return listOf(JSONObject().put("role", "user")
+            .put("content", content))
+    }
 
     // Eksekusi satu tool (approval kecuali bypass). Kartu hasil
     // menggantikan kartu unknown ber-callId sama bila ada.
@@ -2061,9 +2842,14 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                 for (pt in it.cpPending) {
                     if (pt.state == "running") pt.state = "unknown"
                 }
-                if (it.cpError.isEmpty()) {
-                    it.cpError = "Dihentikan di langkah " +
-                        "${it.cpStep}. Checkpoint tersimpan."
+                it.cpError = if (it.cpRole.isNotEmpty()) {
+                    "Dihentikan saat peran " +
+                        aiRoleName(it.cpRole) + " di langkah " +
+                        "${it.cpStep}. Checkpoint tersimpan; " +
+                        "Lanjutkan meneruskan peran itu saja."
+                } else {
+                    "Dihentikan di langkah ${it.cpStep}. " +
+                        "Checkpoint tersimpan."
                 }
             }
         }
@@ -2089,23 +2875,27 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         }
     }
 
-    suspend fun launchAgentLoopBody() {
-        try {
-            val key = settings.apiKey.trim()
-            updateCheckpoint {
-                it.cpStatus = "running"
-                if (it.cpPending.isEmpty()) it.cpPhase = "model"
-            }
-            if (key.isEmpty()) {
-                val message = "API Key belum diisi. Buka menu " +
-                    "… → Model Settings, isi Base URL + API " +
-                    "Key, lalu ketuk Lanjutkan."
-                updateCheckpoint {
-                    it.cpStatus = "interrupted"
-                    it.cpError = message
-                }
-                items.add(AIItem(kind = "error", text = message))
-                return
+    // Loop model+tool yang sudah ada, dipakai apa adanya
+    // untuk chat satu model (Multi Agent OFF, roleId "",
+    // finishCheckpoint true) dan untuk Eksekutor Multi
+    // Agent (provider/model peran, label segmen, konteks
+    // rencana/catatan Reviewer sebagai pesan suntikan yang
+    // tidak disimpan di history). Mengembalikan jawaban
+    // akhir Eksekutor/satu model, atau null bila berhenti
+    // di tengah (checkpoint interrupted sudah ditulis;
+    // Lanjutkan meneruskan dari sini). Exception request
+    // diteruskan ke orkestrator launchAgentLoopBody.
+    suspend fun runModelLoop(
+        callSettings: AISettings, key: String,
+        systemExtra: String, ephemeral: String,
+        label: String, roleId: String,
+        provider: String, model: String,
+        finishCheckpoint: Boolean
+    ): String? {
+            val errorPrefix = if (roleId.isEmpty()) "" else {
+                aiRoleName(roleId) + " (" +
+                    roleProviderName(provider) + " · " +
+                    model + "): "
             }
             if (session.cpPending.isNotEmpty()) {
                 runPendingTools()
@@ -2114,15 +2904,24 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
             while (steps < 25) {
                 steps++
                 thinking = true
+                streamingLabel = label
                 updateCheckpoint {
                     it.cpStatus = "running"
                     it.cpPhase = "model"
+                    if (roleId.isNotEmpty()) it.cpRole = roleId
                     it.cpStep += 1
                     it.cpError = ""
                 }
                 val step = session.cpStep
-                val historyMsgs =
-                    aiHistoryForModel(session.history, settings)
+                val baseHistory = aiHistoryForModel(
+                    session.history, callSettings)
+                val historyMsgs = if (ephemeral.isBlank()) {
+                    baseHistory
+                } else {
+                    baseHistory + JSONObject()
+                        .put("role", "user")
+                        .put("content", ephemeral)
+                }
                 var toolsArray: JSONArray? = null
                 if (!planMode) {
                     fun toolDef(name: String, desc: String,
@@ -2301,37 +3100,9 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                 val callStart = System.currentTimeMillis()
                 // Backoff terbatas khusus network lost pada
                 // request model; tool tidak di-retry otomatis.
-                var reply: JSONObject? = null
-                var attempt = 0
-                while (reply == null) {
-                    try {
-                        reply = aiCallProvider(
-                            settings, systemPrompt(),
-                            historyMsgs, toolsArray, key,
-                            onText = { text ->
-                                streamingText = text
-                            },
-                            onReasoning = { text ->
-                                streamingReasoning = text
-                            })
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        attempt++
-                        if (!isNetworkError(e) || attempt > 3) {
-                            throw e
-                        }
-                        updateCheckpoint {
-                            it.cpError = "Koneksi terputus, " +
-                                "mencoba lagi request model " +
-                                "($attempt/3)… hasil tool " +
-                                "sebelumnya tersimpan."
-                        }
-                        delay(listOf(2000L, 5000L, 10000L)
-                            [attempt - 1])
-                    }
-                }
-                val replyObj = reply!!
+                val replyObj = callModelWithBackoff(
+                    callSettings, systemPrompt() + systemExtra,
+                    historyMsgs, toolsArray, key)
                 val reasoningSecs =
                     (System.currentTimeMillis() - callStart) / 1000.0
                 streamingText = ""
@@ -2339,62 +3110,32 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                 thinking = false
                 // Hanya usage resmi server; resume/retry tidak
                 // dobel karena dicatat sekali sesudah sukses.
-                val u = replyObj.optJSONObject("usage")
-                val hasUsage = u != null && listOf(
-                    "prompt_tokens", "completion_tokens",
-                    "total_tokens", "promptTokenCount",
-                    "candidatesTokenCount", "totalTokenCount"
-                ).any { u.has(it) && !u.isNull(it) }
-                val next = usage.copyOf()
-                val nextAll = allUsage.copyOf()
-                if (hasUsage && u != null) {
-                    val inp = if (u.has("prompt_tokens"))
-                        u.optLong("prompt_tokens")
-                        else u.optLong("promptTokenCount")
-                    val out = if (u.has("completion_tokens"))
-                        u.optLong("completion_tokens")
-                        else u.optLong("candidatesTokenCount")
-                    val cached = u.optJSONObject(
-                        "prompt_tokens_details")
-                        ?.optLong("cached_tokens")
-                        ?: if (u.has("cached_tokens"))
-                            u.optLong("cached_tokens")
-                            else u.optLong(
-                                "cachedContentTokenCount")
-                    val total = when {
-                        u.has("total_tokens") ->
-                            u.optLong("total_tokens")
-                        u.has("totalTokenCount") ->
-                            u.optLong("totalTokenCount")
-                        else -> inp + out
-                    }
-                    for (arr in listOf(next, nextAll)) {
-                        arr[1] += inp; arr[3] += out
-                        arr[2] += cached; arr[0] += total
-                        arr[4] += 1; arr[5] = inp
-                    }
-                } else {
-                    next[6] += 1; nextAll[6] += 1
-                }
-                usage = next
-                session.usage = next.copyOf()
-                allUsage = nextAll
-                settings.saveUsage(nextAll)
-                persist()
+                recordModelUsage(roleId, provider, model,
+                    replyObj.optJSONObject("usage"))
                 val message = replyObj.optJSONArray("choices")
                     ?.optJSONObject(0)?.optJSONObject("message")
                 if (message == null) {
-                    val text = "Respons API tidak berisi " +
+                    val lanjut = if (roleId.isEmpty()) "."
+                    else " untuk mengulang peran ini saja, " +
+                        "atau ganti model peran ini di Chat " +
+                        "Settings."
+                    val text = errorPrefix +
+                        "Respons API tidak berisi " +
                         "choices/message di langkah $step. Cek " +
                         "Base URL dan nama model, lalu ketuk " +
-                        "Lanjutkan."
+                        "Lanjutkan" + lanjut
                     updateCheckpoint {
                         it.cpStatus = "interrupted"
                         it.cpPhase = "model"
+                        if (roleId.isNotEmpty()) {
+                            it.cpRole = roleId
+                        }
                         it.cpError = text
                     }
-                    items.add(AIItem(kind = "error", text = text))
-                    return
+                    items.add(AIItem(kind = "error", text = text,
+                        roleLabel = label))
+                    persist()
+                    return null
                 }
                 val reasoningText = replyObj.optString("reasoning")
                     .ifBlank { aiMessageReasoningText(message) }
@@ -2406,7 +3147,8 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                 if (reasoningText.isNotBlank()) {
                     items.add(AIItem(kind = "reasoning",
                         text = reasoningText,
-                        duration = reasoningSecs))
+                        duration = reasoningSecs,
+                        roleLabel = label))
                 }
                 val content = aiMessageContentText(message)
                 val calls = message.optJSONArray("tool_calls")
@@ -2415,38 +3157,89 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                 ) {
                     if (content.isNotBlank()) {
                         items.add(AIItem(kind = "assistant",
-                            text = content))
-                        updateCheckpoint {
-                            it.cpStatus = ""
-                            it.cpPending.clear()
-                            it.cpError = ""
+                            text = content, roleLabel = label))
+                        if (finishCheckpoint) {
+                            updateCheckpoint {
+                                it.cpStatus = ""
+                                it.cpPending.clear()
+                                it.cpError = ""
+                                it.cpRole = ""
+                                it.cpTask = ""
+                                it.cpPlan = ""
+                                it.cpReviewNote = ""
+                                it.cpExecutorAnswer = ""
+                                it.cpReviewRound = 0
+                            }
+                        } else {
+                            // Eksekutor selesai; orkestrator
+                            // yang transisi ke Reviewer/selesai.
+                            updateCheckpoint {
+                                it.cpPhase = "model"
+                                it.cpError = ""
+                            }
                         }
+                        persist()
+                        return content
                     } else if (calls == null ||
                         calls.length() == 0
                     ) {
-                        val text = "Model menjawab kosong di " +
-                            "langkah $step. Ketuk Lanjutkan " +
-                            "untuk mengulang request model " +
-                            "terakhir, atau ganti model."
+                        val text = if (roleId.isEmpty()) {
+                            "Model menjawab kosong di " +
+                                "langkah $step. Ketuk " +
+                                "Lanjutkan untuk mengulang " +
+                                "request model terakhir, " +
+                                "atau ganti model."
+                        } else {
+                            errorPrefix + "menjawab kosong " +
+                                "di langkah $step. Ketuk " +
+                                "Lanjutkan untuk mengulang " +
+                                "peran ini saja, atau ganti " +
+                                "model peran ini di Chat " +
+                                "Settings."
+                        }
                         updateCheckpoint {
                             it.cpStatus = "interrupted"
                             it.cpPhase = "model"
+                            if (roleId.isNotEmpty()) {
+                                it.cpRole = roleId
+                            }
                             it.cpError = text
                         }
                         items.add(AIItem(kind = "error",
-                            text = text))
-                    } else {
+                            text = text, roleLabel = label))
+                        persist()
+                        return null
+                    } else if (finishCheckpoint) {
+                        // Satu model + Mode Plan + minta tool
+                        // tanpa teks: perilaku lama.
                         updateCheckpoint {
                             it.cpStatus = ""
                             it.cpPending.clear()
                         }
+                        persist()
+                        return content
+                    } else {
+                        val text = errorPrefix + "hanya " +
+                            "meminta tool tanpa jawaban teks " +
+                            "di Mode Plan, langkah $step. " +
+                            "Matikan Mode Plan atau ketuk " +
+                            "Lanjutkan untuk mengulang peran " +
+                            "ini saja."
+                        updateCheckpoint {
+                            it.cpStatus = "interrupted"
+                            it.cpPhase = "model"
+                            it.cpRole = roleId
+                            it.cpError = text
+                        }
+                        items.add(AIItem(kind = "error",
+                            text = text, roleLabel = label))
+                        persist()
+                        return null
                     }
-                    persist()
-                    return
                 }
                 if (content.isNotBlank()) {
                     items.add(AIItem(kind = "assistant",
-                        text = content))
+                        text = content, roleLabel = label))
                 }
                 // Checkpoint pending SEBELUM tool pertama jalan.
                 val pending = mutableListOf<AIPendingTool>()
@@ -2470,21 +3263,291 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                 }
                 updateCheckpoint {
                     it.cpPhase = "tool"
+                    if (roleId.isNotEmpty()) it.cpRole = roleId
                     it.cpPending = pending
                     it.cpError = ""
                 }
                 runPendingTools()
             }
-            val text = "Berhenti: batas 25 langkah alat " +
-                "tercapai. Hasil tool tersimpan; ketuk " +
-                "Lanjutkan untuk meneruskan dari langkah " +
-                "terakhir."
+            val lanjut = if (roleId.isEmpty()) {
+                "meneruskan dari langkah terakhir."
+            } else {
+                "meneruskan peran " + aiRoleName(roleId) +
+                    " saja dari langkah terakhir; rencana " +
+                    "dan hasil tool tersimpan."
+            }
+            val text = errorPrefix + "Berhenti: batas 25 " +
+                "langkah alat tercapai. Hasil tool " +
+                "tersimpan; ketuk Lanjutkan untuk " + lanjut
             updateCheckpoint {
                 it.cpStatus = "interrupted"
                 it.cpPhase = "model"
+                if (roleId.isNotEmpty()) it.cpRole = roleId
                 it.cpError = text
             }
-            items.add(AIItem(kind = "error", text = text))
+            items.add(AIItem(kind = "error", text = text,
+                roleLabel = label))
+            persist()
+            return null
+    }
+
+    // Orkestrator loop: Multi Agent OFF = satu model persis
+    // perilaku lama. ON = Perencana (satu request tanpa
+    // tool, bila on) -> Eksekutor (loop tool yang ada,
+    // konteks tugas+rencana hemat token) -> Reviewer (satu
+    // request tanpa tool, bila on; baris pertama LOLOS /
+    // PERLU PERBAIKAN). PERLU PERBAIKAN kembali ke
+    // Eksekutor, maks 2 putaran review, lalu berhenti dan
+    // melaporkan apa adanya. Checkpoint peran ditulis
+    // sebelum tiap peran (putaran sesudah review selesai),
+    // jadi Stop/error/app mati
+    // -> Lanjutkan meneruskan peran itu saja. Konfigurasi
+    // peran dibaca ulang di awal tiap peran: ganti model
+    // peran di Chat Settings saat terputus berlaku untuk
+    // resume peran itu tanpa menghilangkan checkpoint.
+    // Toggle on/off di tengah jalan berlaku loop berikutnya
+    // karena multiAgent dibaca sekali di awal loop ini.
+    suspend fun launchAgentLoopBody() {
+        var activeRoleId = ""
+        var activeProvider = settings.provider
+        var activeModel = settings.model
+        var activeLabel = ""
+        fun finishMultiCheckpoint() {
+            updateCheckpoint {
+                it.cpStatus = ""
+                it.cpPending.clear()
+                it.cpError = ""
+                it.cpRole = ""
+                it.cpTask = ""
+                it.cpPlan = ""
+                it.cpReviewNote = ""
+                it.cpExecutorAnswer = ""
+                it.cpReviewRound = 0
+            }
+        }
+        try {
+            updateCheckpoint {
+                it.cpStatus = "running"
+                if (it.cpPending.isEmpty()) it.cpPhase = "model"
+            }
+            if (!session.multiAgent) {
+                val key = settings.apiKey.trim()
+                if (key.isEmpty()) {
+                    val message = "API Key belum diisi. " +
+                        "Buka menu … → Model Settings, isi " +
+                        "Base URL + API Key, lalu ketuk " +
+                        "Lanjutkan."
+                    updateCheckpoint {
+                        it.cpStatus = "interrupted"
+                        it.cpError = message
+                    }
+                    items.add(AIItem(kind = "error",
+                        text = message))
+                    return
+                }
+                runModelLoop(settings, key, "", "", "", "",
+                    settings.provider, settings.model, true)
+                return
+            }
+            if (session.cpRole.isEmpty()) {
+                // Toggle on di tengah checkpoint lama / belum
+                // ada checkpoint peran: mulai dari Perencana,
+                // kecuali pekerjaan tool sedang di tengah
+                // (pending/hasil tool terakhir) — itu langsung
+                // Eksekutor supaya tool tidak yatim dan
+                // rencana tidak dibuat dari ekor tool.
+                val lastObj = try {
+                    JSONObject(session.history.lastOrNull()
+                        ?: "{}")
+                } catch (e: Exception) { JSONObject() }
+                val midToolWork =
+                    session.cpPending.isNotEmpty() ||
+                        lastObj.optString("role") == "tool" ||
+                        (lastObj.optString("role") ==
+                            "assistant" &&
+                            (lastObj.optJSONArray("tool_calls")
+                                ?.length() ?: 0) > 0)
+                if (session.cpTask.isBlank()) {
+                    session.cpTask = lastUserTaskText()
+                }
+                if (!midToolWork) {
+                    session.cpPlan = ""
+                    session.cpReviewNote = ""
+                    session.cpExecutorAnswer = ""
+                    session.cpReviewRound = 0
+                }
+                session.cpRole = if (midToolWork ||
+                    !session.maPlannerOn
+                ) "executor" else "planner"
+                persist()
+            }
+            while (true) {
+                when (session.cpRole) {
+                    "planner" -> {
+                        if (!session.maPlannerOn ||
+                            session.cpPending.isNotEmpty()
+                        ) {
+                            if (session.maPlannerOn &&
+                                session.cpPending.isNotEmpty()
+                            ) {
+                                items.add(AIItem(
+                                    kind = "assistant",
+                                    text = "Ada tool pending " +
+                                        "dari checkpoint " +
+                                        "sebelumnya, jadi " +
+                                        "rencana dilewati " +
+                                        "kali ini supaya " +
+                                        "hasil tool tidak " +
+                                        "yatim. Eksekutor " +
+                                        "meneruskan dari " +
+                                        "checkpoint.",
+                                    roleLabel = aiRoleLabel(
+                                        "planner",
+                                        effectiveRole(
+                                            "planner").second)))
+                            }
+                            session.cpRole = "executor"
+                            persist()
+                            continue
+                        }
+                        val config =
+                            roleConfigOrInterrupt("planner")
+                                ?: return
+                        activeRoleId = "planner"
+                        activeProvider = config.provider
+                        activeModel = config.model
+                        activeLabel = aiRoleLabel(
+                            "planner", config.model)
+                        val plan = runRoleOnce(config,
+                            plannerSystemPrompt(),
+                            plannerHistoryMsgs(config),
+                            activeLabel) ?: return
+                        session.cpPlan = plan
+                        session.cpRole = "executor"
+                        persist()
+                    }
+                    "reviewer" -> {
+                        if (!session.maReviewerOn) {
+                            finishMultiCheckpoint()
+                            return
+                        }
+                        val config =
+                            roleConfigOrInterrupt("reviewer")
+                                ?: return
+                        activeRoleId = "reviewer"
+                        activeProvider = config.provider
+                        activeModel = config.model
+                        val round = session.cpReviewRound + 1
+                        activeLabel = aiRoleLabel(
+                            "reviewer", config.model) +
+                            " · putaran $round"
+                        val review = runRoleOnce(config,
+                            reviewerSystemPrompt(),
+                            reviewerHistoryMsgs(),
+                            activeLabel) ?: return
+                        session.cpReviewRound = round
+                        persist()
+                        val firstLine = review.lineSequence()
+                            .map {
+                                it.trim().trim(
+                                    '#', '>', '*', '-', ' ')
+                            }
+                            .firstOrNull { it.isNotEmpty() }
+                            ?.uppercase() ?: ""
+                        when {
+                            firstLine.startsWith(
+                                "PERLU PERBAIKAN") -> {
+                                if (round >= 2) {
+                                    items.add(AIItem(
+                                        kind = "assistant",
+                                        text = "Sudah 2 " +
+                                            "putaran review " +
+                                            "dan Reviewer " +
+                                            "masih meminta " +
+                                            "perbaikan. " +
+                                            "Berhenti di sini; " +
+                                            "hasil Eksekutor " +
+                                            "dan catatan " +
+                                            "Reviewer di atas " +
+                                            "apa adanya. " +
+                                            "Kirim pesan baru " +
+                                            "bila mau lanjut " +
+                                            "memperbaiki.",
+                                        roleLabel = activeLabel))
+                                    finishMultiCheckpoint()
+                                    return
+                                }
+                                session.cpReviewNote = review
+                                session.cpRole = "executor"
+                                persist()
+                            }
+                            firstLine.startsWith("LOLOS") -> {
+                                finishMultiCheckpoint()
+                                return
+                            }
+                            else -> {
+                                items.add(AIItem(
+                                    kind = "assistant",
+                                    text = "Reviewer tidak " +
+                                        "memberi vonis LOLOS / " +
+                                        "PERLU PERBAIKAN yang " +
+                                        "jelas di baris " +
+                                        "pertama, jadi " +
+                                        "berhenti tanpa " +
+                                        "putaran perbaikan " +
+                                        "otomatis. Hasil " +
+                                        "Eksekutor dan review " +
+                                        "di atas apa adanya.",
+                                    roleLabel = activeLabel))
+                                finishMultiCheckpoint()
+                                return
+                            }
+                        }
+                    }
+                    else -> {
+                        // Eksekutor wajib, tidak bisa off.
+                        // Nilai cpRole tak dikenal juga ke sini.
+                        val config =
+                            roleConfigOrInterrupt("executor")
+                                ?: return
+                        activeRoleId = "executor"
+                        activeProvider = config.provider
+                        activeModel = config.model
+                        activeLabel = aiRoleLabel(
+                            "executor", config.model) +
+                            if (session.cpReviewNote
+                                    .isNotBlank()
+                            ) {
+                                " · perbaikan " +
+                                    session.cpReviewRound
+                            } else ""
+                        val systemExtra = "\n\nMode Multi " +
+                            "Agent: kamu Eksekutor. " +
+                            "Kerjakan tugas user mengikuti " +
+                            "rencana Perencana bila ada, " +
+                            "pakai tool seperlunya, " +
+                            "verifikasi hasil dengan bukti, " +
+                            "lalu laporkan ringkas apa " +
+                            "yang benar-benar dilakukan. " +
+                            "Jangan mengklaim langkah " +
+                            "rencana yang tidak dijalankan."
+                        val answer = runModelLoop(
+                            config.settings, config.key,
+                            systemExtra,
+                            executorEphemeralContext(),
+                            activeLabel, "executor",
+                            config.provider, config.model,
+                            false) ?: return
+                        session.cpExecutorAnswer = answer
+                        if (!session.maReviewerOn) {
+                            finishMultiCheckpoint()
+                            return
+                        }
+                        session.cpRole = "reviewer"
+                        persist()
+                    }
+                }
+            }
         } catch (e: CancellationException) {
             updateCheckpoint {
                 if (it.cpStatus.isNotEmpty()) {
@@ -2495,43 +3558,70 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                         }
                     }
                     if (it.cpError.isEmpty()) {
-                        it.cpError = "Dihentikan di langkah " +
-                            "${it.cpStep}. Checkpoint tersimpan."
+                        it.cpError = if (it.cpRole
+                                .isNotEmpty()
+                        ) {
+                            "Dihentikan saat peran " +
+                                aiRoleName(it.cpRole) +
+                                " di langkah ${it.cpStep}. " +
+                                "Checkpoint tersimpan; " +
+                                "Lanjutkan meneruskan " +
+                                "peran itu saja."
+                        } else {
+                            "Dihentikan di langkah " +
+                                "${it.cpStep}. Checkpoint " +
+                                "tersimpan."
+                        }
                     }
                 }
             }
         } catch (e: Exception) {
-            // Request model gagal tanpa usage: dicatat tidak
-            // dilaporkan sekali, token tidak ditebak.
-            val next = usage.copyOf()
-            val nextAll = allUsage.copyOf()
-            next[6] += 1; nextAll[6] += 1
-            usage = next
-            session.usage = next.copyOf()
-            allUsage = nextAll
-            settings.saveUsage(nextAll)
+            // Request gagal tanpa usage: dicatat tidak
+            // dilaporkan sekali (total + peran aktif), token
+            // tidak ditebak. Banner menyebut peran+provider;
+            // Lanjutkan mengulang peran aktif saja karena
+            // cpRole tidak diubah dari peran itu.
+            recordModelUsage(activeRoleId, activeProvider,
+                activeModel, null)
             val step = session.cpStep
-            val text = if (isNetworkError(e)) {
-                "Koneksi terputus di langkah $step. Hasil " +
-                    "tool sebelumnya tersimpan dan tidak " +
-                    "dijalankan ulang. Ketuk Lanjutkan untuk " +
-                    "mengulang request model terakhir saja."
+            val prefix = if (activeRoleId.isEmpty()) ""
+            else aiRoleName(activeRoleId) + " (" +
+                roleProviderName(activeProvider) + " · " +
+                activeModel + "): "
+            val lanjut = if (activeRoleId.isEmpty()) {
+                "mengulang request model terakhir saja."
             } else {
-                "Request model gagal di langkah $step: " +
-                    "${e.message}. Hasil tool sebelumnya " +
-                    "tersimpan. Ketuk Lanjutkan untuk " +
-                    "mengulang request model terakhir saja."
+                "mengulang peran " +
+                    aiRoleName(activeRoleId) + " saja; " +
+                    "peran sebelumnya dan hasil tool " +
+                    "tersimpan tidak diulang."
+            }
+            val text = if (isNetworkError(e)) {
+                prefix + "Koneksi terputus di langkah " +
+                    "$step. Hasil tool sebelumnya tersimpan " +
+                    "dan tidak dijalankan ulang. Ketuk " +
+                    "Lanjutkan untuk " + lanjut
+            } else {
+                prefix + "Request model gagal di langkah " +
+                    "$step: ${e.message}. Hasil tool " +
+                    "sebelumnya tersimpan. Ketuk Lanjutkan " +
+                    "untuk " + lanjut
             }
             updateCheckpoint {
                 it.cpStatus = "interrupted"
                 it.cpPhase = "model"
+                if (activeRoleId.isNotEmpty()) {
+                    it.cpRole = activeRoleId
+                }
                 it.cpError = text
             }
-            items.add(AIItem(kind = "error", text = text))
+            items.add(AIItem(kind = "error", text = text,
+                roleLabel = activeLabel))
         } finally {
             thinking = false
             streamingText = ""
             streamingReasoning = ""
+            streamingLabel = ""
             liveTool = null
             liveState = ""
             approval = null
@@ -2672,6 +3762,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         session.cpStatus = ""
         session.cpPending.clear()
         session.cpError = ""
+        resetMultiCheckpoint(items[lastUser].text)
         persist()
         launchAgentLoop()
     }
@@ -2706,6 +3797,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         val ordinal = items.take(userIndex + 1)
             .count { it.kind == "user" } - 1
         val item = items[userIndex]
+        resetMultiCheckpoint(editedText ?: item.text)
         while (items.size > userIndex + 1) {
             items.removeAt(items.size - 1)
         }
@@ -2828,8 +3920,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         val text = trimmed.ifEmpty { "Lihat lampiran ini." }
         when (if (pending.isEmpty()) text.lowercase() else "") {
             "/new" -> {
-                loadSession(AISession(serverId = server?.id ?: "",
-                    serverName = server?.name ?: "", model = settings.model))
+                loadSession(newSession())
                 return
             }
             "/plan" -> { planMode = !planMode; return }
@@ -2901,6 +3992,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                     session.history.add(JSONObject().put("role", "user")
                         .put("content", parts).toString())
                 }
+                resetMultiCheckpoint(display)
                 persist()
                 launchAgentLoop()
             } catch (e: CancellationException) {
@@ -2934,6 +4026,33 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         Brush.verticalGradient(
             if (darkTheme) listOf(Color(0xFF0B0F14), Color(0xFF101823))
             else listOf(Color.White, Color(0xFFEAF2FD))))) {
+        val multiOnUi = remember(multiTick, session.id) {
+            session.multiAgent
+        }
+        val multiSummary = remember(
+            multiTick, session.id, modelName
+        ) {
+            if (!session.multiAgent) {
+                "Satu model: " +
+                    roleProviderName(settings.provider) +
+                    " · " + modelName
+            } else {
+                val planner = effectiveRole("planner")
+                val executor = effectiveRole("executor")
+                val reviewer = effectiveRole("reviewer")
+                val plannerText = if (session.maPlannerOn) {
+                    roleProviderName(planner.first) + "/" +
+                        planner.second
+                } else "off"
+                val reviewerText = if (session.maReviewerOn) {
+                    roleProviderName(reviewer.first) + "/" +
+                        reviewer.second
+                } else "off"
+                "P: " + plannerText + " · E: " +
+                    roleProviderName(executor.first) + "/" +
+                    executor.second + " · R: " + reviewerText
+            }
+        }
         // Header kapsul kaca terang gaya Liquid Glass
         Row(
             Modifier.fillMaxWidth()
@@ -2973,8 +4092,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                 }
             }
             IconButton(onClick = {
-                loadSession(AISession(serverId = server?.id ?: "",
-                    serverName = server?.name ?: "", model = settings.model))
+                loadSession(newSession())
             }) {
                 Icon(
                     Icons.Outlined.ChatBubbleOutline,
@@ -2991,9 +4109,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                     DropdownMenuItem(
 leadingIcon = { MJRPlainIcon(Icons.Outlined.ChatBubbleOutline, MJRAccent.Purple) },text = { Text("New Chat") }, onClick = {
                         menuOpen = false
-                        loadSession(AISession(serverId = server?.id ?: "",
-                            serverName = server?.name ?: "",
-                            model = settings.model))
+                        loadSession(newSession())
                     })
                     DropdownMenuItem(
 leadingIcon = { MJRPlainIcon(Icons.Outlined.OpenInNew, MJRAccent.Blue) },text = { Text("Open Chats") },
@@ -3022,6 +4138,49 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.BarChart, MJRAccent.Purple) },
                         onClick = { menuOpen = false; dialog = "usage" })
                 }
             }
+        }
+        // Toggle Multi Agent per chat (juga di Chat
+        // Settings). On/off di tengah chat berlaku loop
+        // berikutnya; checkpoint + history utuh. Ketuk
+        // ringkasan peran untuk picker provider/model peran.
+        Row(
+            Modifier.fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 2.dp)
+                .background(
+                    MaterialTheme.colorScheme.surface
+                        .copy(alpha = 0.82f),
+                    RoundedCornerShape(22.dp))
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            MJRPlainIcon(
+                Icons.Outlined.Groups, MJRAccent.Purple,
+                size = 18
+            )
+            Spacer(Modifier.width(8.dp))
+            Column(
+                Modifier.weight(1f)
+                    .clickable { dialog = "chatSettings" }
+            ) {
+                Text("Multi Agent",
+                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.bodyMedium)
+                Text(multiSummary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme
+                        .onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis)
+            }
+            if (multiOnUi) {
+                Text(aiUsageChipText(usage),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme
+                        .onSurfaceVariant)
+                Spacer(Modifier.width(6.dp))
+            }
+            Switch(checked = multiOnUi,
+                onCheckedChange = { setMultiAgent(it) })
         }
         Spacer(Modifier.height(4.dp))
         LazyColumn(
@@ -3104,6 +4263,14 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.BarChart, MJRAccent.Purple) },
                         idx == lastUser && !running,
                     actionsEnabled = !running && !uploading)
             }
+            if (streamingLabel.isNotEmpty() &&
+                (streamingText.isNotEmpty() ||
+                    streamingReasoning.isNotEmpty())
+            ) {
+                item(key = "streaming-label") {
+                    AIRoleLabelChip(streamingLabel)
+                }
+            }
             if (streamingReasoning.isNotEmpty()) {
                 item(key = "streaming-reasoning") {
                     AIReasoningView(streamingReasoning, 0.0, live = true)
@@ -3134,7 +4301,10 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.BarChart, MJRAccent.Purple) },
                                 ))
                             Spacer(Modifier.width(4.dp))
                         }
-                        Text("Thinking...",
+                        Text(
+                            if (streamingLabel.isNotEmpty()) {
+                                streamingLabel + " berpikir..."
+                            } else "Thinking...",
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -3174,10 +4344,7 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.BarChart, MJRAccent.Purple) },
                     modifier = Modifier.weight(1f))
                 Spacer(Modifier.width(8.dp))
                 Button(onClick = {
-                    loadSession(AISession(
-                        serverId = server?.id ?: "",
-                        serverName = server?.name ?: "",
-                        model = settings.model))
+                    loadSession(newSession())
                 }) { Text("Chat Baru") }
                 IconButton(onClick = {
                     longBannerDismissedFor = session.id
@@ -3477,7 +4644,9 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.Dns, MJRAccent.Teal) },
                             }
                         }
                     }
-                    AIChip(aiUsageChipText(usage),
+                    AIChip(
+                        (if (multiOnUi) "Multi · " else "") +
+                            aiUsageChipText(usage),
                         icon = Icons.Outlined.BarChart,
                         accent = MJRAccent.Purple) { dialog = "usage" }
                     }
@@ -3837,7 +5006,10 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.Dns, MJRAccent.Teal) },
             modelName = picked
         }) { dialog = "" }
         "chatSettings" -> AIChatSettingsDialog(
-            settings, session.history,
+            settings, session,
+            { on -> setMultiAgent(on) },
+            { multiConfigChanged() },
+            session.history,
             systemPrompt().length) {
             allUsage = settings.usage(); dialog = ""
             settingsVersion++
@@ -3851,7 +5023,9 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.Dns, MJRAccent.Teal) },
                 persist()
                 skillsVersion++
             }) { dialog = ""; skillsVersion++ }
-        "usage" -> AIUsageDialog(usage, allUsage) { dialog = "" }
+        "usage" -> AIUsageDialog(
+            usage, allUsage, session.maUsage.toList()
+        ) { dialog = "" }
     }
 
     if (attachError.isNotEmpty()) {
@@ -3920,6 +5094,33 @@ private fun AIChip(
             }
             Text(text,
                 color = MaterialTheme.colorScheme.onSurface)
+        }
+    }
+}
+
+// Label segmen Multi Agent: "Perencana · model" dsb.
+// Item lama/satu model roleLabel kosong, chip tidak tampil.
+@Composable
+private fun AIRoleLabelChip(label: String) {
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.surfaceVariant
+            .copy(alpha = 0.9f)
+    ) {
+        Row(
+            Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            MJRPlainIcon(
+                Icons.Outlined.Groups, MJRAccent.Purple,
+                size = 13
+            )
+            Text(label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -4061,13 +5262,22 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.Delete, MJRAccent.Red) },
             }
         }
         "tool" -> AIToolCard(item, "", onToolRetry, store)
-        "reasoning" -> AIReasoningView(item.text, item.duration,
-            live = false)
+        "reasoning" -> Column(
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (item.roleLabel.isNotEmpty()) {
+                AIRoleLabelChip(item.roleLabel)
+            }
+            AIReasoningView(item.text, item.duration,
+                live = false)
+        }
         "error" -> Surface(shape = RoundedCornerShape(14.dp),
             color = Color(0xFFD64545).copy(alpha = 0.12f),
             modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(11.dp),
                 verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                if (item.roleLabel.isNotEmpty()) {
+                    AIRoleLabelChip(item.roleLabel)
+                }
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -4112,6 +5322,9 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.Delete, MJRAccent.Red) },
         }
         else -> Column(
             verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (item.roleLabel.isNotEmpty()) {
+                AIRoleLabelChip(item.roleLabel)
+            }
             AICollapsibleMarkdownView(item.text,
                 initiallyExpanded = initiallyExpanded)
             if (item.reaction.isNotEmpty()) {
@@ -5285,10 +6498,109 @@ private fun AIModelSettingsDialog(
 @Composable
 private fun AIChatSettingsDialog(
     settings: AISettings,
+    session: AISession,
+    onToggleMulti: (Boolean) -> Unit,
+    onMultiConfigChange: () -> Unit,
     history: List<String> = emptyList(),
     systemChars: Int = 0,
     onDismiss: () -> Unit
 ) {
+    // --- Multi Agent per chat ini ---
+    fun effectiveRolePair(roleId: String): Pair<String, String> {
+        val stored = when (roleId) {
+            "planner" -> session.maPlannerProvider to
+                session.maPlannerModel
+            "reviewer" -> session.maReviewerProvider to
+                session.maReviewerModel
+            else -> session.maExecutorProvider to
+                session.maExecutorModel
+        }
+        val provider = stored.first.ifBlank { settings.provider }
+        val model = stored.second.ifBlank {
+            if (provider == settings.provider) settings.model
+            else settings.forRole(provider, "").model
+        }
+        return provider to model
+    }
+    var multiOn by remember {
+        mutableStateOf(session.multiAgent) }
+    var plannerOn by remember {
+        mutableStateOf(session.maPlannerOn) }
+    var reviewerOn by remember {
+        mutableStateOf(session.maReviewerOn) }
+    var plannerProvider by remember {
+        mutableStateOf(effectiveRolePair("planner").first) }
+    var plannerModel by remember {
+        mutableStateOf(effectiveRolePair("planner").second) }
+    var plannerManual by remember {
+        mutableStateOf(effectiveRolePair("planner").second) }
+    var executorProvider by remember {
+        mutableStateOf(effectiveRolePair("executor").first) }
+    var executorModel by remember {
+        mutableStateOf(effectiveRolePair("executor").second) }
+    var executorManual by remember {
+        mutableStateOf(effectiveRolePair("executor").second) }
+    var reviewerProvider by remember {
+        mutableStateOf(effectiveRolePair("reviewer").first) }
+    var reviewerModel by remember {
+        mutableStateOf(effectiveRolePair("reviewer").second) }
+    var reviewerManual by remember {
+        mutableStateOf(effectiveRolePair("reviewer").second) }
+    // Ganti provider peran: model ikut model tersimpan
+    // provider itu. Checkpoint tidak disentuh; berlaku
+    // untuk request/resume peran itu berikutnya.
+    fun setRoleProvider(roleId: String, providerId: String) {
+        val model = settings.forRole(providerId, "").model
+        when (roleId) {
+            "planner" -> {
+                session.maPlannerProvider = providerId
+                session.maPlannerModel = model
+                plannerProvider = providerId
+                plannerModel = model
+                plannerManual = model
+            }
+            "reviewer" -> {
+                session.maReviewerProvider = providerId
+                session.maReviewerModel = model
+                reviewerProvider = providerId
+                reviewerModel = model
+                reviewerManual = model
+            }
+            else -> {
+                session.maExecutorProvider = providerId
+                session.maExecutorModel = model
+                executorProvider = providerId
+                executorModel = model
+                executorManual = model
+            }
+        }
+        onMultiConfigChange()
+    }
+    fun setRoleModel(roleId: String, rawModel: String) {
+        val model = rawModel.trim()
+        if (model.isEmpty()) return
+        when (roleId) {
+            "planner" -> {
+                session.maPlannerProvider = plannerProvider
+                session.maPlannerModel = model
+                plannerModel = model
+                plannerManual = model
+            }
+            "reviewer" -> {
+                session.maReviewerProvider = reviewerProvider
+                session.maReviewerModel = model
+                reviewerModel = model
+                reviewerManual = model
+            }
+            else -> {
+                session.maExecutorProvider = executorProvider
+                session.maExecutorModel = model
+                executorModel = model
+                executorManual = model
+            }
+        }
+        onMultiConfigChange()
+    }
     var mode by remember { mutableStateOf(settings.approvalMode) }
     var alwaysAllowed by remember {
         mutableStateOf(settings.alwaysAllowedTools) }
@@ -5315,6 +6627,149 @@ private fun AIChatSettingsDialog(
                 Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                MJRSectionHeader(
+                    "Multi Agent", Icons.Outlined.Groups,
+                    MJRAccent.Purple
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Multi Agent chat ini",
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold)
+                    Switch(checked = multiOn,
+                        onCheckedChange = {
+                            multiOn = it
+                            onToggleMulti(it)
+                        })
+                }
+                Text(
+                    "OFF = satu model persis seperti biasa. " +
+                        "ON = Perencana menyusun rencana " +
+                        "bernomor (satu request tanpa tool), " +
+                        "Eksekutor menjalankan dengan tool, " +
+                        "Reviewer memberi vonis LOLOS / PERLU " +
+                        "PERBAIKAN (satu request tanpa tool, " +
+                        "maks 2 putaran review). Tiap peran " +
+                        "bisa provider/model beda dari provider " +
+                        "tersimpan; API key per provider tidak " +
+                        "ditampilkan. On/off di tengah chat " +
+                        "berlaku loop berikutnya, checkpoint " +
+                        "+ history utuh. Ganti model peran " +
+                        "saat checkpoint terputus berlaku " +
+                        "untuk Lanjutkan peran itu saja. " +
+                        "Chat baru mengikuti toggle + " +
+                        "konfigurasi terakhir ini.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme
+                        .onSurfaceVariant)
+                AIRolePicker(
+                    settings = settings,
+                    title = "Perencana",
+                    subtitle = "Rencana bernomor, tanpa tool. " +
+                        "Boleh dimatikan.",
+                    canToggle = true, on = plannerOn,
+                    onToggle = {
+                        plannerOn = it
+                        session.maPlannerOn = it
+                        onMultiConfigChange()
+                    },
+                    provider = plannerProvider,
+                    model = plannerModel,
+                    manual = plannerManual,
+                    onManualChange = { plannerManual = it },
+                    onProvider = {
+                        setRoleProvider("planner", it) },
+                    onModel = { setRoleModel("planner", it) },
+                    warning = null
+                )
+                AIRolePicker(
+                    settings = settings,
+                    title = "Eksekutor",
+                    subtitle = "Menjalankan tugas dengan tool " +
+                        "(run_script/save_file/save_script/" +
+                        "web/panel). Wajib, tidak bisa " +
+                        "dimatikan, wajib mendukung tool " +
+                        "calling.",
+                    canToggle = false, on = true,
+                    onToggle = {},
+                    provider = executorProvider,
+                    model = executorModel,
+                    manual = executorManual,
+                    onManualChange = { executorManual = it },
+                    onProvider = {
+                        setRoleProvider("executor", it) },
+                    onModel = { setRoleModel("executor", it) },
+                    warning = aiExecutorToolWarning(
+                        executorProvider, executorModel)
+                )
+                AIRolePicker(
+                    settings = settings,
+                    title = "Reviewer",
+                    subtitle = "Vonis LOLOS / PERLU " +
+                        "PERBAIKAN, tanpa tool. Boleh " +
+                        "dimatikan.",
+                    canToggle = true, on = reviewerOn,
+                    onToggle = {
+                        reviewerOn = it
+                        session.maReviewerOn = it
+                        onMultiConfigChange()
+                    },
+                    provider = reviewerProvider,
+                    model = reviewerModel,
+                    manual = reviewerManual,
+                    onManualChange = { reviewerManual = it },
+                    onProvider = {
+                        setRoleProvider("reviewer", it) },
+                    onModel = { setRoleModel("reviewer", it) },
+                    warning = null
+                )
+                Text("Usage per peran chat ini",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold)
+                if (session.maUsage.isEmpty()) {
+                    Text(
+                        "Belum ada usage per peran di chat " +
+                            "ini. Angka hanya dari field " +
+                            "usage resmi server; request " +
+                            "gagal/tanpa usage ditandai tidak " +
+                            "dilaporkan, tidak ditebak.",
+                        style = MaterialTheme.typography
+                            .bodySmall,
+                        color = MaterialTheme.colorScheme
+                            .onSurfaceVariant)
+                } else {
+                    for (entry in session.maUsage) {
+                        val u = entry.usage
+                        val providerName = AI_PROVIDERS
+                            .firstOrNull {
+                                it.id == entry.provider
+                            }?.name ?: entry.provider
+                        val unreported = if (u.size > 6 &&
+                            u[6] > 0
+                        ) {
+                            ", ${u[6]} request tidak " +
+                                "dilaporkan server"
+                        } else ""
+                        Text(
+                            aiRoleName(entry.role) + " · " +
+                                providerName + " · " +
+                                entry.model + ": total " +
+                                aiFullNumber(u[0]) +
+                                " (input " +
+                                aiFullNumber(u[1]) +
+                                ", cached " +
+                                aiFullNumber(u[2]) +
+                                ", output " +
+                                aiFullNumber(u[3]) + ", " +
+                                u[4] + " request" +
+                                unreported + ")",
+                            style = MaterialTheme.typography
+                                .bodySmall,
+                            color = MaterialTheme.colorScheme
+                                .onSurfaceVariant)
+                    }
+                }
+                HorizontalDivider()
                 MJRSectionHeader(
                     "Persetujuan perintah",
                     Icons.Outlined.VerifiedUser, MJRAccent.Green
@@ -5499,6 +6954,135 @@ private fun AIChatSettingsDialog(
     )
 }
 
+// Picker provider+model satu peran Multi Agent, dari
+// provider tersimpan (Model Settings). Key provider hanya
+// dicek ada/tidak, tidak pernah ditampilkan. Model dari
+// daftar tersimpan provider itu, atau manual.
+@Composable
+private fun AIRolePicker(
+    settings: AISettings,
+    title: String, subtitle: String,
+    canToggle: Boolean, on: Boolean,
+    onToggle: (Boolean) -> Unit,
+    provider: String, model: String,
+    manual: String, onManualChange: (String) -> Unit,
+    onProvider: (String) -> Unit,
+    onModel: (String) -> Unit,
+    warning: String?
+) {
+    val roleSettings = settings.forRole(provider, "")
+    val models = if (model.isNotBlank() &&
+        model !in roleSettings.models
+    ) {
+        listOf(model) + roleSettings.models
+    } else {
+        roleSettings.models
+    }
+    val hasKey = roleSettings.apiKey.isNotBlank()
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(title, fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.bodyMedium)
+                Text(subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme
+                        .onSurfaceVariant)
+            }
+            if (canToggle) {
+                Switch(checked = on, onCheckedChange = onToggle)
+            } else {
+                Text("Wajib",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MJRAccent.Purple)
+            }
+        }
+        if (canToggle && !on) {
+            Text("Peran ini off: tidak dipanggil. " +
+                "Konfigurasi di bawah tetap disimpan.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme
+                    .onSurfaceVariant)
+        }
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            for (preset in AI_PROVIDERS) {
+                AIChip(preset.name,
+                    active = provider == preset.id) {
+                    onProvider(preset.id)
+                }
+            }
+        }
+        if (models.isEmpty()) {
+            Text("Belum ada model tersimpan untuk provider " +
+                "ini. Isi manual di bawah atau tambah di " +
+                "Model Settings.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme
+                    .onSurfaceVariant)
+        } else {
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement =
+                    Arrangement.spacedBy(8.dp)
+            ) {
+                for (name in models) {
+                    AIChip(name, active = name == model) {
+                        onModel(name)
+                    }
+                }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = manual, onValueChange = onManualChange,
+                label = { Text("Model manual $title") },
+                singleLine = true,
+                modifier = Modifier.weight(1f))
+            Spacer(Modifier.width(8.dp))
+            Button(
+                enabled = manual.isNotBlank() &&
+                    manual.trim() != model,
+                onClick = { onModel(manual) }
+            ) { Text("Pakai") }
+        }
+        Text(
+            if (hasKey) {
+                "API key provider ini tersimpan " +
+                    "(tidak ditampilkan)."
+            } else {
+                "API key provider ini belum diisi — isi " +
+                    "di Model Settings dengan memilih " +
+                    "provider ini, kalau tidak peran ini " +
+                    "berhenti dengan banner error saat " +
+                    "gilirannya."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = if (hasKey) {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            } else {
+                Color(0xFFFB8C00)
+            })
+        if (warning != null) {
+            Row(
+                horizontalArrangement =
+                    Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                MJRPlainIcon(Icons.Outlined.Warning,
+                    MJRAccent.Amber, size = 16)
+                Text(warning,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFFFB8C00),
+                    modifier = Modifier.weight(1f))
+            }
+        }
+    }
+}
+
 @Composable
 private fun AISkillsDialog(
     settings: AISettings, initialActiveIds: List<String>,
@@ -5680,7 +7264,9 @@ private fun AISkillsDialog(
 
 @Composable
 private fun AIUsageDialog(
-    usage: LongArray, all: LongArray, onDismiss: () -> Unit
+    usage: LongArray, all: LongArray,
+    roleUsage: List<AIRoleUsage> = emptyList(),
+    onDismiss: () -> Unit
 ) {
     fun rows(u: LongArray): List<Pair<String, String>> {
         val out = mutableListOf(
@@ -5701,7 +7287,10 @@ private fun AIUsageDialog(
         onDismissRequest = onDismiss,
         title = { Text("Token Usage") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 MJRSectionHeader(
                     "Chat ini", Icons.Outlined.ChatBubbleOutline,
                     MJRAccent.Purple
@@ -5742,6 +7331,75 @@ private fun AIUsageDialog(
                                 .colorScheme.onSurfaceVariant)
                         }
                     }
+                }
+                if (roleUsage.isNotEmpty()) {
+                    HorizontalDivider()
+                    MJRSectionHeader(
+                        "Per peran (Multi Agent)",
+                        Icons.Outlined.Groups, MJRAccent.Purple
+                    )
+                    for (entry in roleUsage) {
+                        val u = entry.usage
+                        val providerName = AI_PROVIDERS
+                            .firstOrNull {
+                                it.id == entry.provider
+                            }?.name ?: entry.provider
+                        val unreported = if (u.size > 6 &&
+                            u[6] > 0
+                        ) {
+                            " · ${u[6]} request tidak " +
+                                "dilaporkan server"
+                        } else ""
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment =
+                                Alignment.CenterVertically
+                        ) {
+                            MJRPlainIcon(
+                                Icons.Outlined.Groups,
+                                MJRAccent.Purple, size = 18
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    aiRoleName(entry.role) +
+                                        " · " + providerName +
+                                        " · " + entry.model,
+                                    fontWeight =
+                                        FontWeight.Bold,
+                                    style = MaterialTheme
+                                        .typography.bodySmall)
+                                Text(
+                                    "Input " +
+                                        aiFullNumber(u[1]) +
+                                        " · Cached " +
+                                        aiFullNumber(u[2]) +
+                                        " · Output " +
+                                        aiFullNumber(u[3]) +
+                                        " · " + u[4] +
+                                        " request" + unreported,
+                                    style = MaterialTheme
+                                        .typography.bodySmall,
+                                    color = MaterialTheme
+                                        .colorScheme
+                                        .onSurfaceVariant)
+                            }
+                            Text(aiFullNumber(u[0]),
+                                fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Text(
+                        "Rincian per peran dari usage resmi " +
+                            "server tiap request peran; total " +
+                            "chat di atas adalah jumlahnya " +
+                            "bersama request satu model. " +
+                            "Request gagal/tanpa usage hanya " +
+                            "ditandai tidak dilaporkan, token " +
+                            "tidak ditebak dan tidak dobel.",
+                        style = MaterialTheme.typography
+                            .bodySmall,
+                        color = MaterialTheme.colorScheme
+                            .onSurfaceVariant)
                 }
                 HorizontalDivider()
                 MJRSectionHeader(

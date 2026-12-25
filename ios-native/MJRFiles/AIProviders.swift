@@ -14,6 +14,34 @@ import Foundation
 //   ke tool_use/tool_result dan sebaliknya, streaming SSE.
 // API key per provider hanya di Keychain (AIStore), tidak dilog.
 
+// Konfigurasi request satu provider+model (Multi Agent:
+// tiap peran bisa beda provider/API). Dibangun AIStore dari
+// pengaturan tersimpan per provider; apiKey hanya lewat
+// Keychain dan tidak pernah ditampilkan/log.
+struct AIProviderConfig {
+    var providerId: String
+    var providerName: String
+    var baseURL: String
+    var model: String
+    var apiKey: String
+
+    var isClaude: Bool { providerId == "claude" }
+    var host: String { URL(string: baseURL)?.host ?? baseURL }
+    // Label segmen/usage: "ArxPays · model".
+    var label: String {
+        model.isEmpty ? providerName
+            : providerName + " · " + model
+    }
+
+    static var current: AIProviderConfig {
+        AIProviderConfig(
+            providerId: AIStore.provider,
+            providerName: AIStore.preset.name,
+            baseURL: AIStore.baseURL, model: AIStore.model,
+            apiKey: AIStore.apiKey)
+    }
+}
+
 struct AIReply {
     var message: [String: Any]
     var usage: [String: Any]?
@@ -286,13 +314,14 @@ func aiToolDefinitions() -> [[String: Any]] {
         ],
     ]}
 
-private func aiBaseTrimmed() -> String {
-    AIStore.baseURL
+private func aiBaseTrimmed(_ config: AIProviderConfig) -> String {
+    config.baseURL
         .trimmingCharacters(in: .whitespaces)
         .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
 }
 
-private func aiHTTPError(_ code: Int, _ raw: String) -> RemoteError {
+private func aiHTTPError(_ code: Int, _ raw: String,
+                         config: AIProviderConfig) -> RemoteError {
     var detail = raw
     if let obj = try? JSONSerialization.jsonObject(
         with: Data(raw.utf8)) as? [String: Any],
@@ -301,13 +330,14 @@ private func aiHTTPError(_ code: Int, _ raw: String) -> RemoteError {
         detail = msg
     }
     return RemoteError.message(
-        "HTTP \(code) dari \(AIStore.preset.name) "
-        + "(\(AIStore.providerHost)): " + String(detail.prefix(400)))
+        "HTTP \(code) dari \(config.providerName) "
+        + "(\(config.host)): " + String(detail.prefix(400)))
 }
 
 // Baca respons streaming baris demi baris. Mengembalikan baris
 // mentah bila ternyata bukan SSE (fallback JSON utuh).
 private func aiStreamLines(_ request: URLRequest,
+                           config: AIProviderConfig,
                            onLine: (String) throws -> Void)
     async throws -> String {
     let (bytes, response) = try await URLSession.shared.bytes(for: request)
@@ -327,24 +357,36 @@ private func aiStreamLines(_ request: URLRequest,
             raw += line + "\n"
         }
     }
-    if code >= 400 { throw aiHTTPError(code, raw) }
+    if code >= 400 { throw aiHTTPError(code, raw, config: config) }
     return sawSSE ? "" : raw
 }
 
+// config nil = provider+model chat saat ini (jalur satu
+// model lama, perilaku persis sama; key dari pemanggil).
+// config terisi = provider/model/key peran Multi Agent itu,
+// tanpa mengubah provider aktif chat. tools nil/kosong =
+// field tools/tool_choice TIDAK dikirim sama sekali
+// (Perencana/Reviewer tanpa tool; sebagian provider menolak
+// tools kosong).
 func aiCallProvider(system: String, history: [[String: Any]],
                     tools: [[String: Any]]?, key: String,
+                    config: AIProviderConfig? = nil,
                     onText: @escaping (String) -> Void,
                     onReasoning: @escaping (String) -> Void = { _ in })
     async throws -> AIReply {
-    if AIStore.isClaude {
-        return try await aiCallClaude(system: system, history: history,
-                                      tools: tools, key: key,
-                                      onText: onText,
-                                      onReasoning: onReasoning)
+    var resolved = config ?? AIProviderConfig.current
+    if config == nil { resolved.apiKey = key }
+    let effectiveTools = (tools?.isEmpty ?? true) ? nil : tools
+    if resolved.isClaude {
+        return try await aiCallClaude(
+            system: system, history: history,
+            tools: effectiveTools, config: resolved,
+            onText: onText, onReasoning: onReasoning)
     }
     return try await aiCallOpenAICompatible(
-        system: system, history: history, tools: tools, key: key,
-        onText: onText, onReasoning: onReasoning)
+        system: system, history: history, tools: effectiveTools,
+        config: resolved, onText: onText,
+        onReasoning: onReasoning)
 }
 
 // Gemini native melaporkan usageMetadata; normalisasi ke bentuk
@@ -371,22 +413,24 @@ func aiNormalizedUsage(_ json: [String: Any]) -> [String: Any]? {
 
 private func aiCallOpenAICompatible(
     system: String, history: [[String: Any]],
-    tools: [[String: Any]]?, key: String,
+    tools: [[String: Any]]?, config: AIProviderConfig,
     onText: @escaping (String) -> Void,
     onReasoning: @escaping (String) -> Void) async throws -> AIReply {
-    let base = aiBaseTrimmed()
+    let base = aiBaseTrimmed(config)
     guard let url = URL(string: base + "/chat/completions") else {
-        throw RemoteError.message("Base URL tidak valid: \(AIStore.baseURL)")
+        throw RemoteError.message(
+            "Base URL tidak valid: \(config.baseURL)")
     }
     var messages: [[String: Any]] = [["role": "system",
                                       "content": system]]
     messages += history
-    var body: [String: Any] = ["model": AIStore.model,
+    var body: [String: Any] = ["model": config.model,
                                "messages": messages,
                                "stream": true]
     // include_usage hanya untuk preset resmi; provider custom/
     // ArxPays belum tentu menerima field ini.
-    if AIStore.provider == "openai" || AIStore.provider == "gemini" {
+    if config.providerId == "openai"
+        || config.providerId == "gemini" {
         body["stream_options"] = ["include_usage": true]
     }
     if let tools {
@@ -397,7 +441,8 @@ private func aiCallOpenAICompatible(
     request.httpMethod = "POST"
     request.timeoutInterval = 300
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+    request.setValue("Bearer \(config.apiKey)",
+                     forHTTPHeaderField: "Authorization")
     request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
     var content = ""
@@ -405,7 +450,7 @@ private func aiCallOpenAICompatible(
     var toolCalls: [Int: [String: Any]] = [:]
     var usage: [String: Any]?
     var images: [[String: Any]] = []
-    let raw = try await aiStreamLines(request) { line in
+    let raw = try await aiStreamLines(request, config: config) { line in
         guard line.hasPrefix("data:") else { return }
         let payload = String(line.dropFirst(5))
             .trimmingCharacters(in: .whitespaces)
@@ -483,7 +528,7 @@ private func aiCallOpenAICompatible(
               let message = (json["choices"] as? [[String: Any]])?
                   .first?["message"] as? [String: Any] else {
             throw RemoteError.message(
-                "Respons \(AIStore.preset.name) tidak bisa dibaca. "
+                "Respons \(config.providerName) tidak bisa dibaca. "
                 + "Cek Base URL dan nama model di Model Settings.")
         }
         return AIReply(message: message,
@@ -508,8 +553,9 @@ private func aiCallOpenAICompatible(
 
 // MARK: Claude Anthropic Messages API
 
-private func aiClaudeEndpoint(_ path: String) -> URL? {
-    let base = aiBaseTrimmed()
+private func aiClaudeEndpoint(_ path: String,
+                              config: AIProviderConfig) -> URL? {
+    let base = aiBaseTrimmed(config)
     if base.hasSuffix("/v1") { return URL(string: base + path) }
     return URL(string: base + "/v1" + path)
 }
@@ -634,14 +680,16 @@ private func aiClaudeMessages(
 
 private func aiCallClaude(
     system: String, history: [[String: Any]],
-    tools: [[String: Any]]?, key: String,
+    tools: [[String: Any]]?, config: AIProviderConfig,
     onText: @escaping (String) -> Void,
     onReasoning: @escaping (String) -> Void) async throws -> AIReply {
-    guard let url = aiClaudeEndpoint("/messages") else {
-        throw RemoteError.message("Base URL tidak valid: \(AIStore.baseURL)")
+    guard let url = aiClaudeEndpoint("/messages",
+                                     config: config) else {
+        throw RemoteError.message(
+            "Base URL tidak valid: \(config.baseURL)")
     }
     var body: [String: Any] = [
-        "model": AIStore.model,
+        "model": config.model,
         "max_tokens": 8192,
         "system": system,
         "messages": aiClaudeMessages(history),
@@ -662,7 +710,7 @@ private func aiCallClaude(
     var request = URLRequest(url: url)
     request.httpMethod = "POST"
     request.timeoutInterval = 300
-    aiClaudeHeaders(&request, key: key)
+    aiClaudeHeaders(&request, key: config.apiKey)
     request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
     var content = ""
@@ -672,7 +720,7 @@ private func aiCallClaude(
     var outputTokens = 0
     var cachedTokens = 0
     var sawUsage = false
-    let raw = try await aiStreamLines(request) { line in
+    let raw = try await aiStreamLines(request, config: config) { line in
         guard line.hasPrefix("data:") else { return }
         let payload = String(line.dropFirst(5))
             .trimmingCharacters(in: .whitespaces)
@@ -810,19 +858,20 @@ private func aiCallClaude(
 // Daftar model dari API provider bila mendukung; gagal/kosong =
 // user tambah manual (fallback di Model Settings).
 func aiFetchProviderModels() async throws -> [String] {
-    let key = AIStore.apiKey.trimmingCharacters(in: .whitespaces)
+    let config = AIProviderConfig.current
+    let key = config.apiKey.trimmingCharacters(in: .whitespaces)
     let url: URL?
-    if AIStore.isClaude {
-        url = aiClaudeEndpoint("/models")
+    if config.isClaude {
+        url = aiClaudeEndpoint("/models", config: config)
     } else {
-        url = URL(string: aiBaseTrimmed() + "/models")
+        url = URL(string: aiBaseTrimmed(config) + "/models")
     }
     guard let url else {
         throw RemoteError.message("Base URL tidak valid")
     }
     var request = URLRequest(url: url)
     request.timeoutInterval = 30
-    if AIStore.isClaude {
+    if config.isClaude {
         aiClaudeHeaders(&request, key: key)
     } else if !key.isEmpty {
         request.setValue("Bearer \(key)",
@@ -831,7 +880,9 @@ func aiFetchProviderModels() async throws -> [String] {
     let (data, response) = try await URLSession.shared.data(for: request)
     let code = (response as? HTTPURLResponse)?.statusCode ?? 0
     guard code < 400 else {
-        throw aiHTTPError(code, String(data: data, encoding: .utf8) ?? "")
+        throw aiHTTPError(code,
+                          String(data: data, encoding: .utf8) ?? "",
+                          config: config)
     }
     let json = (try? JSONSerialization.jsonObject(with: data))
         as? [String: Any] ?? [:]
