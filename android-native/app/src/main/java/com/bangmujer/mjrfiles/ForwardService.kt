@@ -46,6 +46,23 @@ class ForwardService : Service() {
         startId: Int
     ): Int {
         ForwardEngine.init(this, null)
+        // Kontrak startForegroundService: startForeground wajib
+        // dipanggil walau service akhirnya langsung berhenti
+        // (race runner terminal sesudah start, atau restart sticky
+        // tanpa rule autoStart). stopSelf tanpa itu crash
+        // ForegroundServiceDidNotStartInTimeException di
+        // Android 12+. Jumlah di notifikasi di-refresh di bawah
+        // sesudah autoStart.
+        if (!startForegroundCompat(
+                buildNotification(ForwardEngine.activeCount())
+            )
+        ) {
+            // Restart dari background ditolak sistem
+            // (ForegroundServiceStartNotAllowedException):
+            // berhenti bersih, bukan crash.
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (intent?.action == ACTION_STOP_ALL) {
             ForwardEngine.stopAll()
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -58,10 +75,19 @@ class ForwardService : Service() {
             ForwardEngine.autoStartAll()
         }
         if (ForwardEngine.activeCount() == 0) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
-        val notification = buildNotification(ForwardEngine.activeCount())
+        startForegroundCompat(
+            buildNotification(ForwardEngine.activeCount())
+        )
+        return START_STICKY
+    }
+
+    private fun startForegroundCompat(
+        notification: Notification
+    ): Boolean = try {
         if (Build.VERSION.SDK_INT >= 29) {
             startForeground(
                 NOTIFICATION_ID, notification,
@@ -70,7 +96,9 @@ class ForwardService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
-        return START_STICKY
+        true
+    } catch (e: Exception) {
+        false
     }
 
     /** Android 15: batas waktu FGS dataSync habis. */

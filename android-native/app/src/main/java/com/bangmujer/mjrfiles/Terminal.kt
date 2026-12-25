@@ -26,14 +26,16 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
-import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Send
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -672,7 +674,7 @@ fun TerminalSessionScreen(
                 },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.Outlined.ArrowBack, contentDescription = "Kembali")
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Kembali")
                     }
                 },
                 actions = {
@@ -910,8 +912,8 @@ fun TerminalSessionScreen(
                         when (label) {
                             "↑" -> Icons.Outlined.KeyboardArrowUp
                             "↓" -> Icons.Outlined.KeyboardArrowDown
-                            "←" -> Icons.Outlined.KeyboardArrowLeft
-                            "→" -> Icons.Outlined.KeyboardArrowRight
+                            "←" -> Icons.AutoMirrored.Outlined.KeyboardArrowLeft
+                            "→" -> Icons.AutoMirrored.Outlined.KeyboardArrowRight
                             "Tab" -> Icons.Outlined.KeyboardTab
                             "Esc" -> Icons.Outlined.Close
                             else -> Icons.Outlined.Keyboard
@@ -963,7 +965,7 @@ fun TerminalSessionScreen(
                     }
                 ) {
                     Icon(
-                        Icons.Outlined.Send,
+                        Icons.AutoMirrored.Outlined.Send,
                         contentDescription = null,
                         modifier = Modifier.size(17.dp)
                     )

@@ -24,6 +24,8 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -392,7 +394,7 @@ private fun AppRoot(store: AppStore) {
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun OsLogo(store: AppStore, profile: HostProfile) {
+private fun ProfileOsLogo(store: AppStore, profile: HostProfile) {
     if (profile.isApi || profile.isPanel) {
         // Mono Ring: glyph beda per panel (cPanel/DirectAdmin/
         // Plesk/FTP/WebDAV/S3/Cloudflare/Backend), titik aksen
@@ -522,7 +524,7 @@ fun HostsScreen(
                         supportingContent = {
                             Text(profile.detail, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         },
-                        leadingContent = { OsLogo(store, profile) },
+                        leadingContent = { ProfileOsLogo(store, profile) },
                         trailingContent = {
                             Box {
                                 IconButton(onClick = { menuFor = profile.id }) {
@@ -577,7 +579,7 @@ fun HostsScreen(
         )
     }
     deleting?.let { profile ->
-        ConfirmDialog(
+        MainConfirmDialog(
             title = "Hapus akun?",
             message = "Akun \"${profile.name}\" (${profile.detail}) dihapus dari daftar.",
             confirmLabel = "Hapus",
@@ -614,7 +616,7 @@ fun LocalFilesScreen(onBack: () -> Unit) {
             TopAppBar(
                 title = { Text("Local") },
                 navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.Outlined.ArrowBack, contentDescription = "Kembali") }
+                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Kembali") }
                 },
                 actions = {
                     IconButton(onClick = { refreshTick++ }) {
@@ -670,7 +672,7 @@ fun LocalFilesScreen(onBack: () -> Unit) {
     }
 
     deleting?.let { file ->
-        ConfirmDialog(
+        MainConfirmDialog(
             title = "Hapus file lokal?",
             message = file.name,
             confirmLabel = "Hapus",
@@ -1298,7 +1300,7 @@ fun ProfileEditorScreen(
                 }
                 if (apiToken.isNotBlank()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color(0xFF2E9E4F))
+                        Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = Color(0xFF2E9E4F))
                         Spacer(Modifier.width(8.dp))
                         Text("Sudah terhubung", color = Color(0xFF2E9E4F))
                     }
@@ -1682,7 +1684,7 @@ fun ProfileEditorScreen(
                         onClick = { bastionId = "" },
                         leadingIcon = {
                             MJRPlainIcon(
-                                Icons.Outlined.ArrowForward,
+                                Icons.AutoMirrored.Outlined.ArrowForward,
                                 MJRAccent.Gray, size = 16
                             )
                         },
@@ -1760,7 +1762,7 @@ fun ProfileEditorScreen(
                         onClick = { failoverBastionId = "" },
                         leadingIcon = {
                             MJRPlainIcon(
-                                Icons.Outlined.ArrowForward,
+                                Icons.AutoMirrored.Outlined.ArrowForward,
                                 MJRAccent.Gray, size = 16
                             )
                         },
@@ -2317,7 +2319,7 @@ fun BrowserScreen(
                     navigationIcon = {
                         IconButton(onClick = {
                             if (path != "/" && path != profile.path) path = parentPath(path) else onBack()
-                        }) { Icon(Icons.Outlined.ArrowBack, contentDescription = "Kembali") }
+                        }) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Kembali") }
                     },
                     title = {},
                     actions = {
@@ -2325,7 +2327,7 @@ fun BrowserScreen(
                             toggleBookmarkOf(FileEntry(name = folderTitle, path = path, isDir = true, size = 0L))
                         }) {
                             Icon(
-                                if (store.isBookmarked(path)) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                if (store.isBookmarked(path)) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
                                 contentDescription = "Bookmark folder ini"
                             )
                         }
@@ -2352,7 +2354,7 @@ fun BrowserScreen(
                                 )
                                 DropdownMenuItem(
                                     text = { Text("Go to Folder…") },
-                                    leadingIcon = { Icon(Icons.Outlined.ArrowForward, contentDescription = null) },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = null) },
                                     onClick = { mainMenu = false; goToOpen = true }
                                 )
                                 HorizontalDivider()
@@ -2934,7 +2936,7 @@ fun BrowserScreen(
         )
     }
     deleteEntry?.let { entry ->
-        ConfirmDialog(
+        MainConfirmDialog(
             title = "Hapus?",
             message = "${entry.path}\n\nItem ini dihapus permanen dari server.",
             confirmLabel = "Hapus",
@@ -2946,7 +2948,7 @@ fun BrowserScreen(
         )
     }
     bindEntry?.let { entry ->
-        ConfirmDialog(
+        MainConfirmDialog(
             title = "Salin & Bind Mount",
             message = "Folder ${entry.path} disalin ke workspace persisten lalu dipasang menimpa path aslinya, jadi bisa diedit lewat path asli. Sifatnya sementara, hilang saat VM ter-replace, salinan edit tetap ada di home. Lepas dengan menu Lepas Bind Mount. Folder konfigurasi internal dan binary runtime ditolak server.",
             confirmLabel = "Pasang",
@@ -2961,7 +2963,7 @@ fun BrowserScreen(
         )
     }
     if (confirmDeleteSelected) {
-        ConfirmDialog(
+        MainConfirmDialog(
             title = "Hapus ${selected.size} item?",
             message = selected.sorted().joinToString("\n"),
             confirmLabel = "Hapus",
@@ -3275,7 +3277,7 @@ private fun FileRow(
     ) {
         if (selectedMark != null) {
             Icon(
-                if (selectedMark) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                if (selectedMark) Icons.Filled.CheckCircle else Icons.Filled.RadioButtonUnchecked,
                 contentDescription = null,
                 tint = if (selectedMark) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -3313,7 +3315,7 @@ private fun FileRow(
             )
         }
         if (bookmarked) {
-            Icon(Icons.Default.Star, contentDescription = "Bookmark", tint = Color(0xFFF9A825), modifier = Modifier.size(18.dp))
+            Icon(Icons.Filled.Star, contentDescription = "Bookmark", tint = Color(0xFFF9A825), modifier = Modifier.size(18.dp))
         }
         IconButton(onClick = onMenu) {
             Icon(Icons.Outlined.MoreVert, contentDescription = "Menu file")
@@ -3351,7 +3353,7 @@ private fun FileGridCell(
             )
             if (selectedMark == true) {
                 Icon(
-                    Icons.Default.CheckCircle, contentDescription = null,
+                    Icons.Filled.CheckCircle, contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(18.dp).align(Alignment.TopEnd)
                 )
@@ -3369,7 +3371,7 @@ private fun FileGridCell(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         if (bookmarked) {
-            Icon(Icons.Default.Star, contentDescription = "Bookmark", tint = Color(0xFFF9A825), modifier = Modifier.size(14.dp))
+            Icon(Icons.Filled.Star, contentDescription = "Bookmark", tint = Color(0xFFF9A825), modifier = Modifier.size(14.dp))
         }
     }
 }
@@ -3600,7 +3602,7 @@ fun EditorScreen(
                 },
                 navigationIcon = {
                     IconButton(onClick = { if (dirty) confirmDiscard = true else onBack() }) {
-                        Icon(Icons.Outlined.ArrowBack, contentDescription = "Kembali")
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Kembali")
                     }
                 },
                 actions = {
@@ -3744,7 +3746,7 @@ fun EditorScreen(
         )
     }
     if (confirmDiscard) {
-        ConfirmDialog(
+        MainConfirmDialog(
             title = "Buang perubahan?",
             message = "Perubahan di ${entry.name} belum disimpan.",
             confirmLabel = "Buang",
@@ -3889,7 +3891,7 @@ private fun TextInputDialog(
 }
 
 @Composable
-private fun ConfirmDialog(
+private fun MainConfirmDialog(
     title: String,
     message: String,
     confirmLabel: String,
@@ -5049,7 +5051,7 @@ fun SafetyTemplatesScreen(
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.Outlined.ArrowBack, contentDescription = "Kembali") }
+                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Kembali") }
                 },
                 actions = {
                     IconButton(

@@ -1255,9 +1255,16 @@ class AppStore(context: Context) {
     }
 
     // AI Chat: settings + API key di prefs terenkripsi yang sama.
-    fun aiGet(key: String): String? = prefs.getString("ai_$key", null)
+    // runCatching: master key Keystore bisa hilang/berubah
+    // (mis. kunci layar diganti) dan getString terenkripsi
+    // melempar; getter ini dipanggil saat komposisi, jadi
+    // kegagalan harus jatuh ke default, bukan crash berulang.
+    fun aiGet(key: String): String? =
+        runCatching { prefs.getString("ai_$key", null) }.getOrNull()
 
     fun aiPut(key: String, value: String) {
-        prefs.edit().putString("ai_$key", value).apply()
+        runCatching {
+            prefs.edit().putString("ai_$key", value).apply()
+        }
     }
 }

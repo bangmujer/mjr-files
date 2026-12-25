@@ -21,11 +21,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
+import androidx.compose.material.icons.automirrored.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -761,7 +761,7 @@ fun cpanelModules(mainDomain: String): List<CPModule> {
                     "delete_redirect",
                     mapOf("domain" to "domain", "src" to "src"), true)))
         )),
-        CPModule("dns", "DNS Zone Editor", Icons.Outlined.List,
+        CPModule("dns", "DNS Zone Editor", Icons.AutoMirrored.Outlined.List,
             Color(0xFF3949AB), listOf(
             sec("Record DNS", "ZoneEdit", "fetch_zone_records",
                 paramField = cpf("domain", "Domain", mainDomain),
@@ -1209,7 +1209,7 @@ fun cloudflareModules(): List<CPModule> {
                 "/zones/{zone_id}/analytics/dashboard",
                 paramField = zone, params = mapOf("since" to "-1440"))
         )),
-        CPModule("cf-dns", "DNS Records", Icons.Outlined.List,
+        CPModule("cf-dns", "DNS Records", Icons.AutoMirrored.Outlined.List,
             Color(0xFF3949AB), listOf(
             sec("DNS Record", "/zones/{zone_id}/dns_records",
                 paramField = zone, params = mapOf("per_page" to "100"),
@@ -1647,7 +1647,7 @@ fun PanelDashboardScreen(
                 title = { Text(profile.name) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.Outlined.ArrowBack, contentDescription = "Kembali")
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Kembali")
                     }
                 },
                 actions = {
@@ -1941,7 +1941,7 @@ fun PanelModuleScreen(
                 title = { Text(module.title) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.Outlined.ArrowBack, contentDescription = "Kembali")
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Kembali")
                     }
                 })
         }
@@ -2446,7 +2446,7 @@ fun PanelFileBrowser(
                 title = { Text(title) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.Outlined.ArrowBack, contentDescription = "Kembali")
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Kembali")
                     }
                 },
                 actions = {

@@ -22,7 +22,6 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,11 +46,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
-import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
@@ -88,7 +85,6 @@ import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.VpnKey
 import androidx.compose.material.icons.outlined.Warning
-import androidx.compose.material.icons.outlined.Widgets
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.SwapHoriz
@@ -107,6 +103,8 @@ import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Article
 import androidx.compose.material.icons.outlined.DeveloperBoard
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -321,7 +319,7 @@ internal fun SubTopBar(title: String, onBack: () -> Unit, actions: @Composable (
         title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         navigationIcon = {
             IconButton(onClick = onBack) {
-                Icon(Icons.Outlined.ArrowBack, contentDescription = "Kembali")
+                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Kembali")
             }
         },
         actions = { actions() }
@@ -3996,6 +3994,15 @@ private fun BookmarksScreen(store: AppStore, onBack: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AboutScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    // Versi dari package terpasang, bukan hardcode: tidak basi
+    // saat versionName di gradle naik.
+    val versionName = remember {
+        runCatching {
+            context.packageManager
+                .getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull() ?: "-"
+    }
     Scaffold(topBar = { SubTopBar("MJR Files", onBack) }) { padding ->
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding),
@@ -4016,8 +4023,14 @@ private fun AboutScreen(onBack: () -> Unit) {
                         .padding(10.dp),
                     contentAlignment = Alignment.Center
                 ) {
+                    // Bukan R.mipmap.ic_launcher: di API 26+ itu
+                    // adaptive-icon XML dan painterResource melempar
+                    // IllegalArgumentException (hanya bitmap/vector).
+                    // Foreground PNG ada di semua density mipmap.
                     Image(
-                        painter = painterResource(R.mipmap.ic_launcher),
+                        painter = painterResource(
+                            R.mipmap.ic_launcher_foreground
+                        ),
                         contentDescription = "Logo MJR Files",
                         modifier = Modifier
                             .fillMaxSize()
@@ -4030,7 +4043,7 @@ private fun AboutScreen(onBack: () -> Unit) {
             }
             item {
                 Text(
-                    "Versi 0.3.57",
+                    "Versi $versionName",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -5911,7 +5924,7 @@ private fun RemotePathPickerDialog(
                         onClick = { path = manual.trim() }
                     ) {
                         Icon(
-                            Icons.Outlined.ArrowForward,
+                            Icons.AutoMirrored.Outlined.ArrowForward,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp)
                         )

@@ -30,7 +30,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.Eco
@@ -41,6 +40,8 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.TableChart
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -254,7 +255,7 @@ fun ForwardScreen(store: AppStore, onBack: () -> Unit) {
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(
-                            Icons.Outlined.ArrowBack,
+                            Icons.AutoMirrored.Outlined.ArrowBack,
                             contentDescription = "Kembali"
                         )
                     }
@@ -526,7 +527,7 @@ private fun ForwardRuleCard(
                     icon = when (rule.type) {
                         "dynamic" -> Icons.Outlined.Hub
                         "remote" -> Icons.Outlined.Repeat
-                        else -> Icons.Outlined.ArrowForward
+                        else -> Icons.AutoMirrored.Outlined.ArrowForward
                     },
                     accent = MJRAccent.Pink, size = 42
                 )
@@ -763,7 +764,7 @@ private fun ForwardRuleFormScreen(
                 navigationIcon = {
                     IconButton(onClick = onDone) {
                         Icon(
-                            Icons.Outlined.ArrowBack,
+                            Icons.AutoMirrored.Outlined.ArrowBack,
                             contentDescription = "Kembali"
                         )
                     }
@@ -793,7 +794,7 @@ private fun ForwardRuleFormScreen(
                     selected = type == "local",
                     onClick = { type = "local" },
                     shape = SegmentedButtonDefaults.itemShape(0, 3),
-                    icon = { MJRPlainIcon(Icons.Outlined.ArrowForward, MJRAccent.Pink, size = 16) },
+                    icon = { MJRPlainIcon(Icons.AutoMirrored.Outlined.ArrowForward, MJRAccent.Pink, size = 16) },
                     label = { Text("Local") }
                 )
                 SegmentedButton(

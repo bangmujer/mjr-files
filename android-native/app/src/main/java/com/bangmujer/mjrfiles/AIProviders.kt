@@ -1,6 +1,5 @@
 package com.bangmujer.mjrfiles
 
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -11,7 +10,6 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.UUID
 
 // Provider AI Android: ArxPays (default lama), ChatGPT OpenAI,
 // Gemini (endpoint OpenAI-compatible Google), Claude Anthropic

@@ -38,7 +38,6 @@ import androidx.compose.material.icons.outlined.*
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -94,7 +93,7 @@ private sealed class AIMDBlock {
     data class Code(val lang: String, val body: String) : AIMDBlock()
     data class Table(val header: List<String>, val aligns: List<String>,
                      val rows: List<List<String>>) : AIMDBlock()
-    data class ListItem(val text: String, val ordered: Boolean) : AIMDBlock()
+    data class ListEntry(val text: String, val ordered: Boolean) : AIMDBlock()
     data class Quote(val text: String) : AIMDBlock()
     object Rule : AIMDBlock()
     data class Img(val alt: String, val url: String) : AIMDBlock()
@@ -199,7 +198,7 @@ private fun aiMDParse(text: String): List<AIMDBlock> {
             if (rest.startsWith("[ ] ")) rest = "☐ " + rest.drop(4)
             else if (rest.lowercase().startsWith("[x] "))
                 rest = "☑ " + rest.drop(4)
-            blocks.add(AIMDBlock.ListItem(rest, numbered != null))
+            blocks.add(AIMDBlock.ListEntry(rest, numbered != null))
             i++; continue
         }
         paragraph.add(line)
@@ -301,7 +300,7 @@ private fun AIMarkdownBlocksView(blocks: List<AIMDBlock>) {
                         top = if (block.level <= 2) 6.dp else 2.dp))
                 is AIMDBlock.Code -> AICodeBlockView(block.lang, block.body)
                 is AIMDBlock.Table -> AITableView(block)
-                is AIMDBlock.ListItem -> Row(
+                is AIMDBlock.ListEntry -> Row(
                     Modifier.padding(start = 6.dp)) {
                     Text(if (block.ordered) "•" else "–",
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -351,7 +350,7 @@ private fun aiBlockChars(b: AIMDBlock): Int = when (b) {
     is AIMDBlock.Code -> b.body.length + 40
     is AIMDBlock.Table -> b.header.joinToString("").length +
         b.rows.flatten().joinToString("").length + b.rows.size * 24
-    is AIMDBlock.ListItem -> b.text.length + 12
+    is AIMDBlock.ListEntry -> b.text.length + 12
     is AIMDBlock.Rule -> 8
     is AIMDBlock.Img -> 240
 }
@@ -388,8 +387,8 @@ fun AICollapsibleMarkdownView(text: String,
                     is AIMDBlock.Quote -> if (b.text.length > 700)
                         out[0] = AIMDBlock.Quote(
                             aiTruncateWords(b.text, 700))
-                    is AIMDBlock.ListItem -> if (b.text.length > 700)
-                        out[0] = AIMDBlock.ListItem(
+                    is AIMDBlock.ListEntry -> if (b.text.length > 700)
+                        out[0] = AIMDBlock.ListEntry(
                             aiTruncateWords(b.text, 700), b.ordered)
                     is AIMDBlock.Code, is AIMDBlock.Table ->
                         clipTall = used > 900
@@ -778,9 +777,14 @@ private fun AIImageZoomDialog(bitmap: Bitmap, urlString: String,
                                     put(MediaStore.Images.Media.MIME_TYPE,
                                         "image/jpeg")
                                 }
-                                val uri: Uri? = context.contentResolver
-                                    .insert(MediaStore.Images.Media
-                                        .EXTERNAL_CONTENT_URI, values)
+                                // API 26-28 insert bisa melempar
+                                // SecurityException; null = bagikan
+                                // teks saja (jalur yang sudah ada).
+                                val uri: Uri? = runCatching {
+                                    context.contentResolver.insert(
+                                        MediaStore.Images.Media
+                                            .EXTERNAL_CONTENT_URI, values)
+                                }.getOrNull()
                                 if (uri != null) {
                                     context.contentResolver
                                         .openOutputStream(uri)?.use { out ->

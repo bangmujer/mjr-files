@@ -51,10 +51,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.PhotoCamera
@@ -65,9 +63,7 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Language
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material.icons.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.filled.Stop
@@ -78,8 +74,8 @@ import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.outlined.VolumeUp
-import androidx.compose.material.icons.outlined.ThumbDown
-import androidx.compose.material.icons.outlined.ThumbUp
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -1803,7 +1799,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBack) {
-                Icon(Icons.Outlined.ArrowBack, contentDescription = "Kembali")
+                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Kembali")
             }
             IconButton(onClick = { dialog = "history" }) {
                 Icon(Icons.Outlined.History, contentDescription = "Riwayat")
@@ -1861,7 +1857,7 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.OpenInNew, MJRAccent.Blue) },text = 
 leadingIcon = { MJRPlainIcon(Icons.Outlined.History, MJRAccent.Purple) },text = { Text("Chat History") },
                         onClick = { menuOpen = false; dialog = "history" })
                     DropdownMenuItem(
-leadingIcon = { MJRPlainIcon(Icons.Outlined.Send, MJRAccent.Teal) },text = { Text("Sent Messages") },
+leadingIcon = { MJRPlainIcon(Icons.AutoMirrored.Outlined.Send, MJRAccent.Teal) },text = { Text("Sent Messages") },
                         onClick = { menuOpen = false; dialog = "sent" })
                     HorizontalDivider()
                     DropdownMenuItem(
@@ -2247,7 +2243,7 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.Dns, MJRAccent.Teal) },
                         ) {
                             Box(contentAlignment = Alignment.BottomEnd) {
                                 Icon(
-                                    Icons.Outlined.Send,
+                                    Icons.AutoMirrored.Outlined.Send,
                                     contentDescription = "Kirim",
                                     tint = if (canSend) {
                                         MaterialTheme.colorScheme.onSurface
@@ -2425,7 +2421,7 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.Dns, MJRAccent.Teal) },
                     },
                     enabled = editText.isNotBlank() && !running) {
                     Icon(
-                        Icons.Outlined.Send,
+                        Icons.AutoMirrored.Outlined.Send,
                         contentDescription = null,
                         modifier = Modifier.size(16.dp)
                     )
@@ -2487,7 +2483,14 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.Dns, MJRAccent.Teal) },
                     AIAttachRow(Icons.Outlined.PhotoCamera, MJRAccent.Orange,
                         "Camera", "Take a photo") {
                         dialog = ""
-                        cameraPhotoLauncher.launch(null)
+                        // Perangkat tanpa app kamera: launch melempar
+                        // ActivityNotFoundException, jangan crash.
+                        try {
+                            cameraPhotoLauncher.launch(null)
+                        } catch (e: Exception) {
+                            attachError = "Tidak ada aplikasi kamera " +
+                                "di perangkat ini."
+                        }
                     }
                     AIAttachRow(Icons.Outlined.Videocam, MJRAccent.Orange,
                         "Camera Video", "Record a video") {
@@ -2497,12 +2500,25 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.Dns, MJRAccent.Teal) },
                                 "camera-${System.currentTimeMillis() / 1000}.mp4")
                             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
                         }
-                        val uri = context.contentResolver.insert(
-                            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-                            values)
+                        // API 26-28: insert MediaStore tanpa izin
+                        // WRITE_EXTERNAL_STORAGE melempar
+                        // SecurityException (scoped storage baru
+                        // API 29+ yang mengizinkan media sendiri).
+                        val uri = runCatching {
+                            context.contentResolver.insert(
+                                MediaStore.Video.Media
+                                    .EXTERNAL_CONTENT_URI,
+                                values)
+                        }.getOrNull()
                         if (uri != null) {
                             pendingVideoUri = uri
-                            cameraVideoLauncher.launch(uri)
+                            try {
+                                cameraVideoLauncher.launch(uri)
+                            } catch (e: Exception) {
+                                pendingVideoUri = null
+                                attachError = "Tidak ada aplikasi " +
+                                    "kamera di perangkat ini."
+                            }
                         } else {
                             attachError = "Tidak bisa membuat file video " +
                                 "di MediaStore."
@@ -3111,7 +3127,7 @@ private fun AIReasoningView(text: String, duration: Double,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Icon(
                     if (expanded) Icons.Outlined.KeyboardArrowDown
-                    else Icons.Outlined.KeyboardArrowRight,
+                    else Icons.AutoMirrored.Outlined.KeyboardArrowRight,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(16.dp))
@@ -3301,7 +3317,7 @@ private fun AIToolCard(item: AIItem, liveState: String) {
                     style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.weight(1f))
                 Icon(if (expanded) Icons.Outlined.KeyboardArrowDown
-                    else Icons.Outlined.KeyboardArrowRight,
+                    else Icons.AutoMirrored.Outlined.KeyboardArrowRight,
                     contentDescription = null,
                     tint = Color.White.copy(alpha = 0.65f),
                     modifier = Modifier.size(18.dp))
@@ -3486,7 +3502,7 @@ private fun AISentDialog(sessions: List<AISession>,
                     item {
                         MJREmptyState(
                             title = "Belum ada pesan terkirim",
-                            icon = Icons.Outlined.Send,
+                            icon = Icons.AutoMirrored.Outlined.Send,
                             accent = MJRAccent.Teal,
                             message = "Pesan yang pernah kamu "
                                 + "kirim bisa dipakai ulang "
@@ -3502,7 +3518,7 @@ private fun AISentDialog(sessions: List<AISession>,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         MJRIconTile(
-                            Icons.Outlined.Send, MJRAccent.Teal,
+                            Icons.AutoMirrored.Outlined.Send, MJRAccent.Teal,
                             size = 38
                         )
                         Spacer(Modifier.width(10.dp))
