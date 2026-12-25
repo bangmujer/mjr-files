@@ -29,7 +29,12 @@
          tidak bisa didekripsi di perangkat lain dan kredensial
          tidak ikut ter-backup. supportsRtl: ikon AutoMirrored
          dan layout Compose mencerminkan diri di locale RTL. -->
+    <!-- extractNativeLibs: libproot.so/libproot-loader.so
+         (executable proot Termux Tertanam) harus diekstrak
+         installer ke nativeLibraryDir supaya boleh dieksekusi
+         di Android 10+ (W^X); sejalan useLegacyPackaging. -->
     <application android:label="MJR Files"
+        android:extractNativeLibs="true"
         android:allowBackup="false"
         android:supportsRtl="true"
         android:icon="@mipmap/ic_launcher"
