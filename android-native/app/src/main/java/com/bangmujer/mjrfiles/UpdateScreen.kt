@@ -284,6 +284,12 @@ object UpdateManager {
         }
     }
 
+    /** Error unduhan/installer dari luar manager (mis. installer
+     *  sistem gagal dibuka); setter tetap private. */
+    fun reportDownloadError(message: String) {
+        downloadError = message
+    }
+
     fun startDownload(context: Context, scope: kotlinx.coroutines.CoroutineScope) {
         val rel = release ?: return
         if (rel.apkUrl.isEmpty() || downloadJob?.isActive == true) return
@@ -831,8 +837,8 @@ private fun installApk(context: Context, file: File) {
     } catch (e: Exception) {
         // Installer/pengaturan tidak ada atau file di luar root
         // FileProvider: tampilkan error, jangan crash.
-        UpdateManager.downloadError =
+        UpdateManager.reportDownloadError(
             "Tidak bisa membuka installer: " +
-                (e.message ?: e.javaClass.simpleName)
+                (e.message ?: e.javaClass.simpleName))
     }
 }
