@@ -3436,7 +3436,7 @@ struct SettingsView: View {
                              + "dan AI Chat dalam satu app.")
                             .multilineTextAlignment(.center)
                             .foregroundStyle(.secondary)
-                        Text("Versi 0.3.58")
+                        Text("Versi 0.3.59")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Spacer()
@@ -5840,11 +5840,20 @@ struct ScriptRunView: View {
                                 prefix = "Cek path \(target) … ADA\n"
                             }
                             let output: String
+                            // ok hanya dari exit code 0 yang
+                            // tertangkap; script gagal (exit
+                            // nonzero/set -e) menampilkan output
+                            // penuh dan ditandai gagal, bukan
+                            // sukses palsu dan bukan error generik.
+                            var succeeded = true
                             if script.isFolder {
                                 var folderScript = script
                                 folderScript.targetPath = chosenTarget
-                                output = try await remote.run(
-                                    folderTimpaCommand(folderScript))
+                                let captured = try await remote
+                                    .execRemoteCaptured(
+                                        folderTimpaCommand(folderScript))
+                                output = captured.displayText
+                                succeeded = captured.succeeded
                             } else if script.isFileScript {
                                 output = try await remote
                                     .patchBindmountFile(
@@ -5852,7 +5861,7 @@ struct ScriptRunView: View {
                                         content: script.fileContent)
                             } else {
                                 var effective = chosenValues
-                                var hpOutput: String?
+                                var hpOutput: CapturedCommandOutput?
                                 // Sumber Dari Files HP: folder
                                 // ditimpa ke TARGET (folderTimpa)
                                 // atau ditulis ke copy untuk SRC;
@@ -5893,14 +5902,22 @@ struct ScriptRunView: View {
                                                 targetPath: target,
                                                 isFolder: true,
                                                 folderFiles: hpFolderFiles)
-                                            hpOutput = try await remote.run(
-                                                folderTimpaCommand(
-                                                    folderScript))
+                                            hpOutput = try await remote
+                                                .execRemoteCaptured(
+                                                    folderTimpaCommand(
+                                                        folderScript))
                                         } else {
-                                            _ = try await remote.run(
-                                                folderStagingCommand(
-                                                    folder: hpFolder,
-                                                    files: hpFolderFiles))
+                                            let staged = try await remote
+                                                .execRemoteCaptured(
+                                                    folderStagingCommand(
+                                                        folder: hpFolder,
+                                                        files: hpFolderFiles))
+                                            guard staged.succeeded else {
+                                                throw RemoteError.message(
+                                                    "Menulis folder Files "
+                                                    + "ke VM gagal:\n"
+                                                    + staged.displayText)
+                                            }
                                             effective[source] =
                                                 "/home/hatch/workspace/"
                                                 + "bindmount/\(hpFolder)"
@@ -5911,9 +5928,16 @@ struct ScriptRunView: View {
                                     } else if let data = hpData {
                                         let dest = "/home/hatch/workspace/"
                                             + "backup-erofs/\(hpArchive)"
-                                        _ = try await remote.run(
-                                            "mkdir -p /home/hatch/"
-                                            + "workspace/backup-erofs")
+                                        let made = try await remote
+                                            .execRemoteCaptured(
+                                                "mkdir -p /home/hatch/"
+                                                + "workspace/backup-erofs")
+                                        guard made.succeeded else {
+                                            throw RemoteError.message(
+                                                "Membuat folder "
+                                                + "backup-erofs gagal:\n"
+                                                + made.displayText)
+                                        }
                                         try await remote.upload(
                                             data, to: dest)
                                         effective[source] = dest
@@ -5923,7 +5947,8 @@ struct ScriptRunView: View {
                                     }
                                 }
                                 if let hpOutput {
-                                    output = hpOutput
+                                    output = hpOutput.displayText
+                                    succeeded = hpOutput.succeeded
                                 } else {
                                     // Cek path pilihan ada dulu di VM
                                     // ini (DEST dilewati: dibuat
@@ -5955,13 +5980,17 @@ struct ScriptRunView: View {
                                         prefix += "Cek path \(pathVar.name)="
                                             + "\(value) … ADA\n"
                                     }
-                                    output = try await remote.run(
-                                        applyScriptPathVars(
-                                            script.code,
-                                            values: effective))
+                                    let captured = try await remote
+                                        .execRemoteCaptured(
+                                            applyScriptPathVars(
+                                                script.code,
+                                                values: effective))
+                                    output = captured.displayText
+                                    succeeded = captured.succeeded
                                 }
                             }
-                            return (profile.name, prefix + output, true)
+                            return (profile.name, prefix + output,
+                                    succeeded)
                         } catch {
                             return (profile.name,
                                     error.localizedDescription, false)

@@ -33,6 +33,41 @@ import java.util.concurrent.ConcurrentHashMap
 
 open class RemoteException(message: String) : Exception(message)
 
+/**
+ * Hasil perintah shell yang exit code-nya ikut tertangkap dari
+ * marker "[exit N]" di akhir output. exitCode null = marker
+ * tidak kembali (shell mati sebelum wrapper mencetaknya, mis.
+ * syntax error script) — itu BUKAN sukses.
+ */
+data class CapturedOutput(val output: String, val exitCode: Int?) {
+    val succeeded: Boolean get() = exitCode == 0
+
+    /** Output + marker exit, format lama run() untuk caller
+     *  yang sudah ada (metrics/container/AI/extract/dll). */
+    val displayText: String
+        get() = if (exitCode == null) output else
+            output + (if (output.isEmpty() || output.endsWith("\n"))
+                "" else "\n") + "[exit $exitCode]"
+
+    companion object {
+        /** Pisahkan marker "[exit N]" di ujung output (boleh
+         *  nempel di baris terakhir bila output script tidak
+         *  diakhiri newline). Tanpa marker: exitCode null. */
+        fun parse(raw: String): CapturedOutput {
+            val trimmed = raw.removeSuffix("\n")
+            val open = trimmed.lastIndexOf("[exit ")
+            if (open < 0 || !trimmed.endsWith("]")) {
+                return CapturedOutput(raw, null)
+            }
+            val code = trimmed.substring(open + 6)
+                .dropLast(1).toIntOrNull()
+                ?: return CapturedOutput(raw, null)
+            return CapturedOutput(
+                trimmed.substring(0, open).removeSuffix("\n"), code)
+        }
+    }
+}
+
 /** Jenis path yang wajib ada pada preflight [Remote.checkPath]. */
 enum class PathKind { ANY, FILE, DIR }
 
@@ -764,19 +799,43 @@ class Remote(val profile: HostProfile, val store: AppStore? = null) {
         return out.toString("UTF-8")
     }
 
+    /**
+     * Semantik lama dipertahankan untuk caller yang sudah ada
+     * (metrics/container/AI/extract/dll): output dikembalikan
+     * apa adanya termasuk marker "[exit N]" di akhir, exit
+     * nonzero TIDAK throw — caller yang peduli membaca marker
+     * itu sendiri. Caller yang butuh ok/gagal pakai
+     * [runCaptured].
+     */
     suspend fun run(
         command: String, timeoutSeconds: Int = 0
-    ): String = withContext(Dispatchers.IO) {
+    ): String = runCaptured(command, timeoutSeconds).displayText
+
+    suspend fun runCaptured(
+        command: String, timeoutSeconds: Int = 0
+    ): CapturedOutput = withContext(Dispatchers.IO) {
         if (profile.isApi) {
             // timeoutSeconds>0: minta /api/exec backend menunggu
             // lebih lama dari default 120 dtk (maks 600 di backend).
+            // Backend sendiri mengakhiri output dengan "[exit N]",
+            // jadi perintah dikirim apa adanya dan marker-nya
+            // di-parse di sini.
             val body = JSONObject().put("command", command)
             if (timeoutSeconds > 0) body.put("timeout", timeoutSeconds)
             val data = api("POST", "/api/exec",
                 body.toString().toByteArray(Charsets.UTF_8), true)
-            String(data, Charsets.UTF_8)
+            CapturedOutput.parse(String(data, Charsets.UTF_8))
         } else {
-            execRaw("{ $command\n} 2>&1; echo \"[exit \$?]\"")
+            // Subshell "( ... )", BUKAN brace group "{ ...; }":
+            // exit, set -e yang gagal, atau exec di dalam script
+            // hanya mengakhiri subshell, wrapper tetap hidup
+            // mencetak marker exit. Dengan brace group shell
+            // utama mati sebelum echo dan seluruh stdout/stderr
+            // script hilang (di iOS jadi CommandFailed generik).
+            // Heredoc/multiline/function tetap sah di subshell.
+            CapturedOutput.parse(
+                execRaw("( $command\n) 2>&1; ec=\$?; " +
+                    "echo \"[exit \$ec]\""))
         }
     }
 
@@ -985,7 +1044,7 @@ class Remote(val profile: HostProfile, val store: AppStore? = null) {
                 echo "${'$'}DEST"
             """.trimIndent()
             val b64 = Base64.encodeToString(script.toByteArray(), Base64.NO_WRAP)
-            val out = execRaw("{ echo $b64 | base64 -d | /bin/sh; } 2>&1; echo \"[exit \$?]\"")
+            val out = execRaw("( echo $b64 | base64 -d | /bin/sh ) 2>&1; ec=\$?; echo \"[exit \$ec]\"")
             val lines = out.trim().lines()
             if (lines.lastOrNull()?.contains("[exit 0]") != true) {
                 throw RemoteException(lines.dropLast(1).joinToString("\n").trim())
@@ -1050,7 +1109,7 @@ class Remote(val profile: HostProfile, val store: AppStore? = null) {
             esac
         """.trimIndent()
         val b64 = Base64.encodeToString(script.toByteArray(), Base64.NO_WRAP)
-        val out = execRaw("{ echo $b64 | base64 -d | /bin/sh; } 2>&1; echo \"[exit \$?]\"")
+        val out = execRaw("( echo $b64 | base64 -d | /bin/sh ) 2>&1; ec=\$?; echo \"[exit \$ec]\"")
         val lines = out.trim().lines()
         if (lines.lastOrNull()?.contains("[exit 0]") != true) {
             throw RemoteException(lines.dropLast(1).joinToString("\n").trim())

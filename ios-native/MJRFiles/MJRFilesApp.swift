@@ -687,6 +687,27 @@ enum RemoteError: LocalizedError {
     }
 }
 
+// Hasil perintah shell yang exit code-nya ikut tertangkap dari
+// marker "[exit N]" di akhir output. exitCode nil = marker tidak
+// kembali (shell mati sebelum wrapper sempat mencetaknya, mis.
+// syntax error script) — itu BUKAN sukses.
+struct CapturedCommandOutput {
+    let output: String
+    let exitCode: Int?
+
+    var succeeded: Bool { exitCode == 0 }
+
+    // Output + marker exit, format yang selama ini dikembalikan
+    // run()/execRemote() dan di-parse caller lama (metrics,
+    // container, AI run_script, extract/listArchive).
+    var displayText: String {
+        guard let exitCode else { return output }
+        let separator = output.isEmpty || output.hasSuffix("\n")
+            ? "" : "\n"
+        return output + separator + "[exit \(exitCode)]"
+    }
+}
+
 // Trust-on-first-use host key pinning: koneksi pertama menyimpan
 // fingerprint SHA256 host key, koneksi berikutnya ditolak kalau key
 // berubah. Pin bisa dihapus dari Settings > Known Hosts (mis. sesudah
@@ -2316,19 +2337,33 @@ final class Remote {
     // jadi akun API murni akan gagal di sini.
     func execRemote(_ command: String,
                     timeout: TimeInterval = 60) async throws -> String {
+        try await execRemoteCaptured(command, timeout: timeout)
+            .displayText
+    }
+
+    // Sama seperti execRemote, tapi exit code dikembalikan
+    // terpisah supaya caller (Script run) bisa menandai gagal
+    // dari exit nonzero tanpa menebak dari teks output.
+    func execRemoteCaptured(
+        _ command: String,
+        timeout: TimeInterval = 60
+    ) async throws -> CapturedCommandOutput {
         if profile.isApi {
             // /api/exec backend: timeout default 120 dtk, maks 600;
             // minta eksplisit supaya pencarian lama tidak dipotong
-            // default backend maupun URLSession.
+            // default backend maupun URLSession. Backend sendiri
+            // mengakhiri output dengan "[exit N]", jadi perintah
+            // dikirim apa adanya dan marker-nya di-parse di sini.
             let body = try JSONSerialization.data(withJSONObject: [
                 "command": command,
                 "timeout": Int(timeout) + 10,
             ])
             let data = try await api("POST", "/api/exec", body: body,
                                      isJSON: true, timeout: timeout)
-            return String(data: data, encoding: .utf8) ?? "OK"
+            return Self.parseCapturedOutput(
+                String(data: data, encoding: .utf8) ?? "OK")
         }
-        return try await run(command)
+        return try await runCaptured(command)
     }
 
     // Preflight path di VM lewat shell (API: /api/exec, SFTP/VPS: SSH).
@@ -2493,19 +2528,90 @@ final class Remote {
         return try await run(cmd)
     }
 
+    // Semantik lama dipertahankan untuk caller yang sudah ada
+    // (metrics/container/AI/extract/dll): output dikembalikan
+    // apa adanya termasuk marker "[exit N]" di akhir, exit
+    // nonzero TIDAK throw — caller yang peduli membaca marker
+    // itu sendiri. Caller yang butuh ok/gagal pakai
+    // runCaptured()/execRemoteCaptured().
     func run(_ command: String) async throws -> String {
-        let wrapped = "{ " + command + "\n} 2>&1; echo \"[exit $?]\""
+        try await runCaptured(command).displayText
+    }
+
+    func runCaptured(
+        _ command: String
+    ) async throws -> CapturedCommandOutput {
+        // Subshell "( ... )", BUKAN brace group "{ ...; }": exit,
+        // set -e yang gagal, atau exec di dalam script hanya
+        // mengakhiri subshell, wrapper tetap hidup mencetak
+        // marker exit. Dengan brace group shell utama mati
+        // sebelum echo, Citadel throw CommandFailed dan seluruh
+        // stdout/stderr script hilang (bug Script "Tes" v0.3.58,
+        // padahal Terminal interaktif jalan). Heredoc/multiline/
+        // function tetap sah di subshell; variabel script memang
+        // tidak perlu bocor ke wrapper.
+        let wrapped = "( " + command + "\n) 2>&1; ec=$?; "
+            + "echo \"[exit $ec]\""
         do {
             let client = try await connectSSH()
-            let buffer = try await client.executeCommand(wrapped, mergeStreams: true)
-            return String(decoding: buffer.readableBytesView, as: UTF8.self)
+            let buffer = try await client.executeCommand(
+                wrapped, mergeStreams: true)
+            return Self.parseCapturedOutput(
+                String(decoding: buffer.readableBytesView,
+                       as: UTF8.self))
         } catch {
             throw RemoteError.message(friendlyError(error))
         }
     }
 
+    // Pisahkan marker "[exit N]" di ujung output (boleh nempel
+    // di baris terakhir bila output script tidak diakhiri
+    // newline). Tanpa marker: exitCode nil, output utuh.
+    static func parseCapturedOutput(
+        _ raw: String
+    ) -> CapturedCommandOutput {
+        let trimmed = raw.hasSuffix("\n")
+            ? String(raw.dropLast()) : raw
+        guard let open = trimmed.range(
+                of: "[exit ", options: .backwards),
+              trimmed.hasSuffix("]"),
+              let code = Int(trimmed[open.upperBound...]
+                  .dropLast()) else {
+            return CapturedCommandOutput(output: raw, exitCode: nil)
+        }
+        var output = String(trimmed[..<open.lowerBound])
+        if output.hasSuffix("\n") { output.removeLast() }
+        return CapturedCommandOutput(output: output, exitCode: code)
+    }
+
     func friendlyError(_ error: Error) -> String {
         let text = String(describing: error)
+        // Citadel throw CommandFailed bila channel exec selesai
+        // nonzero TANPA marker yang bisa di-parse (shell mati
+        // sebelum wrapper mencetaknya, mis. syntax error script
+        // yang menggagalkan parse seluruh compound). Output
+        // tidak ikut kembali dari Citadel, jadi sebut exit
+        // code-nya saja, jangan tampilkan NSError mentah
+        // "The operation couldn't be completed (Citadel...
+        // error 1)".
+        if text.contains("CommandFailed")
+            || error.localizedDescription.contains("CommandFailed") {
+            let digits = (text + " " + error.localizedDescription)
+                .split(whereSeparator: { !$0.isNumber })
+                .compactMap { Int($0) }
+            if let code = digits.last {
+                return "Perintah selesai dengan exit code \(code). "
+                    + "Output tidak kembali dari server (kemungkinan "
+                    + "syntax error di script); cek script-nya, "
+                    + "atau jalankan di Terminal untuk melihat "
+                    + "pesan error lengkapnya."
+            }
+            return "Perintah selesai dengan exit code nonzero. "
+                + "Output tidak kembali dari server (kemungkinan "
+                + "syntax error di script); cek script-nya, atau "
+                + "jalankan di Terminal untuk melihat pesan error "
+                + "lengkapnya."
+        }
         if text.contains("NIOConnectionError") || text.contains("Connection refused")
             || text.contains("timed out") || text.contains("Timeout") {
             return "Tidak bisa terhubung ke \(profile.host):\(profile.port). "

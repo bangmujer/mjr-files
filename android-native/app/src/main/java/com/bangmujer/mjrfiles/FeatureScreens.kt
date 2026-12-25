@@ -6437,12 +6437,20 @@ private fun ScriptRunScreen(
                                                         "— dibatalkan"
                                             }
                                         } else {
-                                            remote.run(
-                                                folderStagingCommand(
-                                                    hpFolder,
-                                                    hpFolderFiles
+                                            val staged = remote
+                                                .runCaptured(
+                                                    folderStagingCommand(
+                                                        hpFolder,
+                                                        hpFolderFiles
+                                                    )
                                                 )
-                                            )
+                                            if (!staged.succeeded) {
+                                                throw RemoteException(
+                                                    "Menulis folder Files " +
+                                                        "ke VM gagal:\n" +
+                                                        staged.displayText
+                                                )
+                                            }
                                             val copyPath =
                                                 "/home/hatch/workspace/" +
                                                     "bindmount/$hpFolder"
@@ -6457,10 +6465,17 @@ private fun ScriptRunScreen(
                                         val dest =
                                             "/home/hatch/workspace/" +
                                                 "backup-erofs/$hpArchive"
-                                        remote.run(
+                                        val made = remote.runCaptured(
                                             "mkdir -p /home/hatch/" +
                                                 "workspace/backup-erofs"
                                         )
+                                        if (!made.succeeded) {
+                                            throw RemoteException(
+                                                "Membuat folder " +
+                                                    "backup-erofs gagal:\n" +
+                                                    made.displayText
+                                            )
+                                        }
                                         remote.upload(hpBytes, dest)
                                         effective = effective +
                                             (hpSourceName to dest)
@@ -6510,6 +6525,14 @@ private fun ScriptRunScreen(
                                         ok = false
                                     )
                                 } else {
+                                    // ok hanya dari exit code 0 yang
+                                    // tertangkap; script gagal (exit
+                                    // nonzero/set -e) menampilkan
+                                    // output penuh dan ditandai
+                                    // gagal, bukan sukses palsu.
+                                    // Folder/file Timpa throw sendiri
+                                    // bila marker OK-nya tidak ada.
+                                    var scriptOk = true
                                     val output = hpOutput ?: when {
                                         script.isFolder ->
                                             remote.patchBindmountFolder(
@@ -6522,17 +6545,24 @@ private fun ScriptRunScreen(
                                                 chosenTarget,
                                                 script.fileContent
                                             )
-                                        else -> remote.run(
-                                            applyScriptPathVars(
-                                                script.code, effective
-                                            )
-                                        )
+                                        else -> {
+                                            val captured = remote
+                                                .runCaptured(
+                                                    applyScriptPathVars(
+                                                        script.code,
+                                                        effective
+                                                    )
+                                                )
+                                            scriptOk =
+                                                captured.succeeded
+                                            captured.displayText
+                                        }
                                     }
                                     ScriptRunResult(
                                         profile.name,
                                         (logs + output)
                                             .joinToString("\n"),
-                                        ok = true
+                                        ok = scriptOk
                                     )
                                 }
                             }

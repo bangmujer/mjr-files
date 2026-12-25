@@ -3080,8 +3080,13 @@ struct SafetyTemplatesSheet: View {
                 targetPath: target, fileContent: "",
                 isFolder: true, folderFiles: folderTemplate.files)
             do {
-                let out = try await remote.execRemote(
+                let captured = try await remote.execRemoteCaptured(
                     folderTimpaCommand(script))
+                guard captured.succeeded else {
+                    throw RemoteError.message(
+                        "Apply folder gagal:\n" + captured.displayText)
+                }
+                let out = captured.displayText
                 error = nil
                 importMessage = "Apply folder \(folderTemplate.folderName) "
                     + "ke \(target) selesai.\n"
