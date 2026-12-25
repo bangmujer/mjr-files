@@ -3,6 +3,12 @@ options:
   bundleIdPrefix: com.bangmujer
   deploymentTarget:
     iOS: "17.0"
+# Versi package masih float (from: = minor/patch terbaru yang cocok).
+# xcodeproj + Package.resolved hasil xcodegen tidak ter-commit, jadi
+# resolusi tiap run CI bisa berubah sendiri; build-ipa.yml mencetak
+# Package.resolved ke log sebagai bukti versi yang dipakai. Pin
+# exactVersion hanya sesudah build terverifikasi dengan versi itu —
+# jangan asal turun ke batas bawah from: di bawah ini.
 packages:
   Citadel:
     url: https://github.com/orlandos-nl/Citadel
