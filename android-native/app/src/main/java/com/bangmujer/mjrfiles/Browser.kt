@@ -934,10 +934,10 @@ object BrowserStore {
             // WebView belum ter-layout (sheet tertutup):
             // ukur manual supaya draw tidak kosong total.
             view.measure(
-                ViewGroup.MeasureSpec.makeMeasureSpec(
-                    width, ViewGroup.MeasureSpec.EXACTLY),
-                ViewGroup.MeasureSpec.makeMeasureSpec(
-                    height, ViewGroup.MeasureSpec.EXACTLY))
+                android.view.View.MeasureSpec.makeMeasureSpec(
+                    width, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(
+                    height, android.view.View.MeasureSpec.EXACTLY))
             view.layout(0, 0, width, height)
         }
         val bitmap = Bitmap.createBitmap(
@@ -2860,7 +2860,7 @@ suspend fun browserToolPerform(
             else -> throw IllegalStateException(
                 "Tool browser tidak dikenal: $tool")
         }
-        browserRedactSecrets(result)
+        return browserRedactSecrets(result)
     } finally {
         BrowserStore.aiActive = false
         BrowserStore.aiStepText = ""
