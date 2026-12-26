@@ -49,8 +49,12 @@ MJR_FILES_ROOT=/tmp/contoh MJR_FILES_REQUIRE_ACCESS=0 python3 server.py
 server yang terekspos.
 
 
-## agent_relay.py (v0.3.73)
+## agent_relay.py (v0.3.73, opsional)
 
-Relay MJR Agent Desktop: WebSocket untuk agent Mac/Windows +
-HTTP API untuk app, token `X-MJR-Token`, bind loopback default
-`127.0.0.1:8793`. Deploy + pairing: `docs/agent-desktop.md`.
+Relay MJR Agent Desktop untuk mode **Relay**: WebSocket untuk agent
+Mac/Windows + HTTP API untuk app, token `X-MJR-Token`, bind loopback
+default `127.0.0.1:8793`. Relay/VPS ini **opsional** — mode
+**Langsung** (default ON di agent, port 8794) menghubungkan app
+langsung ke desktop lewat LAN/Tailscale tanpa VPS dan tetap jalan
+kalau VPS habis masa; di app modenya **Relay | Langsung | Otomatis**.
+Deploy + pairing: `docs/agent-desktop.md`.
