@@ -2,6 +2,14 @@
 
 Satu file Python stdlib-only: `server.py`. Tidak ada dependensi pip.
 
+Selain itu ada `browser_server.py` (juga stdlib-only) untuk mode
+**Remote VPS** pada browser gabungan: Chromium headless di servermu,
+dikendalikan app/AI lewat HTTP API bertoken `X-MJR-Token`, bind
+`127.0.0.1:8792` default. Itu layanan terpisah dari `server.py` dan
+tidak ter-deploy otomatis — install, token, systemd, peringatan
+TLS/tunnel, dan tabel API lengkapnya di
+[../docs/browser-remote.md](../docs/browser-remote.md).
+
 ## Konfigurasi (environment)
 
 | Variabel | Default | Keterangan |
