@@ -1727,7 +1727,7 @@ final class AgentDesktopStore: ObservableObject {
             } else {
                 rows = []
             }
-            return rows.compactMap { row in
+            return rows.compactMap { (row: [String: Any]) -> AgentFileEntry? in
                 let entryPath = (row["path"] as? String) ?? ""
                 let name = (row["name"] as? String)
                     ?? (entryPath as NSString)
