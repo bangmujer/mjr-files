@@ -11,7 +11,8 @@ import QuickLook
 // Agen OpenAI-compatible dengan alat run_script (dieksekusi
 // lewat Remote(profile target) yang sudah ada (SSH untuk SFTP/VPS,
 // /api/exec untuk Backend), atau target lokal di HP sendiri:
-// Local Native (shell Darwin/Safe via AILocalRunner).
+// Local Native (shell Darwin/Safe via AILocalRunner), atau
+// MJR Agent Desktop (Mac/Windows via relay, AgentDesktop.swift).
 // API key hanya di
 // Keychain, tidak pernah ditampilkan ulang penuh atau di-log.
 
@@ -66,6 +67,12 @@ struct AIItem: Identifiable, Codable, Equatable {
     // Opsional supaya kartu sesi lama
     // tetap terbaca; Retry kembali ke environment asal ini.
     var environment: String? = nil
+    // run_script MJR Agent Desktop: device+shell asal kartu
+    // ini, supaya Retry kembali ke device yang sama persis
+    // (bukan device/shell yang sedang dipilih sekarang).
+    // Opsional supaya kartu sesi lama tetap terbaca.
+    var agentDeviceId: String? = nil
+    var agentShell: String? = nil
 }
 
 // Nama tampil target lokal AI ("native"), nil untuk
@@ -196,6 +203,11 @@ struct AIPendingTool: Codable, Equatable {
     // sempat ganti target. Opsional: checkpoint lama nil =
     // ikut target sesi saat ini.
     var environment: String? = nil
+    // run_script MJR Agent Desktop: device+shell asal tool
+    // ini, supaya resume checkpoint kembali ke device yang
+    // sama. Opsional: checkpoint lama nil.
+    var agentDeviceId: String? = nil
+    var agentShell: String? = nil
 }
 
 // Checkpoint loop AI, ditulis persisten tiap langkah: sesudah
@@ -291,6 +303,8 @@ struct AISession: Identifiable, Codable, Equatable {
     // belum pernah memilih lokal), "native" = Local Native,
     // "none" = Tanpa Target (Chat Saja: tanpa server/shell,
     // browser/web/save tetap jalan),
+    // "agent:<deviceId>" = MJR Agent Desktop (Mac/Windows
+    // via relay; shell pilihan di agentShell),
     // Nilai lokal lain dari versi lama = target sudah
     // tidak tersedia, user wajib memilih target lagi.
     // Persisten per chat; memilih
@@ -300,6 +314,11 @@ struct AISession: Identifiable, Codable, Equatable {
     // field ini lagi. AI Root TIDAK di sini: state engine
     // non-persisten, reset ganti target/chat/restart app.
     var localTarget: String? = nil
+    // Shell MJR Agent Desktop pilihan chat ini (id shell
+    // device, mis. zsh/powershell/wsl:Ubuntu). nil/kosong =
+    // shell pertama device. Persisten per chat; opsional
+    // supaya sesi lama tetap terbaca.
+    var agentShell: String? = nil
 }
 
 // Angka token HANYA dari field usage resmi respons server.
@@ -553,7 +572,8 @@ enum AIStore {
         }
     }
     // Pilihan target terakhir user untuk chat baru:
-    // "none" (Tanpa Target) | "native" | "server".
+    // "none" (Tanpa Target) | "native" | "server" |
+    // "agent:<deviceId>" (MJR Agent Desktop).
     // Kosong = belum pernah memilih (ikuti chat saat ini).
     // Chat lama tetap targetnya sendiri, tidak diubah ini.
     static var lastTargetChoice: String {
@@ -1335,6 +1355,37 @@ final class AIChatEngine: ObservableObject {
     // Tanpa Target (Chat Saja): bukan server, bukan lokal.
     // run_script + panel wajib error jujur, tidak reroute.
     var isNoTarget: Bool { session.localTarget == "none" }
+    // MJR Agent Desktop: "agent:<deviceId>" (Mac/Windows
+    // via relay). Bukan server, bukan lokal HP.
+    var agentDeviceId: String? {
+        aiAgentDeviceId(session.localTarget)
+    }
+    var isAgentTarget: Bool { agentDeviceId != nil }
+    var agentDevice: AgentDevice? {
+        guard let agentDeviceId else { return nil }
+        return AgentDesktopStore.shared.device(id: agentDeviceId)
+    }
+    // Shell efektif chat ini: pilihan tersimpan bila masih
+    // ada di device, selain itu shell pertama device.
+    // Kosong = device belum dikenal/tidak punya shell;
+    // run_script error jujur, tidak menebak shell lain.
+    var agentShell: String {
+        if let chosen = session.agentShell, !chosen.isEmpty {
+            if let device = agentDevice,
+               !device.shells.isEmpty,
+               !device.shells.contains(
+                   where: { $0.id == chosen }) {
+                return device.shells.first?.id ?? chosen
+            }
+            return chosen
+        }
+        return agentDevice?.shells.first?.id ?? ""
+    }
+    var agentShellLabel: String {
+        let shell = agentShell
+        return agentDevice?.shells
+            .first { $0.id == shell }?.label ?? shell
+    }
     // Target lokal tersimpan dari versi lama yang sudah
     // dihapus: bukan server, bukan Local Native. Semua
     // jalur wajib berhenti dan meminta user memilih lagi.
@@ -1342,11 +1393,20 @@ final class AIChatEngine: ObservableObject {
         session.localTarget != nil
             && session.localTarget != "native"
             && session.localTarget != "none"
+            && !isAgentTarget
     }
 
     // Label environment run_script saat ini untuk kartu +
     // approval + checkpoint.
     func environmentLabel(server: HostProfile?) -> String {
+        if isAgentTarget {
+            let name = agentDevice?.name
+                ?? agentDeviceId ?? "Agent"
+            let shell = agentShellLabel
+            return shell.isEmpty
+                ? "\(name) · Agent"
+                : "\(name) · Agent · \(shell)"
+        }
         switch session.localTarget {
         case "none":
             return "Tanpa Target"
@@ -1380,6 +1440,30 @@ final class AIChatEngine: ObservableObject {
         AIStore.lastTargetChoice = "server"
         session.serverId = profile.id
         session.serverName = profile.name
+        persist()
+    }
+
+    // Pilih device MJR Agent Desktop dari picker: persisten
+    // per chat + pilihan terakhir untuk chat baru. Shell
+    // lama dipertahankan hanya bila device sama punya shell
+    // itu; selain itu shell pertama device (default).
+    func setAgentTarget(_ device: AgentDevice) {
+        aiRootEnabled = false
+        session.localTarget = "agent:\(device.id)"
+        if let chosen = session.agentShell,
+           !device.shells.contains(
+               where: { $0.id == chosen }) {
+            session.agentShell = device.shells.first?.id
+        } else if session.agentShell == nil {
+            session.agentShell = device.shells.first?.id
+        }
+        AIStore.lastTargetChoice = "agent:\(device.id)"
+        persist()
+    }
+
+    // Shell MJR Agent Desktop chat ini (persisten).
+    func setAgentShell(_ shell: String) {
+        session.agentShell = shell
         persist()
     }
 
@@ -1646,7 +1730,8 @@ final class AIChatEngine: ObservableObject {
                 serverName: session.serverName,
                 model: AIStore.model,
                 multiAgent: AIStore.multiAgentTemplate,
-                localTarget: session.localTarget)
+                localTarget: session.localTarget,
+                agentShell: session.agentShell)
             streamingText = ""
             streamingReasoning = ""
             persist()
@@ -1693,12 +1778,18 @@ final class AIChatEngine: ObservableObject {
                 state: "failed", callId: pending.callId,
                 argsJSON: pending.argsJSON,
                 failureKind: "network",
-                environment: pending.environment))
+                environment: pending.environment,
+                agentDeviceId: pending.agentDeviceId,
+                agentShell: pending.agentShell))
         }
         persist()
     }
 
     func stop() {
+        // Job MJR Agent Desktop yang sedang jalan di
+        // desktop ikut di-kill lewat relay, bukan cuma
+        // polling lokalnya yang berhenti.
+        AgentDesktopStore.shared.killActiveJob()
         task?.cancel()
         AIBrowserSession.shared.cancel()
         BrowserStore.shared.requestAIStop()
@@ -1837,6 +1928,9 @@ final class AIChatEngine: ObservableObject {
         if isNoTarget {
             return noTargetSystemPrompt()
         }
+        if isAgentTarget {
+            return agentSystemPrompt()
+        }
         if isLocalTarget {
             return localSystemPrompt()
         }
@@ -1965,6 +2059,89 @@ final class AIChatEngine: ObservableObject {
         return text
     }
 
+    // System prompt MJR Agent Desktop: device + shell
+    // disebut apa adanya supaya model memakai sintaks
+    // shell yang benar (PowerShell vs zsh/bash/cmd/WSL)
+    // dan tidak mengarang kemampuan server/panel.
+    private func agentSystemPrompt() -> String {
+        let device = agentDevice
+        let name = device?.name ?? agentDeviceId ?? "desktop"
+        let detail = device?.detailText ?? ""
+        let shell = agentShellLabel.isEmpty
+            ? "shell pertama device" : agentShellLabel
+        let onlineNote = device?.online == true
+            ? "Device terdeteksi online saat terakhir dicek."
+            : "Status online device belum terkonfirmasi; "
+                + "bila offline run_script akan error apa "
+                + "adanya dan tidak dialihkan ke target lain."
+        var text = "Kamu asisten di aplikasi MJR Files. "
+            + "Target run_script: MJR Agent Desktop di "
+            + "komputer user \"\(name)\""
+            + (detail.isEmpty ? "" : " (\(detail))")
+            + ", shell \(shell). Agent di desktop connect "
+            + "keluar ke relay VPS; perintah jalan sebagai "
+            + "user desktop itu dengan akses penuh level user "
+            + "(path mana pun yang bisa diakses user "
+            + "itu, tanpa batas folder; tanpa elevasi "
+            + "root/admin otomatis — jangan sudo/UAC "
+            + "interaktif), non-interaktif, stdin "
+            + "tertutup, batas 300 detik, tiap run_script "
+            + "one-shot (cd/env tidak persisten antar "
+            + "perintah). Pakai sintaks \(shell) yang "
+            + "benar untuk OS itu; jangan perintah yang "
+            + "menunggu input/password/editor/pager/GUI. "
+            + onlineNote + " "
+            + "Kamu punya alat run_script untuk perintah "
+            + "di desktop itu (termasuk membaca/menulis "
+            + "file desktop lewat perintah shell), alat "
+            + "save_file untuk menulis file teks ke Files "
+            + "di HP user (folder MJR Files/AI, BUKAN ke "
+            + "desktop), alat save_script untuk menu "
+            + "Script app (tidak auto-run), plus alat "
+            + "browser web_search/web_fetch/browser_action "
+            + "dan browser gabungan browser_open/list_tabs/"
+            + "close_tab/click/type/scroll/extract/"
+            + "screenshot (Lokal/Remote VPS) plus perekam "
+            + "HAR browser_har_start/browser_har_stop/"
+            + "browser_har_export/"
+            + "browser_make_python_script language "
+            + "python/php dari HP untuk info terkini. "
+            + "Alat panel server (cpanel/directadmin/"
+            + "plesk/cloudflare) TIDAK jalan di target "
+            + "agent. Lampiran user ada di HP "
+            + "(Documents/MJR Files/AI/attachments/), "
+            + "BUKAN di desktop: jangan klaim bisa "
+            + "membacanya lewat run_script desktop. "
+            + "Pakai alat untuk memeriksa dan mengerjakan "
+            + "permintaan user, jangan mengarang isi file "
+            + "atau hasil perintah. Jawab dalam bahasa "
+            + "yang dipakai user, ringkas dan jelas. "
+            + "Jangan menulis reasoning/monolog internal "
+            + "di jawaban akhir."
+        if AIStore.frugalCommands {
+            text += "\n\nHemat token: selalu batasi output "
+                + "perintah. Pakai head/tail/grep -n/wc -l/"
+                + "sed -n rentang baris (atau Select-Object "
+                + "-First/-Last di PowerShell), cek ukuran/"
+                + "jumlah baris dulu sebelum membaca isi. "
+                + "Hindari cat file besar dan dump "
+                + "direktori utuh. Bila output ditandai "
+                + "dipotong, minta potongan spesifik "
+                + "berikutnya."
+        }
+        let active = activeSkills
+        if !active.isEmpty {
+            text += "\n\nSkills aktif:\n" + active
+                .map { "- \($0.name): \($0.instruction)" }
+                .joined(separator: "\n")
+        }
+        if planMode {
+            text += "\n\nMode Plan: susun rencana langkah "
+                + "saja, jangan menjalankan alat apa pun."
+        }
+        return text
+    }
+
     // System prompt target lokal: environment disebut apa
     // adanya supaya model tidak mengarang kemampuan server.
     private func localSystemPrompt() -> String {
@@ -2062,7 +2239,7 @@ final class AIChatEngine: ObservableObject {
         // Target lokal: server diabaikan untuk run_script,
         // pilihan server lama disimpan apa adanya supaya
         // kembali ke server memulihkannya.
-        if !isLocalTarget && !isNoTarget
+        if !isLocalTarget && !isNoTarget && !isAgentTarget
             && !hasLegacyLocalTarget {
             session.serverId = server?.id ?? ""
             session.serverName = server?.name ?? ""
@@ -2071,6 +2248,7 @@ final class AIChatEngine: ObservableObject {
         var display = text
         if !attachments.isEmpty {
             display += isLocalTarget || isNoTarget
+                    || isAgentTarget
                 ? "\n\nLampiran lokal:"
                 : "\n\nLampiran di AI workdir:"
             for att in attachments {
@@ -2352,7 +2530,9 @@ final class AIChatEngine: ObservableObject {
                 callId: pending.callId,
                 argsJSON: pending.argsJSON,
                 bypassApproval: pending.state != "pending",
-                originEnvironment: pending.environment)
+                originEnvironment: pending.environment,
+                originAgentDeviceId: pending.agentDeviceId,
+                originAgentShell: pending.agentShell)
             if Task.isCancelled {
                 // Stop di tengah tool: kartu + pending unknown
                 // disimpan, Lanjutkan akan minta konfirmasi.
@@ -2712,7 +2892,12 @@ final class AIChatEngine: ObservableObject {
                     mutating: toolIsMutating(toolName, args: args),
                     environment: toolName == "run_script"
                         ? environmentLabel(server: server)
-                        : nil)
+                        : nil,
+                    agentDeviceId: toolName == "run_script"
+                        ? agentDeviceId : nil,
+                    agentShell: toolName == "run_script"
+                        && isAgentTarget
+                        ? agentShell : nil)
             }
             let signature = pending
                 .map { $0.tool + "|" + $0.argsJSON }
@@ -2876,6 +3061,20 @@ final class AIChatEngine: ObservableObject {
                 + "server/shell, run_script dan panel "
                 + "ditolak. Eksekutor hanya punya browser/"
                 + "web/save_file/save_script. "
+        }
+        if isAgentTarget {
+            let name = agentDevice?.name
+                ?? agentDeviceId ?? "desktop"
+            let shell = agentShellLabel.isEmpty
+                ? "shell pertama device" : agentShellLabel
+            return "Target run_script: MJR Agent Desktop "
+                + "\"\(name)\""
+                + ((agentDevice?.detailText ?? "").isEmpty
+                   ? ""
+                   : " (\(agentDevice?.detailText ?? ""))")
+                + ", shell \(shell), non-interaktif, "
+                + "one-shot. Panel server tidak jalan di "
+                + "target ini. "
         }
         guard let name = localTargetName else {
             if hasLegacyLocalTarget {
@@ -3498,7 +3697,9 @@ final class AIChatEngine: ObservableObject {
                 server: server, callId: callId,
                 argsJSON: argsJSON, bypassApproval: true,
                 existingItem: item,
-                originEnvironment: item.environment)
+                originEnvironment: item.environment,
+                originAgentDeviceId: item.agentDeviceId,
+                originAgentShell: item.agentShell)
             if let i = self.session.items.firstIndex(
                 where: { $0.id == itemId }) {
                 self.session.items[i] = result
@@ -3559,6 +3760,15 @@ final class AIChatEngine: ObservableObject {
                 + "ke server dari chip composer bila mau "
                 + "mengelola panel.")
         }
+        if isAgentTarget {
+            throw RemoteError.message(
+                "Alat \(tool) hanya untuk target server; "
+                + "target chat ini "
+                + "\(agentDevice?.name ?? agentDeviceId ?? "Agent")"
+                + " · Agent (desktop). Ganti target ke "
+                + "server dari chip composer bila mau "
+                + "mengelola panel.")
+        }
     }
 
     // Hasil run_script seragam server/lokal.
@@ -3568,14 +3778,107 @@ final class AIChatEngine: ObservableObject {
         var environment: String?
     }
 
+    // run_script MJR Agent Desktop: fetch device segar
+    // dulu (cache tidak membuktikan online), error jujur
+    // bila belum terkonfigurasi / device tidak dikenal /
+    // offline / shell tidak ada — tidak pernah dialihkan
+    // ke server/Local Native/device lain. Chunk output
+    // diteruskan ke kartu tool live lewat onChunk.
+    private func runAgentCaptured(
+        deviceId: String, shell: String, script: String,
+        onChunk: (@MainActor (String) -> Void)?)
+        async throws -> ScriptCapture {
+        let store = AgentDesktopStore.shared
+        guard store.configured else {
+            throw RemoteError.message(
+                "MJR Agent Desktop belum dikonfigurasi: "
+                + "endpoint relay/token kosong. Isi di "
+                + "menu Agent atau Chat Settings > MJR "
+                + "Agent Desktop. Perintah tidak dialihkan "
+                + "ke server/Local Native.")
+        }
+        let devices = try await store.fetchDevices()
+        guard let device = devices.first(
+                where: { $0.id == deviceId }) else {
+            throw RemoteError.message(
+                "Device Agent \(deviceId) tidak dikenal "
+                + "relay (belum pernah pairing atau relay "
+                + "baru restart dan agent belum connect "
+                + "lagi). Perintah tidak dialihkan ke "
+                + "device/target lain.")
+        }
+        guard device.online else {
+            throw RemoteError.message(
+                "Device \(device.name) · Agent sedang "
+                + "offline (terakhir \(device.lastSeenText)). "
+                + "Nyalakan mjr_agent.py di desktop itu; "
+                + "perintah tidak dialihkan ke target lain.")
+        }
+        let chosenShell = shell.isEmpty
+            ? (device.shells.first?.id ?? "") : shell
+        guard !chosenShell.isEmpty else {
+            throw RemoteError.message(
+                "Device \(device.name) tidak melaporkan "
+                + "shell apa pun; run_script tidak jalan.")
+        }
+        guard device.shells.isEmpty
+                || device.shells.contains(
+                    where: { $0.id == chosenShell }) else {
+            throw RemoteError.message(
+                "Shell \(chosenShell) tidak tersedia di "
+                + "\(device.name) (tersedia: "
+                + device.shells.map { $0.label }
+                    .joined(separator: ", ")
+                + "). Pilih shell lain dari chip target; "
+                + "perintah tidak dijalankan di shell lain "
+                + "diam-diam.")
+        }
+        let result = try await store.run(
+            deviceId: device.id, shell: chosenShell,
+            command: script, timeout: 300, onChunk: onChunk)
+        var display = result.output
+        if result.killed {
+            display += (display.isEmpty ? "" : "\n")
+                + "[dihentikan: job di-kill di desktop]"
+        } else if result.timedOut {
+            display += (display.isEmpty ? "" : "\n")
+                + "[timeout di desktop]"
+        }
+        if let code = result.exitCode {
+            display += (display.isEmpty ? "" : "\n")
+                + "[exit \(code)]"
+        }
+        let shellLabel = device.shells
+            .first { $0.id == chosenShell }?.label
+            ?? chosenShell
+        return ScriptCapture(
+            displayText: display,
+            exitCode: result.exitCode,
+            environment: "\(device.name) · Agent · "
+                + shellLabel)
+    }
+
     // Routing run_script. originEnvironment (kartu retry /
     // checkpoint) menang atas target sesi saat ini supaya
     // retry kembali ke environment asal; nil = target
     // efektif sesi. Root asal tapi AI Root sekarang OFF =
-    // error jujur, tidak jalan mobile diam-diam.
+    // error jujur, tidak jalan mobile diam-diam. Asal Agent
+    // (originAgentDeviceId) kembali ke device+shell asal
+    // persis, walau target sesi sudah diganti.
     private func runScriptCaptured(
         script: String, server: HostProfile?,
-        originEnvironment: String?) async throws -> ScriptCapture {
+        originEnvironment: String?,
+        originAgentDeviceId: String? = nil,
+        originAgentShell: String? = nil,
+        onChunk: (@MainActor (String) -> Void)? = nil)
+        async throws -> ScriptCapture {
+        if let originDeviceId = originAgentDeviceId,
+           !originDeviceId.isEmpty {
+            return try await runAgentCaptured(
+                deviceId: originDeviceId,
+                shell: originAgentShell ?? "",
+                script: script, onChunk: onChunk)
+        }
         if let origin = originEnvironment, !origin.isEmpty {
             if origin == "Tanpa Target" {
                 throw RemoteError.message(
@@ -3614,6 +3917,15 @@ final class AIChatEngine: ObservableObject {
                     exitCode: result.exitCode,
                     environment: result.environment)
             }
+            if origin.contains(" · Agent") {
+                throw RemoteError.message(
+                    "Kartu ini asalnya jalan di MJR Agent "
+                    + "Desktop (\(origin)) tapi id device "
+                    + "asalnya tidak tersimpan. Script tidak "
+                    + "dijalankan di target lain; pilih "
+                    + "device dari chip composer lalu "
+                    + "jalankan sebagai perintah baru.")
+            }
             // Environment asal = nama server.
             guard let server, server.name == origin else {
                 throw RemoteError.message(
@@ -3645,6 +3957,11 @@ final class AIChatEngine: ObservableObject {
                 exitCode: result.exitCode,
                 environment: result.environment)
         default:
+            if let deviceId = agentDeviceId {
+                return try await runAgentCaptured(
+                    deviceId: deviceId, shell: agentShell,
+                    script: script, onChunk: onChunk)
+            }
             if hasLegacyLocalTarget {
                 throw RemoteError.message(
                     "Target lokal chat ini dari versi "
@@ -3675,7 +3992,9 @@ final class AIChatEngine: ObservableObject {
                          argsJSON: String = "{}",
                          bypassApproval: Bool = false,
                          existingItem: AIItem? = nil,
-                         originEnvironment: String? = nil)
+                         originEnvironment: String? = nil,
+                         originAgentDeviceId: String? = nil,
+                         originAgentShell: String? = nil)
         async -> AIItem {
         var item = existingItem ?? AIItem(
             kind: "tool", tool: tool, script: script,
@@ -3692,6 +4011,12 @@ final class AIChatEngine: ObservableObject {
         if tool == "run_script" {
             item.environment = originEnvironment
                 ?? environmentLabel(server: server)
+            item.agentDeviceId = originAgentDeviceId
+                ?? agentDeviceId
+            item.agentShell = originAgentShell
+                ?? (originAgentDeviceId == nil
+                        && isAgentTarget
+                    ? agentShell : nil)
         }
         liveTool = item
         if !bypassApproval && AIStore.approvalMode != "auto"
@@ -3727,6 +4052,10 @@ final class AIChatEngine: ObservableObject {
         liveToolState = "running"
         let start = Date()
         item.startedAt = start.timeIntervalSince1970
+        // Kartu live run_script mulai kosong supaya chunk
+        // streaming Agent Desktop tampil append apa adanya
+        // (output lama retry tidak tercampur).
+        if tool == "run_script" { item.output = "" }
         liveTool = item
         do {
             switch tool {
@@ -3793,7 +4122,15 @@ final class AIChatEngine: ObservableObject {
                 // Server existing Remote; lokal AILocalRunner.
                 let captured = try await runScriptCaptured(
                     script: script, server: server,
-                    originEnvironment: originEnvironment)
+                    originEnvironment: originEnvironment,
+                    originAgentDeviceId: originAgentDeviceId,
+                    originAgentShell: originAgentShell,
+                    onChunk: { [weak self] chunk in
+                        // Streaming MJR Agent Desktop:
+                        // chunk relay langsung append ke
+                        // kartu tool live.
+                        self?.liveTool?.output += chunk
+                    })
                 if let environment = captured.environment {
                     item.environment = environment
                 }
@@ -3865,6 +4202,7 @@ final class AIChatEngine: ObservableObject {
             + "\(AIStore.toolOutputLimit)-\(AIStore.historyLimit)-"
             + "\(AIStore.frugalCommands)-\(server?.id ?? "")"
             + "-\(session.localTarget ?? "server")"
+            + "-\(session.agentShell ?? "")"
             + "-\(aiRootEnabled)"
         if key == estimateCacheKey { return estimateCacheValue }
         let value = aiNextRequestChars(
@@ -4600,6 +4938,8 @@ struct AIChatView: View {
     // Engine bersama: keluar layar/tab/background tidak
     // membatalkan generasi yang jalan.
     @ObservedObject var engine = AIChatEngine.shared
+    @ObservedObject var agentStore = AgentDesktopStore.shared
+    @State var showAgentSettings = false
     @ObservedObject var keepAlive = BackgroundKeepAlive.shared
     @ObservedObject var tabBarMinimize = TabBarMinimizeStore.shared
     @Environment(\.accessibilityReduceMotion) var reduceMotion
@@ -4661,10 +5001,16 @@ struct AIChatView: View {
             return "Pilih target lagi"
         }
         if engine.isNoTarget { return "Tanpa Target" }
+        if engine.isAgentTarget {
+            let name = engine.agentDevice?.name
+                ?? engine.agentDeviceId ?? "Agent"
+            return "\(name) · Agent"
+        }
         return engine.localTargetName
             ?? server?.name ?? "Belum ada server"
     }
     private var targetIcon: String {
+        if engine.isAgentTarget { return "desktopcomputer" }
         switch engine.session.localTarget {
         case "none": return "text.bubble"
         case "native": return "iphone"
@@ -4723,6 +5069,75 @@ struct AIChatView: View {
             Text("AI Root default OFF, tidak persisten, "
                  + "reset ganti target/chat/restart app. "
                  + "Approval tool tetap berlaku.")
+        }
+        Divider()
+        // MJR Agent Desktop: satu entri per device
+        // (online/offline apa adanya), shell per chat
+        // untuk device terpilih.
+        if agentStore.devices.isEmpty {
+            Button {
+                // Tutup popup model dulu bila dari sana
+                // (pola Model Settings); dari chip composer
+                // ini no-op.
+                showModelPopup = false
+                showAgentSettings = true
+            } label: {
+                Label("MJR Agent Desktop…",
+                      systemImage: "desktopcomputer")
+            }
+            Text(agentStore.configured
+                 ? "Belum ada device terdaftar di relay"
+                 : "Relay belum dikonfigurasi")
+        } else {
+            ForEach(agentStore.devices) { device in
+                Button {
+                    engine.setAgentTarget(device)
+                } label: {
+                    Label(
+                        device.name + " · Agent"
+                            + (device.online
+                               ? "" : " (offline)"),
+                        systemImage:
+                            engine.agentDeviceId == device.id
+                            ? "checkmark"
+                            : "desktopcomputer")
+                }
+            }
+            if engine.isAgentTarget,
+               let device = engine.agentDevice,
+               !device.shells.isEmpty {
+                Menu {
+                    ForEach(device.shells) { shell in
+                        Button {
+                            engine.setAgentShell(shell.id)
+                        } label: {
+                            Label(
+                                shell.label,
+                                systemImage:
+                                    engine.agentShell
+                                        == shell.id
+                                    ? "checkmark"
+                                    : "terminal")
+                        }
+                    }
+                } label: {
+                    Label("Shell: "
+                          + (engine.agentShellLabel.isEmpty
+                             ? "bawaan device"
+                             : engine.agentShellLabel),
+                          systemImage: "terminal")
+                }
+            }
+            Button {
+                // Tutup popup model dulu bila dari sana
+                // (pola Model Settings); dari chip composer
+                // ini no-op.
+                showModelPopup = false
+                showAgentSettings = true
+            } label: {
+                Label("Pengaturan Agent…",
+                      systemImage: "gearshape")
+            }
         }
         Divider()
         ForEach(store.profiles) { profile in
@@ -4905,6 +5320,9 @@ struct AIChatView: View {
         .sheet(isPresented: $showBrowser) {
             BrowserSheetView()
         }
+        .sheet(isPresented: $showAgentSettings) {
+            NavigationStack { AgentDesktopView() }
+        }
         .sheet(isPresented: $showUsage) {
             AIUsageView(usage: engine.usage, all: engine.allUsage)
                 .presentationDetents([.medium])
@@ -4963,7 +5381,7 @@ struct AIChatView: View {
                 engine.resolveApproval(false)
             }
         } message: { pending in
-            Text((pending.tool.hasPrefix("web_")
+            Text(pending.tool.hasPrefix("web_")
                     || pending.tool.hasPrefix("browser_")
                  ? "\(pending.script)\n\nBrowser Lokal di HP "
                    + "atau Remote VPS sesuai mode Browser, "
@@ -4980,11 +5398,14 @@ struct AIChatView: View {
                              + "cookie asli rekaman HAR."
                            : "")
                       : "")
-                 : "\(pending.serverName)\n\n\(pending.script)") as String)
+                 : "\(pending.serverName)\n\n\(pending.script)")
         }
         .onAppear {
             modelName = AIStore.model
             if serverId.isEmpty { serverId = store.profiles.first?.id ?? "" }
+            if agentStore.configured {
+                Task { await agentStore.refreshDevices() }
+            }
         }
     }
 
@@ -5100,6 +5521,9 @@ struct AIChatView: View {
                     Circle().fill(aiRootActive
                                   ? Color.red
                                   : engine.isNoTarget
+                                      || (engine.isAgentTarget
+                                          && engine.agentDevice?
+                                              .online != true)
                                       ? Color.gray : Color.green)
                         .frame(width: 7, height: 7)
                     Text(targetName)
@@ -5231,13 +5655,17 @@ struct AIChatView: View {
             lastChoice == "none" ? "none"
             : lastChoice == "native" ? "native"
             : lastChoice == "server" ? nil
-            : engine.session.localTarget
+            : aiAgentDeviceId(lastChoice) != nil
+                ? lastChoice
+                : engine.session.localTarget
         engine.loadSession(AISession(
             serverId: server?.id ?? "",
             serverName: server?.name ?? "",
             model: AIStore.model,
             multiAgent: AIStore.multiAgentTemplate,
-            localTarget: newTarget))
+            localTarget: newTarget,
+            agentShell: aiAgentDeviceId(newTarget) != nil
+                ? engine.session.agentShell : nil))
     }
 
     private var lastAssistantIndex: Int? {
@@ -5312,6 +5740,19 @@ struct AIChatView: View {
                 + "sudah tidak tersedia. Pilih Local "
                 + "Native atau server dari chip target "
                 + "di bawah composer."
+        }
+        if engine.isAgentTarget {
+            let name = engine.agentDevice?.name
+                ?? engine.agentDeviceId ?? "desktop"
+            let shell = engine.agentShellLabel.isEmpty
+                ? "shell bawaan" : engine.agentShellLabel
+            return "Tanya apa saja tentang \(name) — AI "
+                + "bisa menjalankan perintah \(shell) di "
+                + "desktop itu lewat MJR Agent dengan "
+                + "persetujuanmu."
+                + (engine.agentDevice?.online == true
+                   ? ""
+                   : " Device belum terdeteksi online.")
         }
         switch engine.session.localTarget {
         case "none":
@@ -5934,7 +6375,10 @@ struct AIChatView: View {
             engine.send(text, server: server)
             return
         }
-        if engine.isLocalTarget || engine.isNoTarget {
+        if engine.isLocalTarget || engine.isNoTarget
+            || engine.isAgentTarget {
+            // Lampiran tetap di HP (bukan di desktop
+            // agent); system prompt menyebut batas ini.
             submitLocalAttachments(text: text)
             return
         }
@@ -8241,6 +8685,7 @@ struct AIChatSettingsView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
+                AgentDesktopSettingsSection()
                 Section(header: MJRSectionHeader(title: "Background", systemName: "speaker.wave.2", accent: MJRAccent.blue)) {
                     BackgroundKeepAliveToggleView()
                 }

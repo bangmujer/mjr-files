@@ -3357,6 +3357,7 @@ struct SettingsView: View {
                                "Tab Menu Order",
                                "4 teratas tampil di tab bar")
                 }
+                AgentDesktopSettingsSection()
                 NavigationLink {
                     List {
                         ForEach(store.profiles.filter {
