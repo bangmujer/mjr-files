@@ -4963,7 +4963,7 @@ struct AIChatView: View {
                 engine.resolveApproval(false)
             }
         } message: { pending in
-            Text(pending.tool.hasPrefix("web_")
+            Text((pending.tool.hasPrefix("web_")
                     || pending.tool.hasPrefix("browser_")
                  ? "\(pending.script)\n\nBrowser Lokal di HP "
                    + "atau Remote VPS sesuai mode Browser, "
@@ -4980,7 +4980,7 @@ struct AIChatView: View {
                              + "cookie asli rekaman HAR."
                            : "")
                       : "")
-                 : "\(pending.serverName)\n\n\(pending.script)")
+                 : "\(pending.serverName)\n\n\(pending.script)") as String)
         }
         .onAppear {
             modelName = AIStore.model
