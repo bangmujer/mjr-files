@@ -313,7 +313,9 @@ data class AISession(
     // Target run_script chat ini, persisten per chat:
     // "" = server target (serverId/serverName), "normal" =
     // Local Normal, "embedded" = Termux Tertanam,
-    // "fdroid" = Termux F-Droid. Sesi lama JSON tanpa field
+    // "fdroid" = Termux F-Droid, "none" = Tanpa Target
+    // (Chat Saja, tanpa run_script/panel). Sesi lama JSON
+    // tanpa field
     // ini = "" (server, persis dulu). Pilih profil server
     // di picker mengosongkan field ini kembali.
     var localTarget: String = ""
@@ -362,6 +364,7 @@ fun aiRoleLabel(roleId: String, model: String): String =
 // --- Target lokal run_script (v0.3.70) ---
 // Kode target: "" = server, normal|embedded|fdroid lokal.
 fun aiLocalTargetName(target: String): String = when (target) {
+    "none" -> "Tanpa Target"
     "normal" -> "Local Normal"
     "embedded" -> "Termux Tertanam"
     "fdroid" -> "Termux F-Droid"
@@ -439,6 +442,20 @@ fun aiEnvironmentPrompt(
             "export tidak persisten antar panggilan, file " +
             "di home Termux persisten. Non-interaktif, " +
             "pkg install pakai -y."
+    "none" ->
+        "Mode Tanpa Target (Chat Saja): chat ini TIDAK " +
+            "punya environment run_script dan TIDAK punya " +
+            "profil panel. run_script dan panel action " +
+            "(cpanel_action/directadmin_action/" +
+            "plesk_action/cloudflare_action) TIDAK " +
+            "tersedia di chat ini dan tidak boleh " +
+            "dialihkan diam-diam ke server/lokal mana " +
+            "pun; bila user minta menjalankan perintah " +
+            "shell atau aksi panel, jelaskan harus ganti " +
+            "target dulu dari chip target. Yang tetap " +
+            "bisa dipakai: chat biasa, web_search, " +
+            "web_fetch, browser_* (browser gabungan " +
+            "lokal/Remote VPS), save_file, save_script."
     else ->
         "Environment aktif run_script: server target " +
             (serverName ?: "-") + " (" +
@@ -778,6 +795,22 @@ class AISettings(
         get() = (store.aiGet("always_allowed_tools") ?: "")
             .split("\n").filter { it.isNotBlank() }
         set(v) = store.aiPut("always_allowed_tools", v.joinToString("\n"))
+    // Target terakhir yang dipilih user = default chat
+    // baru, persisten antar buka app (termasuk Tanpa
+    // Target "none"). Belum pernah memilih = "" (server
+    // profil pertama, perilaku lama).
+    var lastLocalTarget: String
+        get() = store.aiGet("last_local_target") ?: ""
+        set(v) = store.aiPut("last_local_target", v)
+    var lastServerId: String
+        get() = store.aiGet("last_server_id") ?: ""
+        set(v) = store.aiPut("last_server_id", v)
+
+    fun saveLastTarget(localTarget: String, serverId: String) {
+        lastLocalTarget = localTarget
+        if (serverId.isNotEmpty()) lastServerId = serverId
+    }
+
     val providerHost: String
         get() = try { URL(baseUrl).host } catch (e: Exception) { baseUrl }
 
@@ -1885,7 +1918,10 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         AIChatRuntime.settings = rtSettings
         AIChatRuntime.sessions = rtSettings.sessions()
         val first = AIChatRuntime.sessions.firstOrNull()
-            ?: AISession().also {
+            ?: AISession(
+                serverId = rtSettings.lastServerId,
+                localTarget = rtSettings.lastLocalTarget
+            ).also {
                 rtSettings.applyMultiDefaults(it)
             }
         AIChatRuntime.sessionState.value = first
@@ -1899,6 +1935,10 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         AIChatRuntime.allUsageState.value = rtSettings.usage()
         AIChatRuntime.browser = AIBrowserSession(
             context.applicationContext)
+        // Browser gabungan (tab lokal/Remote VPS/HAR):
+        // store diteruskan supaya make_python_script bisa
+        // save_script ke menu Script.
+        BrowserStore.init(context, store)
         // Checkpoint running saat proses baru naik = proses lama
         // mati di tengah: tandai terputus + kartu unknown.
         if (first.cpStatus == "running") {
@@ -1984,6 +2024,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
     var usage by AIChatRuntime.usageState
     var allUsage by AIChatRuntime.allUsageState
     var dialog by remember { mutableStateOf("") }
+    var showBrowser by remember { mutableStateOf(false) }
     // Drawer riwayat kiri gaya macOS (ModalNavigationDrawer:
     // scrim + gestur tepi). State di sini, isi drawer di
     // AIHistoryDrawer; buka/tutup lewat scope UI lokal
@@ -2299,13 +2340,27 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
     // konfigurasi peran terakhir; belum pernah diatur =
     // off dan peran mengikuti provider/model chat saat ini.
     fun newSession(): AISession {
+        // Chat baru mengikuti target terakhir yang dipilih
+        // user (persisten, termasuk Tanpa Target), bukan
+        // target chat lama yang sedang dibuka. Belum
+        // pernah memilih = target aktif saat ini.
+        val defaultLocal = settings.lastLocalTarget
+        val defaultServer = store.profiles.firstOrNull {
+            it.id == settings.lastServerId
+        }
         val created = AISession(
-            serverId = server?.id ?: "",
-            serverName = server?.name ?: "",
+            serverId = defaultServer?.id ?: server?.id ?: "",
+            serverName = defaultServer?.name
+                ?: server?.name ?: "",
             model = settings.model)
-        // Chat baru mengikuti target aktif saat ini (server
-        // atau lokal), sama seperti serverId di atas.
-        created.localTarget = localTarget
+        created.localTarget =
+            if (defaultLocal.isNotEmpty() ||
+                defaultServer != null
+            ) {
+                defaultLocal
+            } else {
+                localTarget
+            }
         settings.applyMultiDefaults(created)
         return created
     }
@@ -2318,6 +2373,8 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
     fun setLocalTarget(target: String) {
         localTarget = target
         session.localTarget = target
+        // Pilihan terakhir = default chat baru (persisten).
+        settings.saveLastTarget(target, serverId)
         persist()
     }
 
@@ -2327,6 +2384,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         session.serverName = profile.name
         localTarget = ""
         session.localTarget = ""
+        settings.saveLastTarget("", profile.id)
         persist()
     }
 
@@ -2430,7 +2488,23 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
             "browser_action (navigasi sesi browser yang sama: " +
             "open/click/type/scroll/back/extract untuk halaman JS/SPA " +
             "langkah demi langkah) yang dijalankan dari HP untuk info " +
-            "terkini, " +
+            "terkini. Plus browser gabungan yang sama dengan " +
+            "menu Browser app (mode Lokal WebView HP atau " +
+            "Remote VPS Chromium, mengikuti mode aktif user, " +
+            "tidak pindah mode sendiri): browser_open, " +
+            "browser_list_tabs, browser_close_tab, " +
+            "browser_click, browser_type (menolak field " +
+            "password/kartu/OTP), browser_scroll, " +
+            "browser_extract, browser_screenshot (PNG " +
+            "tersimpan + path), browser_har_start/" +
+            "browser_har_stop/browser_har_export (HAR 1.2 " +
+            "dari hook JS fetch/XHR lokal atau server " +
+            "remote; batasnya disampaikan jujur di hasil " +
+            "tool), browser_make_python_script (script " +
+            "Python requests dari entri HAR, tersimpan ke " +
+            "menu Script + file .py, TIDAK auto-run; bisa " +
+            "berisi header rahasia jadi peringatkan user " +
+            "jangan membagikannya tanpa menyensor). " +
             "Batas browser: tidak ada login otomatis, captcha/OTP harus " +
             "diselesaikan user sendiri, dan jangan pernah memasukkan " +
             "kredensial, password, atau kode OTP ke halaman web. " +
@@ -2447,7 +2521,17 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
             "memeriksa dan mengerjakan permintaan user, jangan " +
             "mengarang isi file atau hasil perintah. Perintah harus " +
             "non-interaktif dan selesai sendiri. " +
-            (if (localTarget.isEmpty()) {
+            (if (localTarget == "none") {
+                "Lampiran user tersimpan di folder " +
+                    "internal app/foto dikirim sebagai " +
+                    "gambar ke model; tidak ada " +
+                    "run_script untuk membacanya di chat " +
+                    "Tanpa Target ini. " +
+                "INGAT: run_script dan panel action " +
+                    "tidak tersedia di chat ini dan tidak " +
+                    "disediakan sebagai tool; jangan " +
+                    "mengarang hasil perintah shell. "
+            } else if (localTarget.isEmpty()) {
                 "Lampiran user ada di " +
                     "/home/hatch/workspace/ai-workdir/ (AI " +
                     "workdir server), baca lewat run_script " +
@@ -2499,6 +2583,14 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
             "web_search" -> args.optString("query")
             "web_fetch" -> args.optString("url")
             "browser_action" -> aiBrowserActionDetail(args)
+            "browser_open", "browser_list_tabs",
+            "browser_close_tab", "browser_click",
+            "browser_type", "browser_scroll",
+            "browser_extract", "browser_screenshot",
+            "browser_har_start", "browser_har_stop",
+            "browser_har_export",
+            "browser_make_python_script" ->
+                browserToolDetail(toolName, args)
             "cpanel_action", "directadmin_action",
             "plesk_action", "cloudflare_action" ->
                 aiPanelActionDetail(toolName, args)
@@ -2539,6 +2631,14 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
             "web_search", "web_fetch" -> false
             "browser_action" -> args.optString("action") !in
                 listOf("open", "scroll", "back", "extract")
+            "browser_open", "browser_list_tabs",
+            "browser_close_tab", "browser_click",
+            "browser_type", "browser_scroll",
+            "browser_extract", "browser_screenshot",
+            "browser_har_start", "browser_har_stop",
+            "browser_har_export",
+            "browser_make_python_script" ->
+                browserToolIsMutating(toolName, args)
             "cloudflare_action", "plesk_action" ->
                 args.optString("method", "GET")
                     .uppercase() != "GET"
@@ -2850,8 +2950,22 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
             "punya tool run_script (di environment aktif di " +
             "atas, rencanakan perintah yang cocok dengan " +
             "batas environment itu), save_file, save_script, " +
-            "web_search, web_fetch, browser_action, dan " +
-            "panel action (profil server). Jawab dalam " +
+            "web_search, web_fetch, browser_action, " +
+            "browser_* gabungan (open/list_tabs/" +
+            "close_tab/click/type/scroll/extract/" +
+            "screenshot/har_start/har_stop/har_export/" +
+            "make_python_script), dan panel action " +
+            "(profil server)" +
+            (if (localTarget == "none") {
+                ". PENTING: chat Tanpa Target — " +
+                    "Eksekutor TIDAK punya run_script " +
+                    "dan panel action; rencanakan hanya " +
+                    "chat/web/browser/save_file/" +
+                    "save_script"
+            } else {
+                ""
+            }) +
+            ". Jawab dalam " +
             "bahasa user, hemat " +
             "token. Jangan menulis reasoning internal."
         val active = activeSkills()
@@ -3239,9 +3353,15 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                 toolName == "run_script" ->
                     aiTargetDisplayName(
                         effectiveEnvironment, server?.name)
-                toolName.startsWith("web_") ||
-                    toolName == "browser_action" ->
+                toolName.startsWith("web_") ->
                     "Browser (dari HP)"
+                toolName == "browser_action" ||
+                    toolName.startsWith("browser_") ->
+                    if (BrowserStore.isRemote) {
+                        "Browser Remote VPS"
+                    } else {
+                        "Browser Lokal (HP)"
+                    }
                 toolName == "save_file" -> "Files (di HP)"
                 toolName == "save_script" -> "Menu Script"
                 else -> server?.name ?: "Belum ada server"
@@ -3271,15 +3391,40 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                     "web_fetch" -> item.copy(
                         output = aiWebFetch(detail, browser),
                         state = "done", failureKind = "")
-                    "browser_action" -> item.copy(
-                        output = browser.perform(args),
-                        state = "done", failureKind = "")
+                    "browser_action", "browser_open",
+                    "browser_list_tabs",
+                    "browser_close_tab", "browser_click",
+                    "browser_type", "browser_scroll",
+                    "browser_extract",
+                    "browser_screenshot",
+                    "browser_har_start",
+                    "browser_har_stop",
+                    "browser_har_export",
+                    "browser_make_python_script" ->
+                        item.copy(
+                            output = browserToolPerform(
+                                toolName, args),
+                            state = "done", failureKind = "")
                     "cpanel_action", "directadmin_action",
-                    "plesk_action", "cloudflare_action" ->
+                    "plesk_action", "cloudflare_action" -> {
+                        if (localTarget == "none") {
+                            throw RemoteException(
+                                "Panel action tidak " +
+                                    "tersedia di chat " +
+                                    "Tanpa Target (Chat " +
+                                    "Saja) dan tidak " +
+                                    "dialihkan ke profil " +
+                                    "server mana pun. Ganti " +
+                                    "target dari chip di " +
+                                    "bawah composer dulu " +
+                                    "bila memang mau aksi " +
+                                    "panel.")
+                        }
                         item.copy(
                             output = aiPanelAction(
                                 toolName, server, args),
                             state = "done", failureKind = "")
+                    }
                     "save_file" -> {
                         val (uri, path) = aiSaveFileToDocuments(
                             context,
@@ -3313,6 +3458,22 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                             savedScriptId = saved.id)
                     }
                     else -> {
+                        if (localTarget == "none" ||
+                            effectiveEnvironment == "none"
+                        ) {
+                            throw RemoteException(
+                                "run_script tidak tersedia " +
+                                    "di chat Tanpa Target " +
+                                    "(Chat Saja) dan tidak " +
+                                    "dialihkan ke server/" +
+                                    "lokal mana pun. Browser, " +
+                                    "web, save_file, dan " +
+                                    "save_script tetap bisa. " +
+                                    "Ganti target dari chip " +
+                                    "di bawah composer bila " +
+                                    "memang mau menjalankan " +
+                                    "perintah shell.")
+                        }
                         // run_script: routing per environment
                         // efektif kartu ini. Lokal tidak pernah
                         // diam-diam jatuh ke server; setup
@@ -3501,6 +3662,9 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         approval?.deferred?.complete(false)
         rerunConfirm?.third?.complete(false)
         browser.cancel()
+        BrowserStore.aiStopRequested = true
+        BrowserStore.aiActive = false
+        BrowserStore.aiStepText = ""
         updateCheckpoint {
             if (it.cpStatus.isNotEmpty()) {
                 it.cpStatus = "interrupted"
@@ -3643,14 +3807,21 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                                     .put("properties", properties)
                                     .put("required", req)))
                     }
+                    // Tanpa Target: run_script + panel
+                    // tidak disediakan sama sekali ke
+                    // model (dispatch juga menolak jujur
+                    // untuk pending/retry lama).
                     toolsArray = JSONArray()
-                        .put(toolDef("run_script",
+                    if (localTarget != "none") {
+                        toolsArray.put(toolDef("run_script",
                             "Jalankan perintah shell di " +
                                 targetName() +
                                 " (environment aktif chat ini) " +
                                 "dan kembalikan outputnya.",
                             "script",
                             "Perintah shell non-interaktif"))
+                    }
+                    toolsArray
                         .put(toolDefProps("save_file",
                             "Tulis file teks langsung ke Files " +
                                 "di HP (Documents/MJR Files/AI). " +
@@ -3734,6 +3905,89 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                                             .put("type", "integer")))
                                     .put("required",
                                         JSONArray().put("action")))))
+                        .put(toolDefProps("browser_open",
+                            "Buka URL/alamat/pencarian di " +
+                                "browser gabungan (mode " +
+                                "Lokal/Remote VPS aktif user). " +
+                                "new_tab true = tab baru. " +
+                                "Mengembalikan isi halaman.",
+                            listOf("url" to "string",
+                                "new_tab" to "boolean"),
+                            listOf("url")))
+                        .put(toolDefProps("browser_list_tabs",
+                            "Daftar tab browser gabungan " +
+                                "mode aktif.",
+                            emptyList(), emptyList()))
+                        .put(toolDefProps("browser_close_tab",
+                            "Tutup tab browser (id dari " +
+                                "browser_list_tabs; kosong = " +
+                                "tab aktif).",
+                            listOf("id" to "string"),
+                            emptyList()))
+                        .put(toolDefProps("browser_click",
+                            "Klik elemen browser: text " +
+                                "label tombol/link, selector " +
+                                "CSS, atau x/y (remote).",
+                            listOf("text" to "string",
+                                "selector" to "string",
+                                "x" to "integer",
+                                "y" to "integer"),
+                            emptyList()))
+                        .put(toolDefProps("browser_type",
+                            "Isi field browser: selector " +
+                                "CSS + value. Field " +
+                                "password/kartu/OTP ditolak.",
+                            listOf("selector" to "string",
+                                "value" to "string"),
+                            listOf("selector", "value")))
+                        .put(toolDefProps("browser_scroll",
+                            "Scroll halaman browser: " +
+                                "direction down/up, amount px.",
+                            listOf("direction" to "string",
+                                "amount" to "integer"),
+                            emptyList()))
+                        .put(toolDefProps("browser_extract",
+                            "Baca judul/URL/teks/link/" +
+                                "kontrol halaman browser aktif.",
+                            emptyList(), emptyList()))
+                        .put(toolDefProps("browser_screenshot",
+                            "Screenshot halaman browser, " +
+                                "PNG tersimpan, hasil = path.",
+                            emptyList(), emptyList()))
+                        .put(toolDefProps("browser_har_start",
+                            "Mulai rekam HAR (lokal: hook " +
+                                "JS fetch/XHR + navigasi; " +
+                                "remote: server). Batas " +
+                                "hook disampaikan di hasil.",
+                            emptyList(), emptyList()))
+                        .put(toolDefProps("browser_har_stop",
+                            "Stop rekam HAR, hasil = " +
+                                "jumlah entri.",
+                            emptyList(), emptyList()))
+                        .put(toolDefProps("browser_har_export",
+                            "Export entri HAR ke file " +
+                                ".har HAR 1.2 di Documents/" +
+                                "MJR Files/AI/Browser. Bisa " +
+                                "berisi header rahasia.",
+                            listOf("name" to "string"),
+                            emptyList()))
+                        .put(toolDefProps(
+                            "browser_make_python_script",
+                            "Buat script Python requests " +
+                                "dari entri HAR: filter " +
+                                "all/xhr/successful/pick " +
+                                "(pick butuh indices atau " +
+                                "selected_ids), name opsional. " +
+                                "Tersimpan ke menu Script + " +
+                                "file .py, tidak auto-run, " +
+                                "bisa berisi header rahasia.",
+                            listOf("filter" to "string",
+                                "name" to "string",
+                                "indices" to "array",
+                                "selected_ids" to "array"),
+                            emptyList()))
+                    if (localTarget != "none") {
+                        toolsArray
                         .put(panelToolDef("cpanel_action",
                             "Panggil cPanel UAPI di profil " +
                                 "cPanel target: module+function+" +
@@ -3756,6 +4010,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                                 "+ path + body JSON opsional.",
                             listOf("method", "path", "body"),
                             listOf("method", "path")))
+                    }
                 }
                 streamingText = ""
                 streamingReasoning = ""
@@ -4699,8 +4954,10 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         stickToBottomState.value = true
         newSinceBottomState.value = 0
         if (items.isEmpty()) session.title = text.take(48)
-        session.serverId = server?.id ?: ""
-        session.serverName = server?.name ?: ""
+        if (localTarget != "none") {
+            session.serverId = server?.id ?: ""
+            session.serverName = server?.name ?: ""
+        }
         session.localTarget = localTarget
         session.model = settings.model
         job = scope.launch {
@@ -4708,8 +4965,10 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                 // Upload lampiran ke AI workdir server target dulu;
                 // gagal = pesan tidak dikirim, lampiran tetap di composer.
                 val uploaded = mutableListOf<Triple<String, String, String>>()
-                if (pending.isNotEmpty() && localTarget.isNotEmpty() &&
-                    server == null) {
+                if (pending.isNotEmpty() &&
+                    (localTarget == "none" ||
+                        (localTarget.isNotEmpty() &&
+                            server == null))) {
                     // Target lokal tanpa profil server: foto
                     // tetap ke model sebagai gambar, file
                     // disimpan di folder internal app
@@ -4779,7 +5038,12 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                 }
                 var display = text
                 if (uploaded.isNotEmpty()) {
-                    display += if (localTarget.isNotEmpty() &&
+                    display += if (localTarget == "none") {
+                        "\n\nLampiran tersimpan di folder " +
+                            "internal app (chat Tanpa " +
+                            "Target, tidak diupload ke " +
+                            "server mana pun):"
+                    } else if (localTarget.isNotEmpty() &&
                         server == null) {
                         "\n\nLampiran lokal (path internal " +
                             "app; Local Normal membacanya dari " +
@@ -4952,7 +5216,12 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                 Text(modelName, fontWeight = FontWeight.Bold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(7.dp).background(Color(0xFF43A047),
+                    Box(Modifier.size(7.dp).background(
+                        if (localTarget == "none") {
+                            MJRAccent.Gray
+                        } else {
+                            Color(0xFF43A047)
+                        },
                         CircleShape))
                     Spacer(Modifier.width(5.dp))
                     Text(targetName(),
@@ -5076,16 +5345,24 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.BarChart, MJRAccent.Purple) },
                         "Mulai chat",
                         Icons.Outlined.AutoAwesome,
                         MJRAccent.Purple,
-                        "Tanya apa saja tentang " +
-                            targetName() + " — AI bisa " +
-                            (if (localTarget.isEmpty()) {
-                                "menjalankan perintah lewat " +
-                                    "SFTP/Backend dengan " +
-                                    "persetujuanmu."
-                            } else {
-                                "menjalankan perintah lokal di " +
-                                    "HP ini dengan persetujuanmu."
-                            })
+                        if (localTarget == "none") {
+                            "Chat saja tanpa target — AI " +
+                                "bisa chat, browsing " +
+                                "(browser_*), cari web, " +
+                                "dan simpan file/script. " +
+                                "Tanpa run_script/panel."
+                        } else {
+                            "Tanya apa saja tentang " +
+                                targetName() + " — AI bisa " +
+                                (if (localTarget.isEmpty()) {
+                                    "menjalankan perintah lewat " +
+                                        "SFTP/Backend dengan " +
+                                        "persetujuanmu."
+                                } else {
+                                    "menjalankan perintah lokal di " +
+                                        "HP ini dengan persetujuanmu."
+                                })
+                        }
                     )
                 }
             }
@@ -5516,6 +5793,16 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.BarChart, MJRAccent.Purple) },
                                 onClick = { slashOpen = false; dialog = "usage" })
                         }
                     }
+                    IconButton(
+                        onClick = { showBrowser = true },
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Icon(
+                            Icons.Outlined.Explore,
+                            contentDescription = "Browser",
+                            tint = MJRAccent.Teal,
+                            modifier = Modifier.size(23.dp))
+                    }
                     AIChip("Plan", active = planMode,
                         icon = Icons.Outlined.FormatListBulleted,
                         accent = MJRAccent.Indigo) {
@@ -5546,10 +5833,14 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.BarChart, MJRAccent.Purple) },
                                     Arrangement.spacedBy(5.dp)
                             ) {
                                 MJRPlainIcon(
-                                    if (localTarget.isEmpty()) {
-                                        Icons.Outlined.Dns
-                                    } else {
-                                        Icons.Outlined.Terminal
+                                    when (localTarget) {
+                                        "none" ->
+                                            Icons.Outlined
+                                                .ChatBubbleOutline
+                                        "" -> Icons.Outlined.Dns
+                                        else ->
+                                            Icons.Outlined
+                                                .Terminal
                                     },
                                     MJRAccent.Teal,
                                     size = 16
@@ -5564,6 +5855,27 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.BarChart, MJRAccent.Purple) },
                         }
                         DropdownMenu(expanded = serverOpen,
                             onDismissRequest = { serverOpen = false }) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text("Tanpa Target " +
+                                        "(Chat Saja)")
+                                },
+                                leadingIcon = {
+                                    if (localTarget == "none") {
+                                        Icon(Icons.Outlined.Check,
+                                            contentDescription = null)
+                                    } else {
+                                        MJRPlainIcon(
+                                            Icons.Outlined
+                                                .ChatBubbleOutline,
+                                            MJRAccent.Gray)
+                                    }
+                                },
+                                onClick = {
+                                    setLocalTarget("none")
+                                    serverOpen = false
+                                })
+                            HorizontalDivider()
                             // Target lokal di HP ini.
                             for ((code, label) in listOf(
                                 "normal" to "Local Normal",
@@ -5677,6 +5989,20 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.Dns, MJRAccent.Teal) },
         }
     }
 
+    if (showBrowser) {
+        Dialog(
+            onDismissRequest = { showBrowser = false },
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false)
+        ) {
+            Surface(Modifier.fillMaxSize()) {
+                BrowserSheet(
+                    onDone = { showBrowser = false },
+                    store = store)
+            }
+        }
+    }
+
     approval?.let { request ->
         val toolName = request.toolName
         val script = request.detail
@@ -5696,6 +6022,19 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.Dns, MJRAccent.Teal) },
                 "web_search" -> "Search the web?"
                 "web_fetch" -> "Fetch this URL?"
                 "browser_action" -> "Browser action?"
+                "browser_open" -> "Buka di Browser?"
+                "browser_list_tabs" -> "Lihat tab Browser?"
+                "browser_close_tab" -> "Tutup tab Browser?"
+                "browser_click" -> "Klik di Browser?"
+                "browser_type" -> "Ketik di Browser?"
+                "browser_scroll" -> "Scroll Browser?"
+                "browser_extract" -> "Baca halaman Browser?"
+                "browser_screenshot" -> "Screenshot Browser?"
+                "browser_har_start" -> "Mulai rekam HAR?"
+                "browser_har_stop" -> "Stop rekam HAR?"
+                "browser_har_export" -> "Export file HAR?"
+                "browser_make_python_script" ->
+                    "Buat script Python dari HAR?"
                 "cpanel_action" -> "cPanel action?"
                 "directadmin_action" -> "DirectAdmin action?"
                 "plesk_action" -> "Plesk action?"
@@ -5715,7 +6054,8 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.Dns, MJRAccent.Teal) },
                         MJRPlainIcon(
                             when {
                                 toolName.startsWith("web_") ||
-                                    toolName == "browser_action" ->
+                                    toolName == "browser_action" ||
+                                    toolName.startsWith("browser_") ->
                                     Icons.Outlined.Language
                                 toolName == "run_script" &&
                                     request.environmentLabel in
@@ -5738,14 +6078,44 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.Dns, MJRAccent.Teal) },
                     Text(script, fontFamily = FontFamily.Monospace,
                         style = MaterialTheme.typography.bodySmall)
                     if (toolName.startsWith("web_") ||
-                        toolName == "browser_action") {
+                        toolName == "browser_action" ||
+                        toolName.startsWith("browser_")) {
                         Spacer(Modifier.height(8.dp))
-                        Text("Dijalankan dari HP langsung, tanpa API " +
-                            "key dan tanpa kredensial server." +
-                            if (toolName == "browser_action")
-                                " Tanpa login otomatis; captcha/OTP " +
-                                "diselesaikan user, jangan masukkan " +
-                                "kredensial." else "",
+                        Text(
+                            if (toolName.startsWith("browser_") ||
+                                toolName == "browser_action"
+                            ) {
+                                "Browser gabungan mode " +
+                                    (if (BrowserStore.isRemote) {
+                                        "Remote VPS (Chromium " +
+                                            "di VPS)."
+                                    } else {
+                                        "Lokal (WebView HP, " +
+                                            "cookie loginmu " +
+                                            "persisten)."
+                                    }) +
+                                    " Tanpa login otomatis; " +
+                                    "captcha/OTP diselesaikan " +
+                                    "user, field password/" +
+                                    "kartu/OTP ditolak AI." +
+                                    (if (toolName ==
+                                        "browser_har_export" ||
+                                        toolName ==
+                                        "browser_make_python_script"
+                                    ) {
+                                        " Hasil bisa berisi " +
+                                            "header rahasia " +
+                                            "sesi login; jangan " +
+                                            "dibagikan tanpa " +
+                                            "menyensor."
+                                    } else {
+                                        ""
+                                    })
+                            } else {
+                                "Dijalankan dari HP langsung, " +
+                                    "tanpa API key dan tanpa " +
+                                    "kredensial server."
+                            },
                             style = MaterialTheme.typography.bodySmall)
                     }
                 }
@@ -6810,6 +7180,19 @@ private fun AIToolCard(
         "web_search" -> "Browser"
         "web_fetch" -> "Fetch URL"
         "browser_action" -> "Browser"
+        "browser_open" -> "Browser · Buka"
+        "browser_list_tabs" -> "Browser · Tab"
+        "browser_close_tab" -> "Browser · Tutup Tab"
+        "browser_click" -> "Browser · Klik"
+        "browser_type" -> "Browser · Ketik"
+        "browser_scroll" -> "Browser · Scroll"
+        "browser_extract" -> "Browser · Baca"
+        "browser_screenshot" -> "Browser · Screenshot"
+        "browser_har_start" -> "HAR · Mulai Rekam"
+        "browser_har_stop" -> "HAR · Stop Rekam"
+        "browser_har_export" -> "HAR · Export"
+        "browser_make_python_script" ->
+            "HAR · Script Python"
         "cpanel_action" -> "cPanel"
         "directadmin_action" -> "DirectAdmin"
         "plesk_action" -> "Plesk"
@@ -6822,7 +7205,14 @@ private fun AIToolCard(
         "web_search" -> "Query"
         "web_fetch" -> "URL"
         "browser_action", "cpanel_action", "directadmin_action",
-        "plesk_action", "cloudflare_action" -> "Aksi"
+        "plesk_action", "cloudflare_action",
+        "browser_open", "browser_list_tabs",
+        "browser_close_tab", "browser_click",
+        "browser_type", "browser_scroll",
+        "browser_extract", "browser_screenshot",
+        "browser_har_start", "browser_har_stop",
+        "browser_har_export",
+        "browser_make_python_script" -> "Aksi"
         "save_file" -> "File"
         else -> "Script"
     }
@@ -6876,7 +7266,11 @@ private fun AIToolCard(
                 // namanya; server/sesi lama (environment "")
                 // tidak menambah chip (judul sudah Run script).
                 val environmentLabel =
-                    aiLocalTargetName(item.environment)
+                    if (item.environment == "none") {
+                        ""
+                    } else {
+                        aiLocalTargetName(item.environment)
+                    }
                 if (item.tool == "run_script" &&
                     environmentLabel.isNotEmpty()) {
                     Spacer(Modifier.width(6.dp))
@@ -7242,10 +7636,11 @@ private fun AIModelPopup(
                     var open by remember { mutableStateOf(false) }
                     TextButton(onClick = { open = true }) {
                         MJRPlainIcon(
-                            if (localTarget.isEmpty()) {
-                                Icons.Outlined.Dns
-                            } else {
-                                Icons.Outlined.Terminal
+                            when (localTarget) {
+                                "none" -> Icons.Outlined
+                                    .ChatBubbleOutline
+                                "" -> Icons.Outlined.Dns
+                                else -> Icons.Outlined.Terminal
                             },
                             MJRAccent.Teal)
                         Spacer(Modifier.width(6.dp))
@@ -7253,6 +7648,27 @@ private fun AIModelPopup(
                     }
                     DropdownMenu(expanded = open,
                         onDismissRequest = { open = false }) {
+                        DropdownMenuItem(
+                            leadingIcon = {
+                                if (localTarget == "none") {
+                                    Icon(Icons.Outlined.Check,
+                                        contentDescription = null)
+                                } else {
+                                    MJRPlainIcon(
+                                        Icons.Outlined
+                                            .ChatBubbleOutline,
+                                        MJRAccent.Gray)
+                                }
+                            },
+                            text = {
+                                Text("Tanpa Target " +
+                                    "(Chat Saja)")
+                            },
+                            onClick = {
+                                onLocalTarget("none")
+                                open = false
+                            })
+                        HorizontalDivider()
                         for ((code, label) in listOf(
                             "normal" to "Local Normal",
                             "embedded" to "Termux Tertanam",
@@ -8279,7 +8695,8 @@ private fun AIChatSettingsDialog(
                     if (mode == "auto") "AI menjalankan perintah tanpa " +
                         "bertanya. Hati-hati: aksesnya root di server target."
                     else "Setiap alat (run_script, web_search, " +
-                        "web_fetch, browser_action, cpanel_action, " +
+                        "web_fetch, browser_action, browser_*, " +
+                        "cpanel_action, " +
                         "directadmin_action, plesk_action, " +
                         "cloudflare_action) muncul kartu " +
                         "persetujuan. Pilih tanya setiap kali atau " +

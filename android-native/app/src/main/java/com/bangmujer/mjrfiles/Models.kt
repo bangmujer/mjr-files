@@ -183,6 +183,7 @@ enum class AppDestination(val id: String, val label: String, val subtitle: Strin
     Forward("forward", "Forward", "SSH tunnel local, dynamic SOCKS5, dan remote"),
     Script("script", "Script", "Script & Group, jalankan ke banyak server"),
     AiChat("aiChat", "AI Chat", "Asisten AI dengan akses SFTP/Backend"),
+    Browser("browser", "Browser", "Browser lokal/Remote VPS, HAR, script Python"),
     PrivateKey("privateKey", "Private Key", "SSH keys, fingerprint, add to servers"),
     Update("update", "Pembaruan", "Cek rilis terbaru dari GitHub"),
     Settings("settings", "Settings", "Terminal, SFTP, Metrics, tab, tema");
@@ -755,6 +756,7 @@ class AppStore(context: Context) {
                     val anchor = when (destination) {
                         AppDestination.Server -> AppDestination.Container
                         AppDestination.Forward -> AppDestination.Server
+                        AppDestination.Browser -> AppDestination.AiChat
                         else -> null
                     }
                     val anchorIndex = anchor?.let {

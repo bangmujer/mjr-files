@@ -2825,6 +2825,7 @@ fun destinationIcon(destination: AppDestination): ImageVector =
         AppDestination.Forward -> Icons.Outlined.SwapHoriz
         AppDestination.Script -> Icons.Outlined.Article
         AppDestination.AiChat -> Icons.Outlined.AutoAwesome
+        AppDestination.Browser -> Icons.Outlined.Explore
         AppDestination.PrivateKey -> Icons.Outlined.Key
         AppDestination.Update -> Icons.Outlined.CloudDownload
         AppDestination.Settings -> Icons.Outlined.Settings
@@ -2854,6 +2855,7 @@ fun destinationAccent(destination: AppDestination): Color =
         AppDestination.Forward -> MJRAccent.Blue
         AppDestination.Script -> MJRAccent.Green
         AppDestination.AiChat -> MJRAccent.Blue
+        AppDestination.Browser -> MJRAccent.Teal
         AppDestination.PrivateKey -> MJRAccent.Green
         AppDestination.Update -> MJRAccent.Blue
         AppDestination.Settings -> MJRAccent.Green

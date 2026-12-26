@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.History
@@ -604,6 +605,18 @@ fun mjrToolIconSpec(toolName: String): Pair<ImageVector, Color> =
         "web_search" -> Icons.Outlined.Search to MJRAccent.Blue
         "web_fetch" -> Icons.Outlined.Language to MJRAccent.Cyan
         "browser_action" -> Icons.Outlined.Language to MJRAccent.Blue
+        "browser_open", "browser_list_tabs",
+        "browser_close_tab", "browser_click",
+        "browser_type", "browser_scroll",
+        "browser_extract" ->
+            Icons.Outlined.Explore to MJRAccent.Teal
+        "browser_screenshot" ->
+            Icons.Outlined.Image to MJRAccent.Cyan
+        "browser_har_start", "browser_har_stop",
+        "browser_har_export" ->
+            Icons.Outlined.Description to MJRAccent.Orange
+        "browser_make_python_script" ->
+            Icons.Outlined.Code to MJRAccent.Green
         "cpanel_action" -> Icons.Outlined.Dashboard to MJRAccent.Teal
         "directadmin_action" -> Icons.Outlined.Tune to MJRAccent.Blue
         "plesk_action" -> Icons.Outlined.Apps to MJRAccent.Purple

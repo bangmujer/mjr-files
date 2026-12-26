@@ -243,6 +243,8 @@ private fun AppRoot(store: AppStore) {
             AppDestination.Forward -> ForwardScreen(store, back)
             AppDestination.Script -> ScriptScreen(store, back)
             AppDestination.AiChat -> AIChatScreen(store, back)
+            AppDestination.Browser -> BrowserSheet(
+                onDone = back, pageMode = true, store = store)
             AppDestination.PrivateKey -> PrivateKeysScreen(store, back)
             AppDestination.Update -> UpdateScreen(back)
             AppDestination.Settings -> SettingsScreen(
