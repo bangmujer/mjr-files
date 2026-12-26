@@ -73,6 +73,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -104,14 +105,20 @@ import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.security.MessageDigest
 import java.security.SecureRandom
 
-// MJR Agent Desktop (v0.3.73): AI Chat + terminal manual bicara ke
-// Mac/Windows user lewat agent outbound di desktop + relay di VPS.
-// App hanya klien HTTP relay (pola HttpURLConnection + header
-// X-MJR-Token yang sama dengan Browser Remote VPS); tidak ada port
-// masuk di desktop maupun HP. Token relay di
-// EncryptedSharedPreferences sendiri, tidak pernah di-log.
+// MJR Agent Desktop: AI Chat + terminal manual bicara ke
+// Mac/Windows user lewat DUA jalur, token yang sama
+// (X-MJR-Token, EncryptedSharedPreferences, tidak pernah di-log):
+//  1. Relay (opsional): agent desktop connect KELUAR ke relay di
+//     VPS; tidak ada port masuk di desktop maupun HP.
+//  2. Langsung (direct, tanpa VPS): HP bicara langsung ke server
+//     agent di desktop, http://host:8794, hanya lewat LAN /
+//     Tailscale. Jalur ini tetap jalan walau VPS habis masa.
+// Per device mode Relay | Langsung | Otomatis (default Otomatis:
+// langsung dulu kalau terkonfigurasi, gagal = fallback relay
+// device yang SAMA; tidak pernah dialihkan ke device lain).
 //
 // Kontrak relay:
 //   GET  /devices -> [{id,name,os,arch,shells:[...],online,last_seen}]
@@ -122,6 +129,11 @@ import java.security.SecureRandom
 //   GET  /devices/{id}/files?path=
 //   GET  /devices/{id}/file?path=
 //   POST /devices/{id}/file {path,content_base64}
+// Kontrak langsung (JSON sama, tanpa segmen /devices/{id}):
+//   GET  /health, GET /device (satu device, format entri relay)
+//   POST /run, GET /jobs/{id}/chunks?after=N,
+//   POST /jobs/{id}/kill
+//   GET  /files?path=, GET /file?path=, POST /file
 // shells bisa string ("zsh") atau objek desktop agent
 // ({id,label,path}); parser menerima keduanya, yang dikirim id-nya.
 
@@ -134,7 +146,12 @@ data class AgentDevice(
     val arch: String,
     val shells: List<AgentShell>,
     val online: Boolean,
-    val lastSeen: String
+    val lastSeen: String,
+    // Jalur yang terakhir terbukti menjangkau device ini:
+    // "direct" | "relay" | "" (belum terverifikasi/offline).
+    val path: String = "",
+    // Device ditambah manual sebagai device langsung (tanpa relay).
+    val manual: Boolean = false
 ) {
     val detail: String
         get() = listOf(os, arch).filter { it.isNotBlank() }
@@ -201,14 +218,128 @@ fun agentTargetLabel(code: String, fallbackName: String = ""): String {
     return if (name.isBlank()) "Agent Desktop" else "$name · Agent"
 }
 
+// --- Mode koneksi per device ---
+enum class AgentConnectionMode(val label: String, val stored: String) {
+    RELAY("Relay", "relay"),
+    DIRECT("Langsung", "direct"),
+    AUTO("Otomatis", "auto");
+
+    companion object {
+        fun fromStored(value: String): AgentConnectionMode =
+            entries.firstOrNull { it.stored == value } ?: AUTO
+    }
+}
+
+fun agentPathLabel(path: String): String = when (path) {
+    "direct" -> "Langsung"
+    "relay" -> "Relay"
+    else -> ""
+}
+
+/**
+ * Normalisasi alamat langsung: tanpa skema = http://, tanpa port
+ * = 8794. "192.168.1.10" -> "http://192.168.1.10:8794",
+ * "mac.tailnet.ts.net" -> "http://mac.tailnet.ts.net:8794".
+ * Path awalan yang ditulis user dipertahankan. Alamat tidak
+ * valid = AgentDesktopException jujur, bukan ditebak.
+ */
+fun normalizeDirectEndpoint(raw: String): String {
+    var value = raw.trim().trimEnd('/')
+    if (value.isBlank()) return ""
+    if (value.any { it.isWhitespace() }) {
+        throw AgentDesktopException(
+            "Alamat langsung tidak valid (ada spasi): \"$raw\". " +
+                "Contoh: 192.168.1.10 atau " +
+                "http://mac.tailnet.ts.net:8794.")
+    }
+    val scheme = when {
+        value.startsWith("http://", ignoreCase = true) -> "http"
+        value.startsWith("https://", ignoreCase = true) -> "https"
+        value.contains("://") -> throw AgentDesktopException(
+            "Skema alamat langsung harus http:// atau https://: " +
+                "\"$raw\".")
+        else -> "http"
+    }
+    if (!value.contains("://")) value = "$scheme://$value"
+    val rest = value.substringAfter("://")
+    val authority = rest.substringBefore('/')
+    val path = rest.substringAfter('/', "")
+    // userinfo tidak didukung: token lewat header, bukan URL.
+    val hostPort = authority.substringAfterLast('@')
+    val host: String
+    val port: String
+    if (hostPort.startsWith("[")) {
+        val close = hostPort.indexOf(']')
+        if (close < 0) {
+            throw AgentDesktopException(
+                "Alamat langsung IPv6 tidak valid: \"$raw\".")
+        }
+        host = hostPort.substring(0, close + 1)
+        val tail = hostPort.substring(close + 1)
+        port = if (tail.startsWith(":")) {
+            tail.substring(1)
+        } else if (tail.isEmpty()) {
+            ""
+        } else {
+            throw AgentDesktopException(
+                "Alamat langsung tidak valid: \"$raw\".")
+        }
+    } else {
+        host = hostPort.substringBefore(':')
+        port = hostPort.substringAfter(':', "")
+        if (port.contains(':')) {
+            throw AgentDesktopException(
+                "Alamat langsung IPv6 harus dalam kurung siku, " +
+                    "mis. [fd7a::1]:8794.")
+        }
+    }
+    if (host.isBlank()) {
+        throw AgentDesktopException(
+            "Alamat langsung kosong host-nya: \"$raw\". " +
+                "Contoh: 192.168.1.10.")
+    }
+    val portNumber = if (port.isBlank()) {
+        8794
+    } else {
+        port.toIntOrNull()?.takeIf { it in 1..65535 }
+            ?: throw AgentDesktopException(
+                "Port alamat langsung tidak valid: \"$port\".")
+    }
+    return "$scheme://$host:$portNumber" +
+        if (path.isBlank()) "" else "/$path"
+}
+
+/** Device langsung yang ditambah manual; hidup tanpa relay. */
+data class AgentManualDevice(
+    val id: String,
+    val name: String,
+    val endpoint: String,
+    val os: String = "",
+    val arch: String = "",
+    val shells: List<AgentShell> = emptyList(),
+    // id asli dari GET /device sesudah pernah terjangkau; dipakai
+    // memastikan alamat ini tetap device yang sama.
+    val remoteId: String = ""
+)
+
+// Hasil routing satu device: klien yang base-URL-nya sudah
+// menunjuk jalur terpilih (relay VPS atau langsung ke desktop).
+data class AgentRoute(
+    val client: AgentHttpClient,
+    val device: AgentDevice,
+    val path: String
+)
+
 // --- Store: endpoint + token + cache device ---
 object AgentDesktopStore {
     private var appContext: Context? = null
     private var secure: SharedPreferences? = null
     private var loaded = false
 
+    // Endpoint relay VPS (OPSIONAL sejak ada mode langsung).
     var endpoint by mutableStateOf("")
         private set
+    // Satu token untuk relay DAN langsung.
     var token by mutableStateOf("")
         private set
     val devices = mutableStateListOf<AgentDevice>()
@@ -217,14 +348,33 @@ object AgentDesktopStore {
     var devicesLoading by mutableStateOf(false)
         private set
 
-    // Job run_script/terminal yang sedang jalan, untuk Stop:
-    // stopAgent() AI Chat membunuh job remote ini, bukan cuma
-    // membatalkan polling lokal.
-    @Volatile var activeJobId: String = ""
-    @Volatile private var activeClient: AgentRelayClient? = null
+    // Konfigurasi per device, persisten di prefs terenkripsi:
+    // mode (relay/direct/auto), alamat langsung, device manual,
+    // alias id lokal -> id asli, jalur terhubung terakhir, dan
+    // error langsung terakhir per device (status jujur di UI).
+    val modes = mutableStateMapOf<String, String>()
+    val directEndpoints = mutableStateMapOf<String, String>()
+    val connectedPaths = mutableStateMapOf<String, String>()
+    val directErrors = mutableStateMapOf<String, String>()
+    val manualDevices = mutableStateListOf<AgentManualDevice>()
+    private val aliases = mutableMapOf<String, String>()
 
-    val configured: Boolean
+    // Job run_script/terminal yang sedang jalan, untuk Stop:
+    // stopAgent() AI Chat membunuh job remote ini lewat jalur
+    // yang sama dengan yang menjalankannya (relay/langsung),
+    // bukan cuma membatalkan polling lokal.
+    @Volatile var activeJobId: String = ""
+    @Volatile private var activeClient: AgentHttpClient? = null
+
+    val relayConfigured: Boolean
         get() = endpoint.isNotBlank() && token.isNotBlank()
+
+    // Terkonfigurasi = token ada dan minimal satu jalur ada:
+    // relay, atau device/alamat langsung (tanpa VPS sama sekali).
+    val configured: Boolean
+        get() = token.isNotBlank() &&
+            (endpoint.isNotBlank() || manualDevices.isNotEmpty() ||
+                directEndpoints.values.any { it.isNotBlank() })
 
     /** Idempoten; aman dipanggil dari UI/tool tiap kali. */
     fun init(context: Context) {
@@ -249,13 +399,127 @@ object AgentDesktopStore {
         // runCatching: master key Keystore bisa hilang/berubah dan
         // getString terenkripsi melempar; getter ini dipanggil saat
         // komposisi, kegagalan jatuh ke kosong, bukan crash.
-        endpoint = runCatching {
-            prefs.getString("endpoint", "") ?: ""
+        fun read(key: String): String = runCatching {
+            prefs.getString(key, "") ?: ""
         }.getOrDefault("")
-        token = runCatching {
-            prefs.getString("token", "") ?: ""
-        }.getOrDefault("")
+        endpoint = read("endpoint")
+        token = read("token")
+        modes.putAll(decodeStringMap(read("device_modes")))
+        directEndpoints.putAll(
+            decodeStringMap(read("direct_endpoints")))
+        connectedPaths.putAll(
+            decodeStringMap(read("connected_paths")))
+        aliases.putAll(decodeStringMap(read("device_aliases")))
+        manualDevices.clear()
+        manualDevices.addAll(decodeManualDevices(
+            read("manual_devices")))
+        // Device manual langsung tampil di picker walau relay
+        // belum pernah dikonfigurasi / token masih kosong
+        // (status offline sampai refresh membuktikan online).
+        if (devices.isEmpty()) {
+            devices.addAll(manualDevices.map { manualPlaceholder(it) })
+        }
         loaded = true
+    }
+
+    private fun decodeStringMap(text: String): Map<String, String> {
+        if (text.isBlank()) return emptyMap()
+        return runCatching {
+            val obj = JSONObject(text)
+            val out = mutableMapOf<String, String>()
+            for (key in obj.keys()) {
+                out[key] = obj.optString(key)
+            }
+            out
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun encodeStringMap(map: Map<String, String>): String {
+        val obj = JSONObject()
+        for ((key, value) in map) obj.put(key, value)
+        return obj.toString()
+    }
+
+    private fun decodeManualDevices(
+        text: String
+    ): List<AgentManualDevice> {
+        if (text.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(text)
+            val out = mutableListOf<AgentManualDevice>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val shells = mutableListOf<AgentShell>()
+                val shellArr = o.optJSONArray("shells")
+                if (shellArr != null) {
+                    for (j in 0 until shellArr.length()) {
+                        val entry = shellArr.optJSONObject(j)
+                            ?: continue
+                        val id = entry.optString("id")
+                        if (id.isNotBlank()) {
+                            shells.add(AgentShell(
+                                id,
+                                entry.optString("label")
+                                    .ifBlank { id }))
+                        }
+                    }
+                }
+                val id = o.optString("id")
+                val ep = o.optString("endpoint")
+                if (id.isNotBlank() && ep.isNotBlank()) {
+                    out.add(AgentManualDevice(
+                        id = id,
+                        name = o.optString("name"),
+                        endpoint = ep,
+                        os = o.optString("os"),
+                        arch = o.optString("arch"),
+                        shells = shells,
+                        remoteId = o.optString("remote_id")))
+                }
+            }
+            out
+        }.getOrDefault(emptyList())
+    }
+
+    private fun persistConfig() {
+        runCatching {
+            secure?.edit()
+                ?.putString("device_modes", encodeStringMap(modes))
+                ?.putString(
+                    "direct_endpoints",
+                    encodeStringMap(directEndpoints))
+                ?.putString(
+                    "connected_paths",
+                    encodeStringMap(connectedPaths))
+                ?.putString(
+                    "device_aliases", encodeStringMap(aliases))
+                ?.apply()
+        }
+    }
+
+    private fun persistManual() {
+        runCatching {
+            val arr = JSONArray()
+            for (manual in manualDevices) {
+                val shells = JSONArray()
+                for (shell in manual.shells) {
+                    shells.put(JSONObject()
+                        .put("id", shell.id)
+                        .put("label", shell.label))
+                }
+                arr.put(JSONObject()
+                    .put("id", manual.id)
+                    .put("name", manual.name)
+                    .put("endpoint", manual.endpoint)
+                    .put("os", manual.os)
+                    .put("arch", manual.arch)
+                    .put("remote_id", manual.remoteId)
+                    .put("shells", shells))
+            }
+            secure?.edit()
+                ?.putString("manual_devices", arr.toString())
+                ?.apply()
+        }
     }
 
     fun save(newEndpoint: String, newToken: String) {
@@ -267,8 +531,16 @@ object AgentDesktopStore {
                 ?.putString("token", token)
                 ?.apply()
         }
+        // Device manual TIDAK dibuang saat relay/token diganti;
+        // jalur terhubung lama tidak lagi diklaim sampai
+        // refresh/tes berikutnya membuktikannya.
+        connectedPaths.clear()
+        directErrors.clear()
+        val snapshot = devices.toList()
         devices.clear()
+        devices.addAll(snapshot.map { it.copy(path = "") })
         devicesError = ""
+        persistConfig()
     }
 
     fun generateToken(): String {
@@ -279,42 +551,672 @@ object AgentDesktopStore {
                 Base64.NO_PADDING)
     }
 
-    fun client(): AgentRelayClient {
-        if (!configured) {
-            throw AgentDesktopException(
-                "MJR Agent Desktop belum terkonfigurasi " +
-                    "(endpoint/token relay kosong). Buka " +
-                    "Settings > MJR Agent Desktop untuk " +
-                    "mengisi endpoint + token dan memasang " +
-                    "agent di Mac/Windows. Target tidak " +
-                    "dialihkan ke server/lokal mana pun.")
-        }
-        return AgentRelayClient(endpoint, token)
+    // --- Konfigurasi per device ---
+
+    fun resolveId(deviceId: String): String =
+        aliases[deviceId] ?: deviceId
+
+    fun modeFor(deviceId: String): AgentConnectionMode =
+        AgentConnectionMode.fromStored(
+            modes[resolveId(deviceId)] ?: "")
+
+    fun setMode(deviceId: String, mode: AgentConnectionMode) {
+        modes[resolveId(deviceId)] = mode.stored
+        persistConfig()
     }
 
-    /** Refresh cache device; error disimpan, tidak dilempar. */
+    fun directEndpointFor(deviceId: String): String {
+        val id = resolveId(deviceId)
+        return directEndpoints[id]
+            ?: manualDevices.firstOrNull { it.id == id }?.endpoint
+            ?: ""
+    }
+
+    /** Simpan alamat langsung satu device (kosong = hapus). */
+    fun setDirectEndpoint(deviceId: String, raw: String): String {
+        val id = resolveId(deviceId)
+        val normalized = normalizeDirectEndpoint(raw)
+        if (normalized.isBlank()) {
+            directEndpoints.remove(id)
+        } else {
+            directEndpoints[id] = normalized
+        }
+        val manualIndex = manualDevices.indexOfFirst { it.id == id }
+        if (manualIndex >= 0 && normalized.isNotBlank()) {
+            manualDevices[manualIndex] =
+                manualDevices[manualIndex].copy(endpoint = normalized)
+            persistManual()
+        }
+        directErrors.remove(id)
+        persistConfig()
+        return normalized
+    }
+
+    fun isManual(deviceId: String): Boolean =
+        manualDevices.any { it.id == resolveId(deviceId) }
+
+    private fun manualPlaceholder(
+        manual: AgentManualDevice
+    ): AgentDevice = AgentDevice(
+        id = manual.id,
+        name = manual.name,
+        os = manual.os,
+        arch = manual.arch,
+        shells = manual.shells,
+        online = false,
+        lastSeen = "",
+        path = "",
+        manual = true)
+
+    /**
+     * Tambah device langsung manual (nama + alamat). Muncul di
+     * picker tanpa relay; id lokal deterministik dari alamat,
+     * sesudah servernya terjangkau id asli /device diadopsi
+     * (alias id lokal tetap resolve untuk target chat lama).
+     */
+    fun addManualDevice(name: String, rawEndpoint: String): String {
+        val normalized = normalizeDirectEndpoint(rawEndpoint)
+        if (normalized.isBlank()) {
+            throw AgentDesktopException(
+                "Alamat langsung kosong. Contoh: 192.168.1.10 " +
+                    "atau mac.tailnet.ts.net (port 8794 otomatis).")
+        }
+        val displayName = name.trim().ifBlank { "Agent Desktop" }
+        val existing = manualDevices.firstOrNull {
+            it.endpoint == normalized
+        }
+        if (existing != null) {
+            val index = manualDevices.indexOf(existing)
+            manualDevices[index] = existing.copy(name = displayName)
+            directEndpoints[existing.id] = normalized
+            persistManual()
+            persistConfig()
+            upsertDevice(manualPlaceholder(manualDevices[index])
+                .copy(
+                    online = deviceById(existing.id)?.online
+                        ?: false,
+                    path = deviceById(existing.id)?.path ?: ""))
+            return existing.id
+        }
+        // Alamat yang sudah jadi alamat langsung device relay:
+        // device yang sama, jadikan manual supaya tetap ada
+        // tanpa relay, bukan entri picker kedua.
+        val ownerId = directEndpoints.entries.firstOrNull {
+            it.value == normalized
+        }?.key
+        val id = ownerId ?: ("direct-" + MessageDigest
+            .getInstance("SHA-256")
+            .digest(normalized.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+            .take(16))
+        manualDevices.add(AgentManualDevice(
+            id = id, name = displayName, endpoint = normalized))
+        directEndpoints[id] = normalized
+        if (modes[id] == null) modes[id] =
+            AgentConnectionMode.AUTO.stored
+        persistManual()
+        persistConfig()
+        if (deviceById(id) == null) {
+            upsertDevice(manualPlaceholder(manualDevices.last()))
+        } else {
+            val current = deviceById(id)!!
+            upsertDevice(current.copy(
+                name = displayName, manual = true))
+        }
+        return id
+    }
+
+    fun removeManualDevice(deviceId: String) {
+        val id = resolveId(deviceId)
+        manualDevices.removeAll { it.id == id }
+        persistManual()
+        if (id.startsWith("direct-")) {
+            directEndpoints.remove(id)
+            modes.remove(id)
+            connectedPaths.remove(id)
+            directErrors.remove(id)
+            devices.removeAll { it.id == id }
+            persistConfig()
+        } else {
+            // Device relay tetap ada; hanya status manual lepas.
+            deviceById(id)?.let {
+                upsertDevice(it.copy(manual = false))
+            }
+        }
+    }
+
+    private fun upsertDevice(device: AgentDevice) {
+        val index = devices.indexOfFirst { it.id == device.id }
+        if (index >= 0) {
+            devices[index] = device
+        } else {
+            devices.add(device)
+        }
+    }
+
+    private fun sortDevices() {
+        val sorted = devices.sortedWith(
+            compareByDescending<AgentDevice> { it.online }
+                .thenBy { it.displayName.lowercase() })
+        devices.clear()
+        devices.addAll(sorted)
+    }
+
+    private fun manualNameFor(id: String): String =
+        manualDevices.firstOrNull { it.id == id }?.name ?: ""
+
+    private fun updateManualSnapshot(
+        id: String, remote: AgentDevice, endpoint: String
+    ) {
+        val index = manualDevices.indexOfFirst { it.id == id }
+        if (index < 0) return
+        val manual = manualDevices[index]
+        manualDevices[index] = manual.copy(
+            name = manual.name.ifBlank { remote.name },
+            endpoint = endpoint.ifBlank { manual.endpoint },
+            os = remote.os.ifBlank { manual.os },
+            arch = remote.arch.ifBlank { manual.arch },
+            shells = remote.shells.ifEmpty { manual.shells },
+            remoteId = remote.id.ifBlank { manual.remoteId })
+        persistManual()
+    }
+
+    // Id lokal manual -> id asli server langsung. Semua config
+    // ikut pindah; alias menjaga target chat lama tetap resolve.
+    private fun migrateLocalId(oldId: String, newId: String) {
+        if (oldId == newId || newId.isBlank()) return
+        modes.remove(oldId)?.let { modes[newId] = it }
+        directEndpoints.remove(oldId)?.let {
+            directEndpoints[newId] = it
+        }
+        connectedPaths.remove(oldId)?.let {
+            connectedPaths[newId] = it
+        }
+        directErrors.remove(oldId)
+        val index = manualDevices.indexOfFirst { it.id == oldId }
+        if (index >= 0) {
+            if (manualDevices.any { it.id == newId }) {
+                manualDevices.removeAt(index)
+            } else {
+                manualDevices[index] = manualDevices[index]
+                    .copy(id = newId, remoteId = newId)
+            }
+            persistManual()
+        }
+        aliases[oldId] = newId
+        devices.removeAll { it.id == oldId }
+        persistConfig()
+    }
+
+    // --- Klien per jalur ---
+
+    /** Klien relay; error jujur kalau relay/token belum ada. */
+    fun client(): AgentHttpClient {
+        if (token.isBlank()) {
+            throw AgentDesktopException(
+                "Token MJR Agent kosong. Buka Settings > MJR " +
+                    "Agent Desktop untuk mengisi token yang " +
+                    "sama di relay/agent desktop. Target tidak " +
+                    "dialihkan ke server/lokal mana pun.")
+        }
+        if (endpoint.isBlank()) {
+            throw AgentDesktopException(
+                "Relay belum dikonfigurasi (endpoint kosong). " +
+                    "Relay/VPS itu opsional: pakai mode " +
+                    "Langsung/Otomatis dengan alamat langsung " +
+                    "device, atau isi endpoint relay di " +
+                    "Settings > MJR Agent Desktop.")
+        }
+        return AgentHttpClient(endpoint, token, direct = false)
+    }
+
+    fun directClient(rawEndpoint: String): AgentHttpClient {
+        if (token.isBlank()) {
+            throw AgentDesktopException(
+                "Token MJR Agent kosong; mode langsung memakai " +
+                    "token yang sama dengan relay. Isi di " +
+                    "Settings > MJR Agent Desktop.")
+        }
+        val normalized = normalizeDirectEndpoint(rawEndpoint)
+        if (normalized.isBlank()) {
+            throw AgentDesktopException(
+                "Alamat langsung kosong. Isi alamat LAN/" +
+                    "Tailscale desktop, mis. 192.168.1.10 " +
+                    "(port 8794 otomatis).")
+        }
+        return AgentHttpClient(normalized, token, direct = true)
+    }
+
+    private fun probeClient(rawEndpoint: String): AgentHttpClient {
+        if (token.isBlank()) {
+            throw AgentDesktopException(
+                "Token MJR Agent kosong; mode langsung memakai " +
+                    "token yang sama dengan relay.")
+        }
+        return AgentHttpClient(
+            normalizeDirectEndpoint(rawEndpoint), token,
+            direct = true, connectTimeoutMs = 6_000)
+    }
+
+    // Cek identitas server langsung: alamat ini harus device
+    // yang sama, bukan device lain yang kebetulan menjawab.
+    private fun checkDirectIdentity(
+        id: String, remote: AgentDevice, endpoint: String
+    ) {
+        if (remote.id.isBlank()) {
+            throw AgentDesktopException(
+                "Server langsung di $endpoint tidak " +
+                    "mengembalikan id device di GET /device.")
+        }
+        val manual = manualDevices.firstOrNull { it.id == id }
+        val expected = when {
+            manual != null && manual.remoteId.isNotBlank() ->
+                manual.remoteId
+            id.startsWith("direct-") -> ""
+            else -> id
+        }
+        if (expected.isNotBlank() && remote.id != expected) {
+            throw AgentDesktopException(
+                "Alamat langsung $endpoint menjawab sebagai " +
+                    "device lain (${remote.displayName}, id " +
+                    "${remote.id}), bukan device ini. Perintah " +
+                    "TIDAK dijalankan di device lain; perbaiki " +
+                    "alamat langsungnya.")
+        }
+    }
+
+    private fun adoptDirectDevice(
+        id: String, remote: AgentDevice, endpoint: String
+    ): AgentDevice {
+        var effectiveId = id
+        if (id.startsWith("direct-") && remote.id.isNotBlank() &&
+            remote.id != id
+        ) {
+            migrateLocalId(id, remote.id)
+            effectiveId = remote.id
+        }
+        updateManualSnapshot(effectiveId, remote, endpoint)
+        val adopted = remote.copy(
+            id = effectiveId,
+            name = manualNameFor(effectiveId)
+                .ifBlank { remote.name },
+            online = true,
+            path = "direct",
+            manual = isManual(effectiveId))
+        upsertDevice(adopted)
+        connectedPaths[effectiveId] = "direct"
+        directErrors.remove(effectiveId)
+        persistConfig()
+        return adopted
+    }
+
+    private fun mergeRelayDevices(relay: List<AgentDevice>) {
+        for (device in relay) {
+            val current = deviceById(device.id)
+            // Jangan timpa status langsung yang sedang terbukti
+            // hanya karena daftar relay di-refresh.
+            val keepDirect = current?.path == "direct" &&
+                current.online
+            upsertDevice(device.copy(
+                name = manualNameFor(device.id)
+                    .ifBlank { device.name },
+                online = device.online || keepDirect,
+                path = when {
+                    keepDirect -> "direct"
+                    device.online -> "relay"
+                    else -> ""
+                },
+                manual = isManual(device.id)))
+            if (device.online && !keepDirect) {
+                connectedPaths[device.id] = "relay"
+            }
+        }
+        persistConfig()
+    }
+
+    /**
+     * Refresh cache device dari kedua jalur; error disimpan,
+     * tidak dilempar. Relay mati tidak menyembunyikan device
+     * langsung yang terjangkau, dan sebaliknya.
+     */
     suspend fun refreshDevices() {
-        if (!configured || devicesLoading) return
+        if (devicesLoading) return
+        if (token.isBlank()) {
+            val placeholders = manualDevices.map {
+                manualPlaceholder(it)
+            }
+            devices.clear()
+            devices.addAll(placeholders)
+            devicesError = if (placeholders.isNotEmpty()) {
+                "Token MJR Agent kosong; device langsung " +
+                    "tampil offline sampai token diisi di " +
+                    "Settings > MJR Agent Desktop."
+            } else {
+                ""
+            }
+            return
+        }
+        if (!configured) {
+            // Token ada tapi tidak ada jalur sama sekali:
+            // jangan klaim device cache online.
+            val snapshot = devices.toList()
+            devices.clear()
+            devices.addAll(snapshot.map {
+                it.copy(online = false, path = "")
+            })
+            return
+        }
         devicesLoading = true
         try {
-            val fresh = client().devices()
+            var relayList: List<AgentDevice>? = null
+            var relayError = ""
+            if (relayConfigured) {
+                try {
+                    relayList = client().devices()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    relayError = e.message
+                        ?: "Relay tidak terjangkau."
+                }
+            }
+            val byId = linkedMapOf<String, AgentDevice>()
+            for (manual in manualDevices) {
+                byId[manual.id] = manualPlaceholder(manual)
+            }
+            if (relayList != null) {
+                for (device in relayList) {
+                    byId[device.id] = device.copy(
+                        name = manualNameFor(device.id)
+                            .ifBlank { device.name },
+                        path = if (device.online) "relay" else "",
+                        manual = isManual(device.id))
+                }
+            } else {
+                // Relay tidak terjangkau/belum diatur: device
+                // relay dari cache jangan diklaim online lewat
+                // relay; probe langsung di bawah bisa
+                // membuktikan jalur langsungnya.
+                for (cached in devices.toList()) {
+                    if (!cached.manual &&
+                        byId[cached.id] == null
+                    ) {
+                        byId[cached.id] = cached.copy(
+                            online = false, path = "")
+                    }
+                }
+            }
+            // Probe langsung tiap device yang punya alamat dan
+            // modenya bukan Relay murni.
+            for ((id, device) in byId.entries.toList()) {
+                val directEndpoint = directEndpointFor(id)
+                if (directEndpoint.isBlank() ||
+                    modeFor(id) == AgentConnectionMode.RELAY
+                ) {
+                    if (device.online) {
+                        connectedPaths[id] = "relay"
+                    } else {
+                        connectedPaths.remove(id)
+                    }
+                    continue
+                }
+                try {
+                    val remote = probeClient(directEndpoint)
+                        .device()
+                    checkDirectIdentity(id, remote, directEndpoint)
+                    if (!remote.online) {
+                        throw AgentDesktopException(
+                            "Server langsung di $directEndpoint " +
+                                "menjawab tapi device " +
+                                "${remote.displayName} " +
+                                "melaporkan offline.")
+                    }
+                    val adopted = adoptDirectDevice(
+                        id, remote, directEndpoint)
+                    byId.remove(id)
+                    byId[adopted.id] = adopted
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    directErrors[id] = e.message
+                        ?: "Jalur langsung tidak terjangkau."
+                    if (device.online) {
+                        // Relay device yang sama masih online:
+                        // status jujurnya Relay, bukan Langsung.
+                        byId[id] = device.copy(path = "relay")
+                        connectedPaths[id] = "relay"
+                    } else {
+                        byId[id] = device.copy(
+                            online = false, path = "")
+                        connectedPaths.remove(id)
+                    }
+                }
+            }
             devices.clear()
-            devices.addAll(fresh)
-            devicesError = ""
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            devicesError = e.message ?: "Relay tidak terjangkau."
+            devices.addAll(byId.values)
+            sortDevices()
+            devicesError = relayError
+            persistConfig()
         } finally {
             devicesLoading = false
         }
     }
 
     fun deviceById(id: String): AgentDevice? =
-        devices.firstOrNull { it.id == id }
+        devices.firstOrNull { it.id == resolveId(id) }
+
+    /**
+     * Routing satu device sesuai modenya. Otomatis: langsung
+     * dulu kalau terkonfigurasi, gagal = relay device yang sama.
+     * Semua jalur gagal = error jujur gabungan; TIDAK pernah
+     * dialihkan ke device/target lain.
+     */
+    suspend fun routeFor(
+        deviceId: String, fallbackName: String = ""
+    ): AgentRoute {
+        val id = resolveId(deviceId)
+        if (token.isBlank()) {
+            throw AgentDesktopException(
+                "Token MJR Agent kosong. Buka Settings > MJR " +
+                    "Agent Desktop untuk mengisi token. " +
+                    "Perintah TIDAK dijalankan dan tidak " +
+                    "dialihkan ke target lain.")
+        }
+        val mode = modeFor(id)
+        val directEndpoint = directEndpointFor(id)
+        val label = deviceById(id)?.displayName
+            ?: fallbackName.ifBlank { id }
+        val failures = mutableListOf<String>()
+
+        if (mode != AgentConnectionMode.RELAY) {
+            if (directEndpoint.isBlank()) {
+                if (mode == AgentConnectionMode.DIRECT) {
+                    throw AgentDesktopException(
+                        "Device $label mode Langsung tapi alamat " +
+                            "langsungnya belum diisi. Isi alamat " +
+                            "LAN/Tailscale-nya di Settings > MJR " +
+                            "Agent Desktop (mis. 192.168.1.10, " +
+                            "port 8794 otomatis). Perintah TIDAK " +
+                            "dialihkan ke relay/device lain.")
+                }
+            } else {
+                try {
+                    val remote = probeClient(directEndpoint)
+                        .device()
+                    checkDirectIdentity(id, remote, directEndpoint)
+                    if (!remote.online) {
+                        throw AgentDesktopException(
+                            "Server langsung di $directEndpoint " +
+                                "menjawab tapi device " +
+                                "${remote.displayName} " +
+                                "melaporkan offline.")
+                    }
+                    val adopted = adoptDirectDevice(
+                        id, remote, directEndpoint)
+                    sortDevices()
+                    return AgentRoute(
+                        directClient(directEndpoint), adopted,
+                        "direct")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    directErrors[id] = e.message
+                        ?: "Jalur langsung tidak terjangkau."
+                    if (mode == AgentConnectionMode.DIRECT) {
+                        throw AgentDesktopException(
+                            "Device $label tidak terjangkau " +
+                                "lewat jalur Langsung " +
+                                "($directEndpoint): ${e.message} " +
+                                "Mode Langsung tidak fallback " +
+                                "ke relay dan perintah TIDAK " +
+                                "dialihkan ke device/target lain.")
+                    }
+                    failures.add(
+                        "Langsung ($directEndpoint): ${e.message}")
+                }
+            }
+        }
+
+        if (mode != AgentConnectionMode.DIRECT) {
+            if (!relayConfigured) {
+                if (mode == AgentConnectionMode.RELAY) {
+                    throw AgentDesktopException(
+                        "Device $label mode Relay tapi relay " +
+                            "belum dikonfigurasi (endpoint/token " +
+                            "kosong). Relay/VPS itu opsional: " +
+                            "ganti mode device ini ke " +
+                            "Langsung/Otomatis dan isi alamat " +
+                            "langsungnya, atau isi endpoint " +
+                            "relay di Settings > MJR Agent " +
+                            "Desktop. Perintah TIDAK dialihkan " +
+                            "ke device/target lain.")
+                }
+                failures.add(
+                    "Relay: belum dikonfigurasi (VPS opsional).")
+            } else {
+                val relay = client()
+                val relayDevices = try {
+                    relay.devices()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    failures.add("Relay: ${e.message}")
+                    null
+                }
+                if (relayDevices != null) {
+                    mergeRelayDevices(relayDevices)
+                    val device = relayDevices.firstOrNull {
+                        it.id == id
+                    }
+                    when {
+                        device == null -> failures.add(
+                            "Relay: device $label tidak dikenal " +
+                                "relay (mungkin agent belum " +
+                                "pernah connect atau device_id " +
+                                "berubah).")
+                        !device.online -> failures.add(
+                            "Relay: device " +
+                                "${device.displayName} offline" +
+                                if (device.lastSeen.isNotBlank()) {
+                                    " (terakhir terlihat " +
+                                        "${device.lastSeen})"
+                                } else {
+                                    ""
+                                } + ".")
+                        else -> {
+                            val routed = device.copy(
+                                name = manualNameFor(id)
+                                    .ifBlank { device.name },
+                                path = "relay",
+                                manual = isManual(id))
+                            upsertDevice(routed)
+                            connectedPaths[id] = "relay"
+                            persistConfig()
+                            sortDevices()
+                            return AgentRoute(relay, routed, "relay")
+                        }
+                    }
+                }
+            }
+        }
+
+        connectedPaths.remove(id)
+        persistConfig()
+        throw AgentDesktopException(
+            "Device $label tidak terjangkau (mode " +
+                "${mode.label}). " +
+                failures.joinToString(" ") +
+                " Perintah TIDAK dijalankan dan tidak " +
+                "dialihkan ke device/target lain. Cek agent " +
+                "di desktop itu jalan, lalu coba lagi.")
+    }
+
+    /** Tes jalur relay saja; hasil teks jujur per jalur. */
+    suspend fun testRelay(): String {
+        val relay = client()
+        val fresh = relay.devices()
+        mergeRelayDevices(fresh)
+        sortDevices()
+        return "Relay terjangkau di $endpoint: ${fresh.size} " +
+            "device, ${fresh.count { it.online }} online."
+    }
+
+    /**
+     * Tes jalur langsung satu device: GET /health lalu
+     * GET /device, termasuk cek identitas device yang sama.
+     */
+    suspend fun testDirect(deviceId: String): String {
+        val id = resolveId(deviceId)
+        val directEndpoint = directEndpointFor(id)
+        if (directEndpoint.isBlank()) {
+            throw AgentDesktopException(
+                "Alamat langsung device ini belum diisi.")
+        }
+        val probe = probeClient(directEndpoint)
+        probe.health()
+        val remote = probe.device()
+        checkDirectIdentity(id, remote, directEndpoint)
+        if (!remote.online) {
+            throw AgentDesktopException(
+                "Server langsung di $directEndpoint menjawab " +
+                    "tapi device ${remote.displayName} " +
+                    "melaporkan offline.")
+        }
+        val adopted = adoptDirectDevice(id, remote, directEndpoint)
+        sortDevices()
+        return "Langsung terjangkau di $directEndpoint: " +
+            "${adopted.displayName} online" +
+            if (adopted.shells.isNotEmpty()) {
+                " (shell: " +
+                    adopted.shells.joinToString(", ") { it.label } +
+                    ")."
+            } else {
+                "."
+            }
+    }
+
+    /** Tes alamat langsung sebelum device ditambah manual. */
+    suspend fun testDirectEndpoint(rawEndpoint: String): String {
+        val normalized = normalizeDirectEndpoint(rawEndpoint)
+        if (normalized.isBlank()) {
+            throw AgentDesktopException(
+                "Alamat langsung kosong. Contoh: 192.168.1.10.")
+        }
+        val probe = probeClient(normalized)
+        probe.health()
+        val remote = probe.device()
+        if (remote.id.isBlank()) {
+            throw AgentDesktopException(
+                "Server langsung di $normalized tidak " +
+                    "mengembalikan id device di GET /device.")
+        }
+        return "Langsung terjangkau di $normalized: " +
+            "${remote.displayName}" +
+            if (remote.online) " online." else " offline."
+    }
 
     internal fun registerActiveJob(
-        client: AgentRelayClient, jobId: String
+        client: AgentHttpClient, jobId: String
     ) {
         activeClient = client
         activeJobId = jobId
@@ -358,12 +1260,20 @@ fun agentWsUrl(endpoint: String): String {
     return if (afterScheme.contains('/')) ws else "$ws/agent"
 }
 
-// --- Klien HTTP relay ---
-class AgentRelayClient(
+// --- Klien HTTP agent (relay ATAU langsung) ---
+// Base-URL routing: klien yang sama, path beda. Relay:
+// /devices/{id}/run|files|file; langsung: /run|files|file di
+// server desktop sendiri. Job chunk/kill identik di keduanya,
+// jadi streaming + Stop tidak berubah antar jalur.
+class AgentHttpClient(
     private val endpoint: String,
-    private val token: String
+    private val token: String,
+    private val direct: Boolean = false,
+    private val connectTimeoutMs: Int = 10_000
 ) {
     private val base: String = endpoint.trim().trimEnd('/')
+    private val pathLabel: String =
+        if (direct) "Langsung" else "Relay"
 
     private data class Response(
         val code: Int, val text: String, val bytes: ByteArray
@@ -376,7 +1286,7 @@ class AgentRelayClient(
         val conn = URL(base + path)
             .openConnection() as HttpURLConnection
         conn.requestMethod = method
-        conn.connectTimeout = 10_000
+        conn.connectTimeout = connectTimeoutMs
         conn.readTimeout = 45_000
         conn.setRequestProperty("X-MJR-Token", token)
         conn.setRequestProperty("Accept", "application/json")
@@ -393,11 +1303,18 @@ class AgentRelayClient(
             conn.responseCode
         } catch (e: Exception) {
             throw AgentDesktopException(
-                "Relay Agent Desktop tidak terjangkau di " +
-                    "$base$path: ${e.javaClass.simpleName}: " +
-                    "${e.message}. Cek relay jalan di VPS " +
-                    "dan endpoint/port benar. Target tidak " +
-                    "dialihkan ke mana pun.")
+                "Jalur $pathLabel Agent Desktop tidak " +
+                    "terjangkau di $base$path: " +
+                    "${e.javaClass.simpleName}: ${e.message}. " +
+                    if (direct) {
+                        "Cek server langsung agent jalan di " +
+                            "desktop dan HP satu LAN/Tailscale " +
+                            "dengannya. "
+                    } else {
+                        "Cek relay jalan di VPS dan " +
+                            "endpoint/port benar. "
+                    } +
+                    "Target tidak dialihkan ke mana pun.")
         }
         val stream = if (code >= 400) {
             conn.errorStream
@@ -425,12 +1342,15 @@ class AgentRelayClient(
                 text
             }
             throw AgentDesktopException(
-                "Relay Agent Desktop HTTP $code di $path: " +
+                "Jalur $pathLabel Agent Desktop HTTP $code " +
+                    "di $path: " +
                     safe.take(500).ifBlank { "(tanpa body)" } +
                     if (code == 401 || code == 403) {
-                        " Token relay ditolak; samakan token " +
-                            "di Settings > MJR Agent Desktop, " +
-                            "relay VPS, dan agent desktop."
+                        " Token ditolak; samakan token di " +
+                            "Settings > MJR Agent Desktop, " +
+                            "relay VPS (kalau dipakai), dan " +
+                            "agent desktop — satu token untuk " +
+                            "kedua jalur."
                     } else {
                         ""
                     })
@@ -443,13 +1363,47 @@ class AgentRelayClient(
             JSONObject(text)
         } catch (e: Exception) {
             throw AgentDesktopException(
-                "Respons relay di $path bukan JSON valid: " +
-                    text.take(200))
+                "Respons jalur $pathLabel di $path bukan " +
+                    "JSON valid: " + text.take(200))
         }
 
     private fun enc(value: String): String =
         URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
+    private fun parseDevice(o: JSONObject): AgentDevice {
+        val shells = mutableListOf<AgentShell>()
+        val shellArr = o.optJSONArray("shells")
+        if (shellArr != null) {
+            for (j in 0 until shellArr.length()) {
+                val entry = shellArr.opt(j)
+                when (entry) {
+                    is JSONObject -> {
+                        val id = entry.optString("id")
+                            .ifBlank { entry.optString("label") }
+                        if (id.isNotBlank()) {
+                            shells.add(AgentShell(
+                                id,
+                                entry.optString("label")
+                                    .ifBlank { id }))
+                        }
+                    }
+                    is String -> if (entry.isNotBlank()) {
+                        shells.add(AgentShell(entry, entry))
+                    }
+                }
+            }
+        }
+        return AgentDevice(
+            id = o.optString("id"),
+            name = o.optString("name"),
+            os = o.optString("os"),
+            arch = o.optString("arch"),
+            shells = shells,
+            online = o.optBoolean("online", false),
+            lastSeen = o.optString("last_seen"))
+    }
+
+    /** Daftar device relay. */
     suspend fun devices(): List<AgentDevice> =
         withContext(Dispatchers.IO) {
             val resp = request("GET", "/devices")
@@ -462,44 +1416,57 @@ class AgentRelayClient(
             val out = mutableListOf<AgentDevice>()
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
-                val shells = mutableListOf<AgentShell>()
-                val shellArr = o.optJSONArray("shells")
-                if (shellArr != null) {
-                    for (j in 0 until shellArr.length()) {
-                        val entry = shellArr.opt(j)
-                        when (entry) {
-                            is JSONObject -> {
-                                val id = entry.optString("id")
-                                    .ifBlank {
-                                        entry.optString("label")
-                                    }
-                                if (id.isNotBlank()) {
-                                    shells.add(AgentShell(
-                                        id,
-                                        entry.optString("label")
-                                            .ifBlank { id }))
-                                }
-                            }
-                            is String -> if (entry.isNotBlank()) {
-                                shells.add(
-                                    AgentShell(entry, entry))
-                            }
-                        }
-                    }
-                }
-                out.add(AgentDevice(
-                    id = o.optString("id"),
-                    name = o.optString("name"),
-                    os = o.optString("os"),
-                    arch = o.optString("arch"),
-                    shells = shells,
-                    online = o.optBoolean("online", false),
-                    lastSeen = o.optString("last_seen")))
+                out.add(parseDevice(o))
             }
             out.filter { it.id.isNotBlank() }
                 .sortedWith(compareByDescending<AgentDevice> {
                     it.online
                 }.thenBy { it.displayName.lowercase() })
+        }
+
+    /** GET /health server langsung; gagal = exception jujur. */
+    suspend fun health() {
+        withContext(Dispatchers.IO) {
+            val resp = request("GET", "/health")
+            val obj = try {
+                JSONObject(resp.text)
+            } catch (e: Exception) {
+                null
+            }
+            if (obj != null && obj.has("ok") &&
+                !obj.optBoolean("ok", false)
+            ) {
+                throw AgentDesktopException(
+                    "Server langsung di $base menjawab " +
+                        "/health tidak ok: " +
+                        resp.text.take(200))
+            }
+        }
+    }
+
+    /** GET /device server langsung: satu device, format relay. */
+    suspend fun device(): AgentDevice =
+        withContext(Dispatchers.IO) {
+            val resp = request("GET", "/device")
+            val obj = jsonObject(resp.text, "/device")
+            parseDevice(obj.optJSONObject("device") ?: obj)
+        }
+
+    private fun runPath(deviceId: String): String =
+        if (direct) "/run" else "/devices/${enc(deviceId)}/run"
+
+    private fun filesPath(deviceId: String, path: String): String =
+        if (direct) {
+            "/files?path=${enc(path)}"
+        } else {
+            "/devices/${enc(deviceId)}/files?path=${enc(path)}"
+        }
+
+    private fun filePath(deviceId: String, path: String): String =
+        if (direct) {
+            "/file?path=${enc(path)}"
+        } else {
+            "/devices/${enc(deviceId)}/file?path=${enc(path)}"
         }
 
     /**
@@ -520,14 +1487,14 @@ class AgentRelayClient(
                 .put("shell", shell)
                 .put("command", command)
                 .put("timeout", timeoutSeconds)
-            val resp = request(
-                "POST", "/devices/${enc(deviceId)}/run", body)
-            jsonObject(resp.text, "/devices/$deviceId/run")
+            val resp = request("POST", runPath(deviceId), body)
+            jsonObject(resp.text, runPath(deviceId))
                 .optString("job_id")
                 .ifBlank {
                     throw AgentDesktopException(
-                        "Relay tidak mengembalikan job_id " +
-                            "untuk run di device $deviceId.")
+                        "Jalur $pathLabel tidak mengembalikan " +
+                            "job_id untuk run di device " +
+                            "$deviceId.")
                 }
         }
         AgentDesktopStore.registerActiveJob(this, jobId)
@@ -619,13 +1586,12 @@ class AgentRelayClient(
     suspend fun listFiles(
         deviceId: String, path: String
     ): List<AgentFileEntry> = withContext(Dispatchers.IO) {
-        val resp = request(
-            "GET",
-            "/devices/${enc(deviceId)}/files?path=${enc(path)}")
+        val resp = request("GET", filesPath(deviceId, path))
         val arr = try {
             JSONArray(resp.text)
         } catch (e: Exception) {
-            val obj = jsonObject(resp.text, "/devices/$deviceId/files")
+            val obj = jsonObject(
+                resp.text, filesPath(deviceId, path))
             obj.optJSONArray("entries")
                 ?: obj.optJSONArray("files")
                 ?: obj.optJSONArray("items")
@@ -658,9 +1624,7 @@ class AgentRelayClient(
     suspend fun readFile(
         deviceId: String, path: String
     ): ByteArray = withContext(Dispatchers.IO) {
-        val resp = request(
-            "GET",
-            "/devices/${enc(deviceId)}/file?path=${enc(path)}")
+        val resp = request("GET", filePath(deviceId, path))
         val obj = try {
             JSONObject(resp.text)
         } catch (e: Exception) {
@@ -689,15 +1653,24 @@ class AgentRelayClient(
                 .put("content_base64", Base64.encodeToString(
                     content, Base64.NO_WRAP))
             request(
-                "POST", "/devices/${enc(deviceId)}/file", body)
+                "POST",
+                if (direct) {
+                    "/file"
+                } else {
+                    "/devices/${enc(deviceId)}/file"
+                },
+                body)
         }
     }
 }
 
 /**
- * run_script AI Chat ke device agent. Device offline / tidak
- * dikenal / relay belum dikonfigurasi = error jujur, TIDAK pernah
- * dialihkan ke server/lokal mana pun.
+ * run_script AI Chat ke device agent lewat routing mode device
+ * itu (Relay | Langsung | Otomatis). Device offline / tidak
+ * dikenal / belum terkonfigurasi = error jujur dari routeFor,
+ * TIDAK pernah dialihkan ke device/server/lokal mana pun.
+ * Stop membunuh job lewat klien jalur yang sama (registerActiveJob
+ * di AgentHttpClient.run).
  */
 suspend fun agentRunForChat(
     environmentCode: String,
@@ -707,31 +1680,8 @@ suspend fun agentRunForChat(
     onChunk: (String) -> Unit = {}
 ): AgentRunResult {
     val deviceId = agentDeviceIdOf(environmentCode)
-    val client = AgentDesktopStore.client()
-    val devices = client.devices()
-    AgentDesktopStore.devices.clear()
-    AgentDesktopStore.devices.addAll(devices)
-    val device = devices.firstOrNull { it.id == deviceId }
-        ?: throw AgentDesktopException(
-            "Device agent ${fallbackName.ifBlank { deviceId }} " +
-                "tidak dikenal relay (mungkin agent belum " +
-                "pernah connect atau device_id berubah). " +
-                "Perintah TIDAK dijalankan dan tidak " +
-                "dialihkan ke target lain. Cek Settings > " +
-                "MJR Agent Desktop.")
-    if (!device.online) {
-        throw AgentDesktopException(
-            "Device ${device.displayName} · Agent sedang " +
-                "offline" +
-                (if (device.lastSeen.isNotBlank()) {
-                    " (terakhir terlihat ${device.lastSeen})"
-                } else {
-                    ""
-                }) +
-                ". Perintah TIDAK dijalankan dan tidak " +
-                "dialihkan ke server/lokal mana pun. " +
-                "Nyalakan agent di desktop itu, lalu coba lagi.")
-    }
+    val route = AgentDesktopStore.routeFor(deviceId, fallbackName)
+    val device = route.device
     val wantedShell = agentShellOf(environmentCode)
         .ifBlank { fallbackShell }
     val shell = when {
@@ -746,7 +1696,7 @@ suspend fun agentRunForChat(
                 "diam-diam; ganti shell dari chip shell di " +
                 "bawah composer.")
     }
-    return client.run(
+    return route.client.run(
         deviceId = device.id, shell = shell,
         command = command, timeoutSeconds = 300,
         onChunk = onChunk)
@@ -811,7 +1761,16 @@ private fun AgentDeviceRow(
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
                     if (device.online) {
-                        "Online"
+                        "Online" +
+                            if (device.path.isNotBlank()) {
+                                " · jalur " +
+                                    agentPathLabel(device.path)
+                            } else {
+                                ""
+                            } +
+                            " · mode " +
+                            AgentDesktopStore.modeFor(device.id)
+                                .label
                     } else {
                         "Offline" +
                             if (device.lastSeen.isNotBlank()) {
@@ -961,6 +1920,413 @@ private fun agentInstallCommands(
 
 // --- Settings > MJR Agent Desktop ---
 
+/**
+ * Kartu konfigurasi satu device: mode Relay | Langsung |
+ * Otomatis, alamat langsung, tes per jalur dengan hasil
+ * masing-masing, status jalur terhubung yang jujur, dan URL
+ * langsung yang bisa disalin.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AgentDeviceConfigCard(
+    device: AgentDevice,
+    saveCredentials: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val mode = AgentDesktopStore.modeFor(device.id)
+    var directField by remember(
+        device.id, AgentDesktopStore.directEndpointFor(device.id)
+    ) {
+        mutableStateOf(
+            AgentDesktopStore.directEndpointFor(device.id))
+    }
+    var relayResult by remember(device.id) { mutableStateOf("") }
+    var directResult by remember(device.id) { mutableStateOf("") }
+    var testingRelay by remember(device.id) {
+        mutableStateOf(false)
+    }
+    var testingDirect by remember(device.id) {
+        mutableStateOf(false)
+    }
+    var copiedUrl by remember(device.id) { mutableStateOf(false) }
+    val normalizedPreview = runCatching {
+        normalizeDirectEndpoint(directField)
+    }.getOrDefault("")
+    val connectedPath = AgentDesktopStore
+        .connectedPaths[device.id] ?: device.path
+    val directError = AgentDesktopStore.directErrors[device.id]
+        ?: ""
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        AgentDeviceRow(device, selected = false)
+        Text(
+            when {
+                device.online && connectedPath.isNotBlank() ->
+                    "Terhubung lewat jalur " +
+                        agentPathLabel(connectedPath) +
+                        " (terverifikasi refresh/tes terakhir)."
+                device.online ->
+                    "Online, jalur belum terverifikasi. " +
+                        "Refresh atau Tes Koneksi untuk " +
+                        "memastikan jalurnya."
+                directError.isNotBlank() ->
+                    "Offline / belum terjangkau. Langsung: " +
+                        directError
+                else ->
+                    "Offline / belum terjangkau di jalur " +
+                        "mana pun."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = if (device.online) {
+                Color(0xFF2E7D32)
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            })
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            val modes = AgentConnectionMode.entries
+            for ((index, option) in modes.withIndex()) {
+                SegmentedButton(
+                    selected = mode == option,
+                    onClick = {
+                        AgentDesktopStore.setMode(device.id, option)
+                        scope.launch {
+                            AgentDesktopStore.refreshDevices()
+                        }
+                    },
+                    shape = SegmentedButtonDefaults.itemShape(
+                        index = index, count = modes.size)
+                ) { Text(option.label) }
+            }
+        }
+        Text(
+            when (mode) {
+                AgentConnectionMode.RELAY ->
+                    "Hanya lewat relay VPS. Alamat langsung " +
+                        "diabaikan."
+                AgentConnectionMode.DIRECT ->
+                    "Hanya langsung ke desktop (LAN/Tailscale), " +
+                        "tanpa VPS dan tanpa fallback relay."
+                AgentConnectionMode.AUTO ->
+                    "Langsung dulu kalau alamatnya terisi, " +
+                        "gagal = fallback relay device yang " +
+                        "sama. Default."
+            } + if (device.manual &&
+                mode == AgentConnectionMode.RELAY
+            ) {
+                " Device manual ini tidak punya relay, jadi " +
+                    "mode Relay akan gagal jujur."
+            } else {
+                ""
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        OutlinedTextField(
+            value = directField,
+            onValueChange = {
+                directField = it
+                copiedUrl = false
+            },
+            label = { Text("Alamat langsung (LAN/Tailscale)") },
+            placeholder = {
+                Text("192.168.1.10 atau mac.tailnet.ts.net")
+            },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth())
+        Text(
+            if (directField.isBlank()) {
+                "Tanpa skema/port otomatis jadi " +
+                    "http://host:8794. Tokennya sama dengan " +
+                    "token relay di atas."
+            } else if (normalizedPreview.isNotBlank()) {
+                "URL langsung: $normalizedPreview"
+            } else {
+                "Alamat langsung belum valid; contoh: " +
+                    "192.168.1.10 atau " +
+                    "http://mac.tailnet.ts.net:8794."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = {
+                    try {
+                        val saved = AgentDesktopStore
+                            .setDirectEndpoint(
+                                device.id, directField)
+                        directField = saved
+                        directResult = if (saved.isBlank()) {
+                            "Alamat langsung dihapus."
+                        } else {
+                            "Alamat langsung tersimpan: $saved"
+                        }
+                        scope.launch {
+                            AgentDesktopStore.refreshDevices()
+                        }
+                    } catch (e: Exception) {
+                        directResult = e.message
+                            ?: "Alamat langsung tidak valid."
+                    }
+                }
+            ) { Text("Simpan Langsung") }
+            OutlinedButton(
+                onClick = {
+                    agentCopyToClipboard(
+                        context, "URL langsung MJR Agent",
+                        normalizedPreview)
+                    copiedUrl = true
+                },
+                enabled = normalizedPreview.isNotBlank()
+            ) {
+                Icon(
+                    Icons.Outlined.ContentCopy,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(if (copiedUrl) "Tersalin" else "Salin URL")
+            }
+            if (device.manual) {
+                TextButton(onClick = {
+                    AgentDesktopStore.removeManualDevice(device.id)
+                    scope.launch {
+                        AgentDesktopStore.refreshDevices()
+                    }
+                }) { Text("Hapus Manual") }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = {
+                    testingRelay = true
+                    relayResult = ""
+                    scope.launch {
+                        try {
+                            saveCredentials()
+                            val base = AgentDesktopStore
+                                .testRelay()
+                            val current = AgentDesktopStore
+                                .deviceById(device.id)
+                            relayResult = base + when {
+                                current == null ->
+                                    " Device ini tidak ada di " +
+                                        "daftar relay."
+                                current.online &&
+                                    current.path == "relay" ->
+                                    " Device ini online lewat " +
+                                        "Relay."
+                                current.online ->
+                                    " Device ini online lewat " +
+                                        "jalur " +
+                                        agentPathLabel(
+                                            current.path) + "."
+                                else ->
+                                    " Device ini offline di " +
+                                        "relay."
+                            }
+                        } catch (e: Exception) {
+                            relayResult = e.message
+                                ?: "Tes relay gagal."
+                        } finally {
+                            testingRelay = false
+                        }
+                    }
+                },
+                enabled = !testingRelay
+            ) {
+                if (testingRelay) {
+                    CircularProgressIndicator(Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                }
+                Text("Tes Relay")
+            }
+            OutlinedButton(
+                onClick = {
+                    testingDirect = true
+                    directResult = ""
+                    scope.launch {
+                        try {
+                            saveCredentials()
+                            val saved = AgentDesktopStore
+                                .setDirectEndpoint(
+                                    device.id, directField)
+                            directField = saved
+                            directResult = AgentDesktopStore
+                                .testDirect(device.id)
+                        } catch (e: Exception) {
+                            directResult = e.message
+                                ?: "Tes langsung gagal."
+                        } finally {
+                            testingDirect = false
+                        }
+                    }
+                },
+                enabled = !testingDirect &&
+                    directField.isNotBlank()
+            ) {
+                if (testingDirect) {
+                    CircularProgressIndicator(Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                }
+                Text("Tes Langsung")
+            }
+        }
+        if (relayResult.isNotEmpty()) {
+            Text(
+                "Hasil Relay: $relayResult",
+                style = MaterialTheme.typography.bodySmall)
+        }
+        if (directResult.isNotEmpty()) {
+            Text(
+                "Hasil Langsung: $directResult",
+                style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+/** Form tambah device langsung manual (tanpa relay/VPS). */
+@Composable
+private fun AgentManualAddCard(saveCredentials: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var name by remember { mutableStateOf("") }
+    var address by remember { mutableStateOf("") }
+    var status by remember { mutableStateOf("") }
+    var testing by remember { mutableStateOf(false) }
+    var copiedUrl by remember { mutableStateOf(false) }
+    val normalizedPreview = runCatching {
+        normalizeDirectEndpoint(address)
+    }.getOrDefault("")
+
+    Card(shape = RoundedCornerShape(14.dp)) {
+        Column(
+            Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                "Tambah device langsung (tanpa VPS)",
+                style = MaterialTheme.typography.titleSmall)
+            Text(
+                "Untuk Mac/Windows yang server langsung " +
+                    "agent-nya jalan di LAN/Tailscale. Device " +
+                    "tersimpan lokal dan muncul di picker " +
+                    "walau relay tidak pernah dikonfigurasi. " +
+                    "Jalur langsung tetap jalan walau VPS " +
+                    "habis masa.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text("Nama device") },
+                placeholder = { Text("Mac saya") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(
+                value = address,
+                onValueChange = {
+                    address = it
+                    copiedUrl = false
+                },
+                label = {
+                    Text("Alamat langsung (LAN/Tailscale)")
+                },
+                placeholder = {
+                    Text("192.168.1.10 atau mac.tailnet.ts.net")
+                },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth())
+            Text(
+                if (address.isBlank()) {
+                    "Tanpa skema/port otomatis jadi " +
+                        "http://host:8794."
+                } else if (normalizedPreview.isNotBlank()) {
+                    "URL langsung: $normalizedPreview"
+                } else {
+                    "Alamat belum valid; contoh: " +
+                        "192.168.1.10."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = {
+                        try {
+                            saveCredentials()
+                            val id = AgentDesktopStore
+                                .addManualDevice(name, address)
+                            status = "Device langsung " +
+                                "ditambahkan (" +
+                                AgentDesktopStore
+                                    .directEndpointFor(id) +
+                                "). Refresh membuktikan " +
+                                "online/offline-nya."
+                            name = ""
+                            address = ""
+                            scope.launch {
+                                AgentDesktopStore
+                                    .refreshDevices()
+                            }
+                        } catch (e: Exception) {
+                            status = e.message
+                                ?: "Gagal menambah device."
+                        }
+                    },
+                    enabled = address.isNotBlank()
+                ) { Text("Tambah Device") }
+                OutlinedButton(
+                    onClick = {
+                        testing = true
+                        status = ""
+                        scope.launch {
+                            try {
+                                saveCredentials()
+                                status = AgentDesktopStore
+                                    .testDirectEndpoint(address)
+                            } catch (e: Exception) {
+                                status = e.message
+                                    ?: "Tes langsung gagal."
+                            } finally {
+                                testing = false
+                            }
+                        }
+                    },
+                    enabled = !testing && address.isNotBlank()
+                ) {
+                    if (testing) {
+                        CircularProgressIndicator(
+                            Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text("Tes Langsung")
+                }
+                OutlinedButton(
+                    onClick = {
+                        agentCopyToClipboard(
+                            context, "URL langsung MJR Agent",
+                            normalizedPreview)
+                        copiedUrl = true
+                    },
+                    enabled = normalizedPreview.isNotBlank()
+                ) {
+                    Icon(
+                        Icons.Outlined.ContentCopy,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        if (copiedUrl) "Tersalin"
+                        else "Salin URL")
+                }
+            }
+            if (status.isNotEmpty()) {
+                Text(
+                    status,
+                    style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AgentSettingsScreen(store: AppStore, onBack: () -> Unit) {
@@ -978,6 +2344,12 @@ fun AgentSettingsScreen(store: AppStore, onBack: () -> Unit) {
     val dirty = endpoint.trim().trimEnd('/') !=
         AgentDesktopStore.endpoint ||
         token.trim() != AgentDesktopStore.token
+
+    fun saveCredentials() {
+        AgentDesktopStore.save(endpoint, token)
+        endpoint = AgentDesktopStore.endpoint
+        token = AgentDesktopStore.token
+    }
 
     LaunchedEffect(Unit) { AgentDesktopStore.refreshDevices() }
 
@@ -999,7 +2371,9 @@ fun AgentSettingsScreen(store: AppStore, onBack: () -> Unit) {
                                 AgentDesktopStore.refreshDevices()
                             }
                         },
-                        enabled = AgentDesktopStore.configured &&
+                        enabled = (AgentDesktopStore.configured ||
+                            AgentDesktopStore.manualDevices
+                                .isNotEmpty()) &&
                             !AgentDesktopStore.devicesLoading
                     ) {
                         Icon(
@@ -1017,13 +2391,25 @@ fun AgentSettingsScreen(store: AppStore, onBack: () -> Unit) {
             item {
                 Text(
                     "AI Chat dan terminal bisa menjalankan " +
-                        "perintah di Mac/Windows kamu lewat agent " +
-                        "yang connect KELUAR ke relay di VPS. " +
-                        "Tidak ada port masuk yang dibuka di " +
-                        "desktop. Siapa pun yang memegang token " +
-                        "relay bisa menjalankan perintah shell " +
+                        "perintah di Mac/Windows kamu lewat dua " +
+                        "jalur dengan token yang sama. Relay " +
+                        "(opsional): agent connect KELUAR ke " +
+                        "relay di VPS, tanpa port masuk di " +
+                        "desktop. Langsung (tanpa VPS): HP " +
+                        "bicara langsung ke server agent di " +
+                        "desktop lewat LAN/Tailscale " +
+                        "(http://host:8794) — jalur ini tetap " +
+                        "jalan walau VPS habis masa. Per " +
+                        "device modenya Relay | Langsung | " +
+                        "Otomatis (default Otomatis: langsung " +
+                        "dulu, fallback relay device yang " +
+                        "sama). Siapa pun yang memegang token " +
+                        "bisa menjalankan perintah shell " +
                         "sebagai user agent itu: pakai token " +
-                        "panjang acak dan relay HTTPS/WSS.",
+                        "panjang acak, relay HTTPS/WSS, dan " +
+                        "JANGAN port-forward port langsung " +
+                        "8794 ke internet publik tanpa TLS — " +
+                        "langsung hanya untuk LAN/Tailscale.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme
                         .onSurfaceVariant)
@@ -1032,19 +2418,33 @@ fun AgentSettingsScreen(store: AppStore, onBack: () -> Unit) {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    Text(
+                        "Relay VPS (opsional)",
+                        style = MaterialTheme.typography.titleSmall)
                     OutlinedTextField(
                         value = endpoint,
                         onValueChange = { endpoint = it },
-                        label = { Text("Endpoint relay") },
+                        label = {
+                            Text("Endpoint relay (opsional)")
+                        },
                         placeholder = {
                             Text("https://relay.contoh.my.id")
                         },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth())
                     Text(
-                        "Alamat HTTP relay di VPS. Agent desktop " +
-                            "connect ke " + agentWsUrl(endpoint) +
-                            " (diturunkan dari endpoint ini).",
+                        if (endpoint.isBlank()) {
+                            "Kosong = tanpa relay/VPS; mode " +
+                                "Langsung tetap jalan penuh. " +
+                                "Isi hanya kalau mau jalur " +
+                                "relay dari luar LAN/Tailscale."
+                        } else {
+                            "Alamat HTTP relay di VPS. Agent " +
+                                "desktop connect ke " +
+                                agentWsUrl(endpoint) +
+                                " (diturunkan dari endpoint " +
+                                "ini)."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme
                             .onSurfaceVariant)
@@ -1054,9 +2454,13 @@ fun AgentSettingsScreen(store: AppStore, onBack: () -> Unit) {
                             token = it
                             copiedToken = false
                         },
-                        label = { Text("Token relay") },
+                        label = {
+                            Text("Token (relay + langsung)")
+                        },
                         placeholder = {
-                            Text("Token yang sama di relay + agent")
+                            Text(
+                                "Token yang sama di agent " +
+                                    "desktop + relay")
                         },
                         singleLine = true,
                         visualTransformation = if (tokenVisible) {
@@ -1085,9 +2489,9 @@ fun AgentSettingsScreen(store: AppStore, onBack: () -> Unit) {
                         },
                         modifier = Modifier.fillMaxWidth())
                     Text(
-                        "Token tersimpan di " +
-                            "EncryptedSharedPreferences, tidak " +
-                            "ditampilkan di log.",
+                        "Satu token untuk kedua jalur, tersimpan " +
+                            "di EncryptedSharedPreferences, " +
+                            "tidak ditampilkan di log.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme
                             .onSurfaceVariant)
@@ -1101,9 +2505,10 @@ fun AgentSettingsScreen(store: AppStore, onBack: () -> Unit) {
                             tokenVisible = true
                             status = "Token baru dibuat. Simpan, " +
                                 "lalu pakai token yang sama di " +
-                                "relay VPS dan agent desktop; " +
-                                "agent lama berhenti connect " +
-                                "sampai tokennya diganti."
+                                "agent desktop (dan relay VPS " +
+                                "kalau dipakai); agent lama " +
+                                "berhenti connect sampai " +
+                                "tokennya diganti."
                         }) { Text("Buat Token") }
                         OutlinedButton(
                             onClick = {
@@ -1130,11 +2535,7 @@ fun AgentSettingsScreen(store: AppStore, onBack: () -> Unit) {
                     ) {
                         Button(
                             onClick = {
-                                AgentDesktopStore.save(
-                                    endpoint, token)
-                                endpoint =
-                                    AgentDesktopStore.endpoint
-                                token = AgentDesktopStore.token
+                                saveCredentials()
                                 status = "Tersimpan."
                                 scope.launch {
                                     AgentDesktopStore
@@ -1149,23 +2550,15 @@ fun AgentSettingsScreen(store: AppStore, onBack: () -> Unit) {
                                 status = ""
                                 scope.launch {
                                     try {
-                                        AgentDesktopStore.save(
-                                            endpoint, token)
-                                        val devices =
+                                        saveCredentials()
+                                        status = "Hasil Relay: " +
                                             AgentDesktopStore
-                                                .client().devices()
-                                        AgentDesktopStore.devices
-                                            .clear()
-                                        AgentDesktopStore.devices
-                                            .addAll(devices)
-                                        status = "Relay terjangkau: " +
-                                            "${devices.size} device, " +
-                                            devices.count {
-                                                it.online
-                                            } + " online."
+                                                .testRelay()
                                     } catch (e: Exception) {
-                                        status = e.message
-                                            ?: "Tes koneksi gagal."
+                                        status = "Hasil Relay: " +
+                                            (e.message
+                                                ?: "Tes relay " +
+                                                    "gagal.")
                                     } finally {
                                         testing = false
                                     }
@@ -1180,7 +2573,7 @@ fun AgentSettingsScreen(store: AppStore, onBack: () -> Unit) {
                                     Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
                             }
-                            Text("Tes Koneksi")
+                            Text("Tes Koneksi Relay")
                         }
                     }
                     if (status.isNotEmpty()) {
@@ -1190,6 +2583,9 @@ fun AgentSettingsScreen(store: AppStore, onBack: () -> Unit) {
                                 .bodySmall)
                     }
                 }
+            }
+            item {
+                AgentManualAddCard { saveCredentials() }
             }
             item {
                 Text(
@@ -1237,14 +2633,11 @@ fun AgentSettingsScreen(store: AppStore, onBack: () -> Unit) {
             ) {
                 item {
                     Text(
-                        if (AgentDesktopStore.configured) {
-                            "Belum ada device. Pasang agent di " +
-                                "Mac/Windows dengan perintah di " +
-                                "bawah, lalu refresh."
-                        } else {
-                            "Isi endpoint + token dulu, lalu " +
-                                "pasang agent di Mac/Windows."
-                        },
+                        "Belum ada device. Tambah device " +
+                            "langsung di atas (tanpa VPS), " +
+                            "atau pasang agent relay di " +
+                            "Mac/Windows dengan perintah di " +
+                            "bawah lalu refresh.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme
                             .onSurfaceVariant)
@@ -1254,7 +2647,7 @@ fun AgentSettingsScreen(store: AppStore, onBack: () -> Unit) {
                 AgentDesktopStore.devices.toList(),
                 key = { it.id }
             ) { device ->
-                AgentDeviceRow(device, selected = false)
+                AgentDeviceConfigCard(device) { saveCredentials() }
             }
             item {
                 HorizontalDivider(
@@ -1263,17 +2656,27 @@ fun AgentSettingsScreen(store: AppStore, onBack: () -> Unit) {
                     "Pasang agent di desktop",
                     style = MaterialTheme.typography.titleSmall)
                 Text(
-                    "1. Salin desktop/mjr_agent.py dari repo " +
-                        "MJR Files ke Mac/Windows (Python 3.9+, " +
-                        "tanpa dependency). 2. Jalankan perintah " +
-                        "di bawah sekali untuk menulis config " +
+                    "Mode langsung (tanpa VPS): jalankan " +
+                        "server langsung agent di Mac/Windows " +
+                        "dengan token yang sama (port 8794), " +
+                        "lalu tambah device manual di atas " +
+                        "atau isi alamat LAN/Tailscale-nya di " +
+                        "kartu device. HP dan desktop harus " +
+                        "satu LAN atau satu tailnet; jangan " +
+                        "port-forward 8794 ke internet publik " +
+                        "tanpa TLS. Mode relay (opsional): " +
+                        "1. Salin desktop/mjr_agent.py dari " +
+                        "repo MJR Files ke Mac/Windows " +
+                        "(Python 3.9+, tanpa dependency). " +
+                        "2. Jalankan perintah di bawah sekali " +
+                        "untuk menulis config " +
                         "(~/.mjr-agent/config.json) lalu agent " +
                         "langsung connect keluar ke relay. " +
-                        "3. Device muncul di daftar di atas dan " +
-                        "bisa dipilih sebagai target AI Chat " +
-                        "atau dibuka di menu Agent Desktop. " +
-                        "Perintah di bawah MENGANDUNG token " +
-                        "relay: jangan bagikan.",
+                        "3. Device muncul di daftar di atas " +
+                        "dan bisa dipilih sebagai target AI " +
+                        "Chat atau dibuka di menu Agent " +
+                        "Desktop. Perintah di bawah " +
+                        "MENGANDUNG token: jangan bagikan.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme
                         .onSurfaceVariant)
@@ -1284,9 +2687,10 @@ fun AgentSettingsScreen(store: AppStore, onBack: () -> Unit) {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    AgentCodeBlock("Mac (Terminal, zsh/bash)", mac)
                     AgentCodeBlock(
-                        "Windows (PowerShell)", windows)
+                        "Mac relay (Terminal, zsh/bash)", mac)
+                    AgentCodeBlock(
+                        "Windows relay (PowerShell)", windows)
                     Text(
                         "Ganti nama device (\"Mac saya\" / " +
                             "\"PC saya\") sesukamu. Untuk jalan " +
@@ -1297,8 +2701,9 @@ fun AgentSettingsScreen(store: AppStore, onBack: () -> Unit) {
                             "dan perintah shell punya akses " +
                             "penuh setingkat user desktop, " +
                             "tanpa batas folder dan tanpa " +
-                            "sandbox (tetap bukan root/admin). " +
-                            "App token = kendali penuh.",
+                            "sandbox (tetap bukan root/admin) " +
+                            "di kedua jalur. Token = kendali " +
+                            "penuh.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme
                             .onSurfaceVariant)
@@ -1351,7 +2756,9 @@ fun AgentDesktopScreen(store: AppStore, onBack: () -> Unit) {
                                 AgentDesktopStore.refreshDevices()
                             }
                         },
-                        enabled = AgentDesktopStore.configured &&
+                        enabled = (AgentDesktopStore.configured ||
+                            AgentDesktopStore.manualDevices
+                                .isNotEmpty()) &&
                             !AgentDesktopStore.devicesLoading
                     ) {
                         Icon(
@@ -1380,16 +2787,18 @@ fun AgentDesktopScreen(store: AppStore, onBack: () -> Unit) {
                             Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            "Relay belum dikonfigurasi",
+                            "Agent Desktop belum dikonfigurasi",
                             style = MaterialTheme.typography
                                 .titleSmall)
                         Text(
-                            "Isi endpoint + token relay dan " +
-                                "pasang agent di Mac/Windows " +
-                                "dulu. Sesudah device online, " +
-                                "terminal dan file-nya bisa " +
-                                "dibuka dari sini dan dipilih " +
-                                "sebagai target AI Chat.",
+                            "Isi token dan tambah device " +
+                                "langsung (LAN/Tailscale, tanpa " +
+                                "VPS) atau isi endpoint relay " +
+                                "opsional, lalu pasang agent di " +
+                                "Mac/Windows. Sesudah device " +
+                                "online, terminal dan file-nya " +
+                                "bisa dibuka dari sini dan " +
+                                "dipilih sebagai target AI Chat.",
                             style = MaterialTheme.typography
                                 .bodySmall,
                             color = MaterialTheme.colorScheme
@@ -1421,9 +2830,10 @@ fun AgentDesktopScreen(store: AppStore, onBack: () -> Unit) {
                     if (AgentDesktopStore.devicesLoading) {
                         "Memuat device…"
                     } else {
-                        "Belum ada device terdaftar di relay. " +
-                            "Jalankan agent di Mac/Windows, " +
-                            "lalu refresh."
+                        "Belum ada device. Tambah device " +
+                            "langsung di Settings (tanpa VPS) " +
+                            "atau jalankan agent relay di " +
+                            "Mac/Windows, lalu refresh."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme
@@ -1484,6 +2894,9 @@ private fun AgentTerminalPane(
     var output by remember(device.id) { mutableStateOf("") }
     var running by remember(device.id) { mutableStateOf(false) }
     var job by remember(device.id) { mutableStateOf<Job?>(null) }
+    var lastPath by remember(device.id) {
+        mutableStateOf(device.path)
+    }
     val listState = rememberLazyListState()
 
     LaunchedEffect(output) {
@@ -1495,11 +2908,9 @@ private fun AgentTerminalPane(
     fun run() {
         val command = input.trim()
         if (command.isEmpty() || running) return
-        if (!device.online) {
-            output += "\n[device ${device.displayName} offline; " +
-                "perintah tidak dijalankan]\n"
-            return
-        }
+        // Status online di daftar bisa basi: routing mode
+        // device (Relay/Langsung/Otomatis) yang memutuskan,
+        // gagal = error jujur, bukan tebakan dari cache.
         input = ""
         running = true
         val prefix = output +
@@ -1511,10 +2922,15 @@ private fun AgentTerminalPane(
         output = prefix
         job = scope.launch {
             try {
-                val result = AgentDesktopStore.client().run(
-                    deviceId = device.id,
+                val route = AgentDesktopStore.routeFor(
+                    device.id, device.displayName)
+                lastPath = route.path
+                val result = route.client.run(
+                    deviceId = route.device.id,
                     shell = shell.ifBlank {
-                        device.shells.firstOrNull()?.id ?: ""
+                        route.device.shells.firstOrNull()?.id
+                            ?: device.shells.firstOrNull()?.id
+                            ?: ""
                     },
                     command = command,
                     timeoutSeconds = 300
@@ -1529,7 +2945,8 @@ private fun AgentTerminalPane(
                     } else {
                         "\n"
                     }) +
-                    "[exit ${result.exitCode ?: "?"}]\n"
+                    "[exit ${result.exitCode ?: "?"} · jalur " +
+                    agentPathLabel(lastPath) + "]\n"
             } catch (e: CancellationException) {
                 output += "\n[dibunuh dari MJR Files]\n"
             } catch (e: Exception) {
@@ -1553,7 +2970,14 @@ private fun AgentTerminalPane(
                 device.shells, shell, enabled = !running
             ) { shell = it }
             Text(
-                if (device.online) "Online" else "Offline",
+                (if (device.online) "Online" else "Offline") +
+                    " · mode " +
+                    AgentDesktopStore.modeFor(device.id).label +
+                    if (lastPath.isNotBlank()) {
+                        " · jalur " + agentPathLabel(lastPath)
+                    } else {
+                        ""
+                    },
                 style = MaterialTheme.typography.bodySmall,
                 color = if (device.online) {
                     Color(0xFF2E7D32)
@@ -1583,7 +3007,8 @@ private fun AgentTerminalPane(
         Text(
             "Perintah one-shot di ${device.displayName}: " +
                 "cd/export tidak persisten antar perintah, " +
-                "output streaming dari relay.",
+                "output streaming lewat jalur mode device " +
+                "ini (Kill membunuh job di jalur yang sama).",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         Surface(
@@ -1620,11 +3045,7 @@ private fun AgentTerminalPane(
                 onValueChange = { input = it },
                 placeholder = {
                     Text(
-                        if (device.online) {
-                            "Perintah di ${device.displayName}…"
-                        } else {
-                            "Device offline"
-                        })
+                        "Perintah di ${device.displayName}…")
                 },
                 singleLine = true,
                 enabled = !running,
@@ -1659,18 +3080,18 @@ private fun AgentFilesPane(
     var notice by remember(device.id) { mutableStateOf("") }
 
     fun load(target: String) {
-        if (!device.online) {
-            error = "Device ${device.displayName} offline; " +
-                "file tidak bisa dibaca."
-            return
-        }
         loading = true
         error = ""
         scope.launch {
             try {
-                entries = AgentDesktopStore.client()
-                    .listFiles(device.id, target)
+                val route = AgentDesktopStore.routeFor(
+                    device.id, device.displayName)
+                entries = route.client
+                    .listFiles(route.device.id, target)
                 path = target
+                notice = "Jalur " + agentPathLabel(route.path) +
+                    " · mode " +
+                    AgentDesktopStore.modeFor(device.id).label
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1692,8 +3113,10 @@ private fun AgentFilesPane(
         notice = ""
         scope.launch {
             try {
-                val bytes = AgentDesktopStore.client()
-                    .readFile(device.id, entry.path)
+                val route = AgentDesktopStore.routeFor(
+                    device.id, device.displayName)
+                val bytes = route.client
+                    .readFile(route.device.id, entry.path)
                 val text = try {
                     Charsets.UTF_8.newDecoder()
                         .decode(java.nio.ByteBuffer.wrap(bytes))
@@ -1709,6 +3132,9 @@ private fun AgentFilesPane(
                     openedPath = entry.path
                     openedText = text
                     openedDirty = false
+                    notice = "Jalur " +
+                        agentPathLabel(route.path) + " · mode " +
+                        AgentDesktopStore.modeFor(device.id).label
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1727,9 +3153,7 @@ private fun AgentFilesPane(
         return if (cut > 0) trimmed.substring(0, cut) else ""
     }
 
-    LaunchedEffect(device.id, device.online) {
-        if (device.online) load(path)
-    }
+    LaunchedEffect(device.id) { load(path) }
 
     Column(
         modifier,
@@ -1756,7 +3180,7 @@ private fun AgentFilesPane(
             }
             Button(
                 onClick = { load(path) },
-                enabled = device.online && !loading
+                enabled = !loading
             ) { Text("Buka") }
         }
         if (loading) {
@@ -1797,20 +3221,25 @@ private fun AgentFilesPane(
                         onClick = {
                             scope.launch {
                                 try {
-                                    AgentDesktopStore.client()
-                                        .writeFile(
-                                            device.id, openedPath,
-                                            openedText.toByteArray(
-                                                Charsets.UTF_8))
+                                    val route = AgentDesktopStore
+                                        .routeFor(
+                                            device.id,
+                                            device.displayName)
+                                    route.client.writeFile(
+                                        route.device.id, openedPath,
+                                        openedText.toByteArray(
+                                            Charsets.UTF_8))
                                     openedDirty = false
-                                    notice = "Tersimpan: $openedPath"
+                                    notice = "Tersimpan: " +
+                                        "$openedPath (jalur " +
+                                        agentPathLabel(route.path) +
+                                        ")"
                                 } catch (e: Exception) {
                                     error = e.message
                                         ?: "Gagal menyimpan file."
                                 }
                             }
-                        },
-                        enabled = device.online
+                        }
                     ) { Text("Simpan") }
                 }
                 IconButton(onClick = { openedPath = "" }) {
@@ -1842,7 +3271,7 @@ private fun AgentFilesPane(
                             if (device.online) {
                                 "Folder kosong."
                             } else {
-                                "Device offline."
+                                "Belum ada file termuat."
                             },
                             style = MaterialTheme.typography
                                 .bodySmall,

@@ -6084,8 +6084,9 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.BarChart, MJRAccent.Purple) },
                             }
                             HorizontalDivider()
                             // Device MJR Agent Desktop
-                            // (Mac/Windows via relay).
-                            if (!AgentDesktopStore.configured) {
+                            // (Mac/Windows via relay/langsung).
+                            if (!AgentDesktopStore.configured &&
+                                AgentDesktopStore.devices.isEmpty()) {
                                 DropdownMenuItem(
                                     text = {
                                         Text("Agent Desktop belum " +
@@ -6113,7 +6114,7 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.BarChart, MJRAccent.Purple) },
                                                 "Memuat device agent…"
                                             } else {
                                                 "Belum ada device " +
-                                                    "agent di relay"
+                                                    "agent (relay/langsung)"
                                             })
                                     },
                                     leadingIcon = {
@@ -6136,10 +6137,17 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.BarChart, MJRAccent.Purple) },
                                         Text(
                                             "${device.displayName} " +
                                                 "· Agent" +
-                                                if (device.online) {
-                                                    ""
-                                                } else {
+                                                if (!device.online) {
                                                     " (offline)"
+                                                } else if (
+                                                    device.path
+                                                        .isNotBlank()
+                                                ) {
+                                                    " · " +
+                                                        agentPathLabel(
+                                                            device.path)
+                                                } else {
+                                                    ""
                                                 })
                                     },
                                     leadingIcon = {
@@ -8064,7 +8072,8 @@ private fun AIModelPopup(
                                 })
                         }
                         HorizontalDivider()
-                        if (!AgentDesktopStore.configured) {
+                        if (!AgentDesktopStore.configured &&
+                            AgentDesktopStore.devices.isEmpty()) {
                             DropdownMenuItem(
                                 leadingIcon = {
                                     MJRPlainIcon(
@@ -8088,7 +8097,7 @@ private fun AIModelPopup(
                                 },
                                 text = {
                                     Text("Belum ada device " +
-                                        "agent di relay")
+                                        "agent (relay/langsung)")
                                 },
                                 onClick = { open = false })
                         }
@@ -8116,10 +8125,15 @@ private fun AIModelPopup(
                                     Text(
                                         "${device.displayName} " +
                                             "· Agent" +
-                                            if (device.online) {
-                                                ""
-                                            } else {
+                                            if (!device.online) {
                                                 " (offline)"
+                                            } else if (
+                                                device.path.isNotBlank()
+                                            ) {
+                                                " · " + agentPathLabel(
+                                                    device.path)
+                                            } else {
+                                                ""
                                             })
                                 },
                                 onClick = {

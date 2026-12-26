@@ -2731,9 +2731,9 @@ private fun AgentDesktopRow(onClick: () -> Unit) {
                 Text(
                     when {
                         !AgentDesktopStore.configured ->
-                            "Mac/Windows via agent outbound + relay"
+                            "Mac/Windows via relay (opsional) / langsung LAN-Tailscale"
                         AgentDesktopStore.devices.isEmpty() ->
-                            "Belum ada device terdaftar di relay"
+                            "Belum ada device agent (relay/langsung)"
                         else -> "$online dari " +
                             "${AgentDesktopStore.devices.size} " +
                             "device online"
