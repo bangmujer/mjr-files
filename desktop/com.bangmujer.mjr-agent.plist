@@ -3,7 +3,13 @@
   "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- MJR Files desktop agent LaunchAgent.
      install-macos.sh replaces __HOME__ and __PYTHON__ and copies this
-     to ~/Library/LaunchAgents/. Do not load this template as-is. -->
+     to ~/Library/LaunchAgents/. Do not load this template as-is.
+     Direct mode (default ON, port 8794, token required) is set in
+     ~/.mjr-agent/config.json, not here, so editing the config can
+     turn it off. macOS Firewall must allow incoming connections for
+     python3/the agent on the private network, or the phone cannot
+     reach the direct port. LAN/Tailscale only; never port-forward
+     8794 publicly without TLS. -->
 <plist version="1.0">
 <dict>
     <key>Label</key>

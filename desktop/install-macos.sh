@@ -3,13 +3,18 @@
 #
 # What it does:
 #   1. Copies mjr_agent.py to ~/.mjr-agent/
-#   2. Writes ~/.mjr-agent/config.json (asks relay URL + agent token
-#      unless a config already exists or env vars are set)
+#   2. Writes ~/.mjr-agent/config.json (asks relay URL + token unless
+#      a config already exists or env vars are set). The relay URL is
+#      OPTIONAL: leave it empty for direct-only mode (no VPS) -- the
+#      agent then serves the app straight over LAN/Tailscale on
+#      port 8794. Direct mode is kept ON by this installer.
 #   3. Installs a launchd LaunchAgent so the agent starts at login
 #      and restarts if it crashes.
 #
 # Usage:
 #   sh install-macos.sh
+#   MJR_AGENT_RELAY=   (empty = direct-only, no VPS) \
+#   MJR_AGENT_TOKEN=<token> sh install-macos.sh
 #   MJR_AGENT_RELAY=wss://relay.example.com/agent \
 #   MJR_AGENT_TOKEN=<agent-token> MJR_AGENT_NAME="MacBook" \
 #       sh install-macos.sh
@@ -37,11 +42,12 @@ chmod 700 "$AGENT_DIR"
 
 if [ -f "$AGENT_DIR/config.json" ] && [ -z "${MJR_AGENT_TOKEN:-}" ]; then
     echo "Existing config kept: $AGENT_DIR/config.json"
-    echo "(set MJR_AGENT_RELAY + MJR_AGENT_TOKEN to overwrite it)"
+    echo "(set MJR_AGENT_RELAY + MJR_AGENT_TOKEN to overwrite it;"
+    echo " direct mode defaults ON port 8794 even for an old config)"
 else
     RELAY=${MJR_AGENT_RELAY:-}
-    if [ -z "$RELAY" ]; then
-        printf 'Relay URL (wss://host/agent): '
+    if [ -z "${MJR_AGENT_RELAY+x}" ]; then
+        printf 'Relay URL (wss://host/agent, kosongkan = mode Langsung tanpa VPS): '
         read -r RELAY
     fi
     TOKEN=${MJR_AGENT_TOKEN:-}
@@ -55,7 +61,8 @@ else
     NAME=${MJR_AGENT_NAME:-$(hostname -s)}
     MJR_AGENT_RELAY="$RELAY" MJR_AGENT_TOKEN="$TOKEN" \
         MJR_AGENT_NAME="$NAME" \
-        "$PYTHON" "$AGENT_DIR/mjr_agent.py" --init
+        "$PYTHON" "$AGENT_DIR/mjr_agent.py" --init --direct \
+            --relay "$RELAY" --name "$NAME"
     unset TOKEN
 fi
 
@@ -82,5 +89,17 @@ echo "Stop:                  launchctl bootout gui/$(id -u)/$LABEL"
 echo "Uninstall:             launchctl bootout gui/$(id -u)/$LABEL &&"
 echo "                       rm $PLIST_DST && rm -rf $AGENT_DIR"
 echo
-echo "Next: open MJR Files, add the relay URL + APP token (not the"
-echo "agent token), and this Mac should appear under Devices."
+echo "Direct mode: ON, port 8794 (token required). The agent log"
+echo "prints the reachable URLs (localhost / LAN IP / Tailscale"
+echo "100.x if present). In MJR Files pick mode Langsung (or"
+echo "Otomatis) and enter http://<LAN-or-Tailscale-IP>:8794 + the"
+echo "same token. No VPS needed; direct keeps working if the VPS"
+echo "expires. Relay mode (optional) uses the relay URL + APP token."
+echo
+echo "Firewall: if macOS asks, ALLOW incoming connections for"
+echo "python3/the agent on your private network (System Settings >"
+echo "Network > Firewall > Options). Without that, the phone cannot"
+echo "reach port 8794. For access away from home use Tailscale on"
+echo "this Mac + the phone and the 100.x address. NEVER port-forward"
+echo "8794 to the public internet: it is plain HTTP + token, LAN/"
+echo "Tailscale only unless you put TLS in front of it."
