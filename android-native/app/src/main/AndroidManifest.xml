@@ -33,12 +33,16 @@
          (executable proot Termux Tertanam) harus diekstrak
          installer ke nativeLibraryDir supaya boleh dieksekusi
          di Android 10+ (W^X); sejalan useLegacyPackaging. -->
+    <!-- usesCleartextTraffic: MJR Agent mode Langsung/relay LAN
+         http://host:8794 di jaringan lokal/Tailscale dengan token;
+         jangan port-forward publik tanpa TLS. -->
     <application android:label="MJR Files"
         android:extractNativeLibs="true"
         android:allowBackup="false"
         android:supportsRtl="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
+        android:usesCleartextTraffic="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
