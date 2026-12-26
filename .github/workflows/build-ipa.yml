@@ -40,118 +40,9 @@ jobs:
         run: |
           command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
           xcodegen --version
-      # Mode Alpine Local Terminal: core emulator iSH (GPLv3,
-      # sebagian kontribusi juga GPLv2, + LICENSE.IOS) di-clone
-      # pada commit pin dan dibuild Meson untuk iOS arm64;
-      # rootfs Alpine minirootfs i386 pin + SHA-256 resmi
-      # di-fakefsify di runner lalu ditanam sebagai resource
-      # AlpineRootFS. Gagal di langkah ini = build gagal
-      # terlihat, tidak ada Alpine palsu. Atribusi:
-      # THIRD_PARTY_NOTICES.md.
-      # Cache core+rootfs Alpine: commit iSH dan versi Alpine
-      # ter-pin, hasil build tidak berubah antar-run. Cache hit
-      # melewati brew LLVM/Meson/Ninja/fakefsify sepenuhnya.
-      - name: Cache Alpine core + rootfs
-        id: alpine-cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            ios-native/ish-core
-            ios-native/AlpineRootFS
-          key: alpine-ish-35bf43d137364ebbbc155be7d1d7aa980b49333d-alpine-3.19.1-v1
-      - name: Verify cached Alpine core + rootfs
-        if: steps.alpine-cache.outputs.cache-hit == 'true'
-        run: |
-          test -f ish-core/build/libish.a
-          test -f ish-core/build/libish_emu.a
-          test -f ish-core/build/libfakefs.a
-          test -d AlpineRootFS/data
-          test -f AlpineRootFS/meta.db
-          du -sh ish-core AlpineRootFS
-      - name: Build Alpine core (iSH) + rootfs
-        if: steps.alpine-cache.outputs.cache-hit != 'true'
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-          ISH_COMMIT: 35bf43d137364ebbbc155be7d1d7aa980b49333d
-          ALPINE_VERSION: 3.19.1
-          ALPINE_SHA256: 2467f8ba0fc1539f1d6f4143dac02e8c573e88ee18a4e0024a66adc26202a82b
-        run: |
-          set -euxo pipefail
-          # Meson/Ninja via pip: brew install meson di runner
-          # Intel meng-upgrade dependensi cmake/make dari source
-          # dan membakar timeout job. Wheel pip jauh lebih cepat.
-          # Python runner externally-managed (PEP 668): venv
-          # sekali pakai, bukan pip --user.
-          python3 -m venv /tmp/mjr-alpine-venv
-          /tmp/mjr-alpine-venv/bin/python -m pip install --upgrade meson ninja
-          export PATH="/tmp/mjr-alpine-venv/bin:$PATH"
-          # VDSO iSH butuh clang + lld LLVM. Formula lld terpisah
-          # memastikan ld.lld benar-benar ada, bukan hanya prefix.
-          brew list llvm >/dev/null 2>&1 || brew install llvm
-          brew list lld >/dev/null 2>&1 || brew install lld
-          brew list libarchive >/dev/null 2>&1 || brew install libarchive
-          export PATH="$(brew --prefix llvm)/bin:$(brew --prefix lld)/bin:$PATH"
-          clang --version
-          ld.lld --version
-          echo 'int main(void){return 0;}' > /tmp/lld-test.c
-          clang -fuse-ld=lld /tmp/lld-test.c -o /tmp/lld-test
-          meson --version
-          ninja --version
-          rm -rf ish-core ish-host AlpineRootFS
-          git clone https://github.com/ish-app/ish.git ish-core
-          git -C ish-core checkout "$ISH_COMMIT"
-          git -C ish-core submodule update --init deps/libapps deps/libarchive
-          SDKROOT=$(xcrun --sdk iphoneos --show-sdk-path)
-          cat > ish-cross.ini <<EOF
-          [binaries]
-          c = 'clang'
-          ar = 'ar'
-          strip = 'strip'
-          [host_machine]
-          system = 'darwin'
-          cpu_family = 'aarch64'
-          cpu = 'aarch64'
-          endian = 'little'
-          [built-in options]
-          c_args = ['-arch', 'arm64', '-isysroot', '$SDKROOT', '-miphoneos-version-min=17.0']
-          c_link_args = ['-arch', 'arm64', '-isysroot', '$SDKROOT', '-miphoneos-version-min=17.0']
-          [properties]
-          needs_exe_wrapper = true
-          EOF
-          CC_FOR_BUILD="env -u SDKROOT -u IPHONEOS_DEPLOYMENT_TARGET xcrun clang" \
-            meson setup ish-core/build ish-core \
-              --cross-file ish-cross.ini \
-              -Dkernel=ish -Dengine=asbestos \
-              --buildtype=debugoptimized
-          ninja -C ish-core/build libish.a libish_emu.a libfakefs.a
-          ls -lh ish-core/build/libish.a ish-core/build/libish_emu.a ish-core/build/libfakefs.a
-          # fakefsify jalan di runner (host), bukan di app:
-          # libarchive host cukup, app tidak link libarchive.
-          meson setup ish-host ish-core --buildtype=release
-          ninja -C ish-host tools/fakefsify
-          TARBALL="alpine-minirootfs-$ALPINE_VERSION-x86.tar.gz"
-          curl -fLO "https://dl-cdn.alpinelinux.org/alpine/v3.19/releases/x86/$TARBALL"
-          echo "$ALPINE_SHA256  $TARBALL" | shasum -a 256 -c -
-          rm -rf rootfs-src root.tar.gz
-          mkdir rootfs-src
-          tar xzf "$TARBALL" -C rootfs-src
-          mkdir -p rootfs-src/ish rootfs-src/mnt/mjr rootfs-src/root
-          printf '104\n' > rootfs-src/ish/version
-          printf '31900\n' > rootfs-src/ish/apk-version
-          printf '%s\n' \
-            'https://dl-cdn.alpinelinux.org/alpine/v3.19/main' \
-            'https://dl-cdn.alpinelinux.org/alpine/v3.19/community' \
-            > rootfs-src/etc/apk/repositories
-          printf 'mjr-alpine\n' > rootfs-src/etc/hostname
-          printf 'export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\nexport HOME=/root\ncd /root\n' \
-            > rootfs-src/root/.profile
-          tar czf root.tar.gz -C rootfs-src .
-          ./ish-host/tools/fakefsify root.tar.gz AlpineRootFS
-          test -d AlpineRootFS/data
-          test -f AlpineRootFS/meta.db
-          echo "Ukuran rootfs Alpine fakefs:"
-          du -sh AlpineRootFS AlpineRootFS/data
-          ls -lh AlpineRootFS/meta.db root.tar.gz "$TARBALL"
+      # Terminal emulasi iOS dihapus atas perintah user
+      # 2026-12-26: tidak ada core/rootfs dibuild/ditanam.
+      # Local Terminal Native + Root Shell tetap.
       - run: xcodegen generate
       # Resolve eksplisit + cetak Package.resolved ke log. Versi
       # package di project.yml masih float (from:), dan file
@@ -179,7 +70,7 @@ jobs:
             -derivedDataPath build -skipPackagePluginValidation \
             COMPILER_INDEX_STORE_ENABLE=NO \
             CODE_SIGNING_ALLOWED=NO \
-            OTHER_LDFLAGS='$(inherited) -L'"$PWD"'/ish-core/build -lish -lish_emu -lfakefs -lsqlite3' \
+            OTHER_LDFLAGS='$(inherited) -lsqlite3' \
             build
       - name: Package IPA
         run: |
@@ -227,10 +118,8 @@ jobs:
             echo "::warning::Sign entitlement gagal; IPA tetap diterbitkan, Local Terminal akan mode aman."
             cat ldid.log codesign.log 2>/dev/null || true
           fi
-          test -d "$APP/AlpineRootFS/data"
-          test -f "$APP/AlpineRootFS/meta.db"
-          echo "Ukuran app + rootfs Alpine di bundle:"
-          du -sh "$APP" "$APP/AlpineRootFS"
+          echo "Ukuran app di bundle:"
+          du -sh "$APP"
           rm -rf Payload ../MJR-Files.ipa
           mkdir -p Payload
           cp -r "$APP" Payload/
@@ -241,8 +130,6 @@ jobs:
           z = zipfile.ZipFile("../MJR-Files.ipa")
           names = z.namelist()
           assert "Payload/MJRFiles.app/Info.plist" in names, "Info.plist tidak ada di IPA"
-          assert any(n.startswith("Payload/MJRFiles.app/AlpineRootFS/data/") for n in names), "rootfs Alpine tidak ada di IPA"
-          assert "Payload/MJRFiles.app/AlpineRootFS/meta.db" in names, "meta.db Alpine tidak ada di IPA"
           print("IPA ok", len(names), "entri")
           PY
           ls -lh ../MJR-Files.ipa
