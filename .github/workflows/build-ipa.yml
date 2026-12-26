@@ -179,7 +179,7 @@ jobs:
             -derivedDataPath build -skipPackagePluginValidation \
             COMPILER_INDEX_STORE_ENABLE=NO \
             CODE_SIGNING_ALLOWED=NO \
-            OTHER_LDFLAGS='$(inherited) -L$(SRCROOT)/ish-core/build -lish -lish_emu -lfakefs -lsqlite3' \
+            OTHER_LDFLAGS='$(inherited) -L'"$PWD"'/ish-core/build -lish -lish_emu -lfakefs -lsqlite3' \
             build
       - name: Package IPA
         run: |
