@@ -39,7 +39,7 @@ mengendalikannya lewat Chrome DevTools Protocol (CDP).
 - **HAR dan script hasil generate mengandung rahasia**: cookie,
   header `Authorization`, dan `postData` (termasuk kredensial yang
   terkirim form) ikut terekam apa adanya. Di app, rahasia hanya masuk
-  script Python sesudah approval-mu dan diredaksi di chat; file HAR /
+  script Python/PHP sesudah approval-mu dan diredaksi di chat; file HAR /
   script-nya sendiri perlakukan seperti file password, jangan
   dibagikan tanpa redaksi.
 - Kolom password/kartu/OTP **ditolak diisi** server (403), sama
