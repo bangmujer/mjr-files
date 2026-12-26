@@ -1,46 +1,66 @@
-# Agent Desktop (Mac/Windows) via Relay
+# Agent Desktop (Mac/Windows): Langsung + Relay
 
 Fitur v0.3.73: AI chat / app MJR Files bisa berkomunikasi dengan
-terminal Mac dan Windows kamu. Desktop **tidak membuka port masuk**:
-agent kecil di desktop dial keluar (WebSocket) ke relay di VPS, app
-berbicara ke relay lewat HTTP API bertoken, relay meneruskan perintah
-ke agent dan men-stream output balik untuk di-poll app.
+terminal Mac dan Windows kamu, lewat dua mode yang bisa jalan
+sendiri-sendiri atau barengan. Di app modenya dipilih sebagai
+**Relay | Langsung | Otomatis** (Otomatis = coba Langsung dulu,
+jatuh ke Relay kalau direct tidak terjangkau):
+
+- **Langsung (direct, default ON, tanpa VPS)** — agent membuka
+  server HTTP bertoken di desktop, default port **8794**, dan app
+  bicara langsung ke `http://<IP-LAN-atau-Tailscale>:8794`. **VPS
+  tidak dibutuhkan sama sekali** dan mode ini **tetap jalan kalau
+  VPS habis masa/mati** — itu alasan mode ini ada.
+- **Relay (opsional)** — agent dial keluar (WebSocket) ke relay di
+  VPS, app berbicara ke relay lewat HTTP API bertoken, relay
+  meneruskan perintah ke agent dan men-stream output balik untuk
+  di-poll app. Untuk mode ini desktop tidak membuka port masuk.
+  Berguna bila HP dan desktop beda jaringan tanpa Tailscale.
 
 > **Belum ter-deploy = belum jalan.** Dokumen ini tidak menginstall
-> apa pun. Kamu yang menjalankan relay di VPS dan installer di
-> desktop (langkah di bawah), lalu memasukkan URL + app token ke app.
-> Green build bukan bukti; fitur terbukti sesudah tes dari HP ke
-> desktopmu sendiri.
+> apa pun. Kamu yang menjalankan installer di desktop (dan relay di
+> VPS hanya kalau mau mode Relay), lalu memasukkan URL + token ke
+> app. Green build bukan bukti; fitur terbukti sesudah tes dari HP
+> ke desktopmu sendiri.
 
 ## Arsitektur
 
 ```text
-+-------------------+        outbound WSS         +--------------------+
-| Mac / Windows     |  -------------------------> | VPS                |
-| desktop/mjr_agent |   hello / heartbeat         | backend/           |
-| .py (stdlib only) |   chunk / exit / file_result| agent_relay.py     |
-| - shell runner    |  <------------------------- | (stdlib only)      |
-| - file ops (full)|   run / kill / file_*       | - device registry  |
-| - audit.log lokal |                             | - job + chunk store|
-+-------------------+                             +---------+----------+
-                                                            ^  |
-                                              HTTPS +       |  | JSON
-                                              X-MJR-Token   |  v
-                                                  +---------+----------+
-                                                  | MJR Files app      |
-                                                  | (iOS / Android)    |
-                                                  | AI chat tools + UI |
-                                                  +--------------------+
+Mode Langsung (tanpa VPS):
+
++-------------------+   HTTP + X-MJR-Token    +--------------------+
+| Mac / Windows     | <---------------------- | MJR Files app      |
+| desktop/mjr_agent |   LAN / Tailscale       | (iOS / Android)    |
+| .py (stdlib only) |   :8794                 | AI chat tools + UI |
+| - direct HTTP     |                         +--------------------+
+| - shell runner    |
+| - file ops (full) |
+| - audit.log lokal |
++---------+---------+
+          |  (opsional, kalau relay_url diisi)
+          | outbound WSS: hello/heartbeat/chunk/exit/file_result
+          v  run/kill/file_*  ^  HTTPS + X-MJR-Token
++-------------------+         |
+| VPS (opsional)    | <-------+
+| backend/          |
+| agent_relay.py    |
+| - device registry |
+| - job + chunk store|
++-------------------+
 ```
 
-Tiga komponen, tiga file utama, semuanya Python 3.9+ stdlib-only
-(tanpa pip) kecuali app:
+Komponen, semuanya Python 3.9+ stdlib-only (tanpa pip) kecuali app:
 
 | Komponen | File | Jalan di |
 | --- | --- | --- |
-| Agent | `desktop/mjr_agent.py` | Mac / Windows kamu |
-| Relay | `backend/agent_relay.py` | VPS (bind `127.0.0.1:8793`) |
+| Agent | `desktop/mjr_agent.py` | Mac / Windows kamu (direct `:8794` + dial-out relay opsional) |
+| Relay (opsional) | `backend/agent_relay.py` | VPS (bind `127.0.0.1:8793`) |
 | App | iOS/Android MJR Files | HP (HTTP API di bawah) |
+
+Kedua mode memakai inti eksekusi yang sama di agent (satu
+`JobRunner` + fungsi file yang sama); job direct dan job relay tidak
+saling membunuh — putusnya koneksi relay tidak menghentikan job
+yang dimulai lewat Langsung.
 
 Relay dan agent masing-masing membawa implementasi WebSocket RFC 6455
 sendiri (pola yang sama dengan `backend/browser_server.py` v0.3.72),
@@ -48,10 +68,20 @@ jadi tiap sisi tetap satu file mandiri.
 
 ## Keamanan dulu (baca sebelum deploy)
 
-- **App token = kendali terminal.** Siapa pun yang bisa memanggil
-  HTTP API relay + tahu app token bisa menjalankan perintah shell
-  apa pun sebagai user yang menjalankan agent, di semua desktop yang
-  online. Perlakukan app token seperti password SSH.
+- **Token = kendali terminal.** Siapa pun yang bisa memanggil HTTP
+  API relay/direct + tahu tokennya bisa menjalankan perintah shell
+  apa pun sebagai user yang menjalankan agent. Perlakukan token
+  seperti password SSH.
+- **Mode Langsung adalah HTTP polos + token di port 8794.** Pakai
+  hanya di **LAN atau Tailscale**. **Jangan pernah port-forward
+  8794 ke internet publik tanpa TLS di depannya.** Token wajib di
+  semua endpoint direct (termasuk `/health`), dibandingkan
+  constant-time; tanpa/salah token = 401 dan percobaannya tercatat
+  di audit log desktop. Firewall desktop harus mengizinkan koneksi
+  masuk hanya di jaringan privat (macOS: izinkan python3/agent;
+  Windows: izinkan `python.exe` profil Private saja, bukan Public).
+  Untuk akses dari luar rumah pakai Tailscale di desktop + HP dan
+  alamat `100.x.y.z:8794` — tetap tanpa VPS, tanpa port-forward.
 - **Pairing utama satu token** (sesuai teks di app): token hasil
   Generate di app dipasang sebagai `MJR_RELAY_TOKEN` di relay dan
   `MJR_AGENT_TOKEN` di desktop — token yang sama di HP, relay, dan
@@ -79,14 +109,18 @@ jadi tiap sisi tetap satu file mandiri.
      Di dalam tunnel terenkripsi, `ws://`/`http://` bisa diterima.
   3. **SSH tunnel** untuk tes sesaat dari laptop:
      `ssh -L 8793:127.0.0.1:8793 user@vps`.
-- Agent hanya menerima perintah dari relay yang ia dial sendiri;
-  tidak ada listener di desktop sama sekali.
+- Di mode Relay agent hanya menerima perintah dari relay yang ia
+  dial sendiri. Di mode Langsung listener-nya adalah server direct
+  itu sendiri (default `0.0.0.0:8794`, bisa dipersempit lewat
+  `direct_host` ke IP LAN/Tailscale tertentu, atau dimatikan total
+  dengan `direct_enabled: false` / `--no-direct`).
 - Token dibandingkan constant-time, tidak pernah ditulis ke log
   relay/agent/audit. Perintah yang dijalankan tercatat di audit log
   lokal desktop (`~/.mjr-agent/audit.log`, JSON lines, terpotong
   2000 karakter, rotasi 5 MB) — itu catatan pemilik desktop.
-- Mencabut akses: ganti token terkait di relay lalu restart relay.
-  Agent/app dengan token lama langsung ditolak (401).
+- Mencabut akses: ganti `token` di config agent lalu restart agent
+  (mode Langsung langsung menolak token lama, 401); untuk relay,
+  ganti juga token di relay lalu restart relay.
 
 ## Protokol
 
@@ -131,7 +165,38 @@ membatasi hanya izin OS user itu. Tetap berlaku: list maks 1000
 entri, read/write maks 5 MB, write atomik (temp file + replace di
 folder yang sama), audit log lokal.
 
-### WebSocket (agent <-> relay)
+### HTTP API direct (app -> agent, mode Langsung)
+
+Base URL `http://<IP-LAN-atau-Tailscale>:8794`. Semua endpoint wajib
+header `X-MJR-Token: <token config agent>` (Bearer juga diterima),
+termasuk `/health`. Bentuk JSON **sama persis dengan API relay** di
+atas (`ok` selalu ada; field job/chunk/file identik) supaya app
+memakai satu parser untuk kedua mode:
+
+| Method + path | Body / query | Respons (selain `ok`) |
+| --- | --- | --- |
+| `GET /health` | — | `{version, agent_version, mode: "direct", device_id, name, online, direct_port}` |
+| `GET /device` | — | Satu objek device bentuk entri relay `{id, device_id, name, os, os_version, arch, shells: [{id, label}], agent_version, online, last_seen}`, plus alias `device` (objek sama) dan `devices: [objek]` |
+| `POST /run` | `{shell, command, timeout, cwd?}` | `{job_id, device_id, status: "running"}` |
+| `GET /jobs/{id}/chunks?after=N` | `after` + `wait` long-poll 0–10 dtk, semantik sama dengan relay | `{job_id, device_id, status, chunks: [{seq, stream, text}], next_after, done, exit_code, killed, timed_out, truncated, error}` |
+| `POST /jobs/{id}/kill` | — | `{job_id, killed, done, exit_code?}` |
+| `GET /files?path=` | `path` kosong = home | `{device_id, path, entries: [{name, path, is_dir, size, modified}], truncated}` |
+| `GET /file?path=` | — | `{device_id, path, size, content_base64}` |
+| `POST /file` | `{path, content_base64}` | `{device_id, path, size}` |
+
+Alias bentuk relay juga diterima (`GET /devices`,
+`POST /devices/{id}/run`, `GET|POST /devices/{id}/files|file`,
+id harus device ini). Status error meniru relay: 401 token
+salah/kosong, 400 perintah kosong/body rusak, 404 job/endpoint/device
+tidak ada, 403 operasi file ditolak agent (error `"Tipe: pesan"`
+yang sama), 413 body >8 MB. Batas yang sama berlaku: output
+tersimpan maks 4 MB/job dengan penanda truncasi, job selesai
+disimpan maks 1 jam/100 job, file list 1000 entri, read/write 5 MB,
+tanpa batasan folder. Setiap request direct (selain polling chunk/
+health/device yang sukses) dan setiap penolakan auth tercatat di
+audit log desktop dengan IP asal; token tidak pernah tercatat.
+
+### WebSocket (agent <-> relay, mode Relay saja)
 
 Agent connect ke `ws(s)://host/agent` dengan header
 `X-MJR-Token: <agent token>` pada upgrade; token salah = 401 sebelum
@@ -166,7 +231,7 @@ dengan exponential backoff + jitter (maks ~60 dtk) selamanya;
 heartbeat dan `hello` diulang tiap connect, daftar shell dideteksi
 ulang (distro WSL/pwsh yang baru muncul ikut terdaftar).
 
-## Install relay di VPS
+## Install relay di VPS (opsional — hanya untuk mode Relay)
 
 Butuh Python 3.9+ saja:
 
@@ -275,28 +340,44 @@ Mac dan Windows: lihat [../desktop/README.md](../desktop/README.md).
 Ringkasnya `sh desktop/install-macos.sh` (LaunchAgent saat login)
 atau `powershell -ExecutionPolicy Bypass -File
 desktop\install-windows.ps1` (Task Scheduler saat logon). Installer
-menanyakan URL relay (`wss://host/agent`) + **agent token**, menulis
-config `~/.mjr-agent/config.json` (Windows
-`%USERPROFILE%\.mjr-agent\config.json`):
+menanyakan URL relay (`wss://host/agent`, **boleh dikosongkan =
+Langsung saja**) + **token**, menulis config
+`~/.mjr-agent/config.json` (Windows
+`%USERPROFILE%\.mjr-agent\config.json`), direct mode ON:
 
 ```json
 {
   "relay_url": "wss://relay.example.com/agent",
-  "token": "<agent token>",
+  "token": "<token>",
   "name": "MacBook Mujer",
-  "device_id": "dev-xxxxxxxxxxxx"
+  "device_id": "dev-xxxxxxxxxxxx",
+  "direct_enabled": true,
+  "direct_port": 8794,
+  "direct_host": "0.0.0.0"
 }
 ```
+
+`relay_url` opsional: tanpa kunci itu agent direct-only, tidak dial
+keluar dan tidak error. `direct_enabled` default `true` (termasuk
+config lama), `direct_port` default `8794`, `direct_host` default
+`0.0.0.0`. Saat start agent mencetak URL direct yang bisa dijangkau
+(localhost, IP LAN, IP Tailscale 100.x kalau ada) ke log. Firewall:
+macOS izinkan koneksi masuk python3/agent di jaringan privat;
+Windows izinkan `python.exe` profil Private saja.
 
 Tidak ada pengaturan folder yang ditanyakan installer/`--init`:
 aksesnya penuh setingkat user desktop. Kunci lama `allowed_roots`
 di config (atau env `MJR_AGENT_ROOTS`) deprecated dan diabaikan,
 tidak membatasi apa pun.
 Override environment: `MJR_AGENT_RELAY`, `MJR_AGENT_TOKEN`,
-`MJR_AGENT_NAME`.
-`python3 mjr_agent.py --check` mencetak info perangkat + shell tanpa
-token; `--init` menulis config dari `--relay/--name` +
-`MJR_AGENT_TOKEN` di environment (token tidak masuk shell history).
+`MJR_AGENT_NAME`, `MJR_AGENT_DIRECT` (`1`/`0`),
+`MJR_AGENT_DIRECT_PORT`, `MJR_AGENT_DIRECT_HOST`. Flag:
+`--direct`/`--no-direct`, `--direct-port`, `--direct-host`,
+`--relay ""` untuk direct-only.
+`python3 mjr_agent.py --check` mencetak info perangkat + shell +
+URL direct tanpa token; `--init` menulis config dari
+`--relay/--name/--direct*` + `MJR_AGENT_TOKEN` di environment
+(relay boleh kosong; token tidak masuk shell history).
 
 Deteksi shell: Mac `zsh`/`bash`/`sh` yang ada di PATH (dijalankan
 sebagai login shell `-lc` untuk zsh/bash agar PATH profil berlaku);
@@ -304,6 +385,25 @@ Windows `powershell`/`pwsh`/`cmd` + distro WSL dari `wsl -l -q`
 (id `wsl:<Distro>`, dijalankan `wsl -d <Distro> -- bash -lc ...`).
 
 ## Pairing langkah demi langkah
+
+### Langsung saja (tanpa VPS)
+
+1. Install agent di desktop, kosongkan URL relay, isi token acak
+   panjang. Izinkan firewall jaringan privat (lihat di atas).
+2. Cek log agent: URL direct tercetak, mis.
+   `http://192.168.1.10:8794 (LAN)` dan/atau
+   `http://100.x.y.z:8794 (Tailscale)`.
+3. Tes dari desktop: `curl -H "X-MJR-Token: <token>"
+   http://127.0.0.1:8794/device` harus membalas `ok: true` + device
+   ini; tanpa header token harus 401.
+4. Di app pilih mode **Langsung** (atau **Otomatis**), isi URL LAN/
+   Tailscale + token yang sama, jalankan perintah tes (`echo halo`
+   / `whoami`), tes file list/baca/tulis, dan cek audit log.
+5. Tes negatif: token salah = 401; matikan agent = app melaporkan
+   direct tidak terjangkau apa adanya (di mode Otomatis baru jatuh
+   ke Relay bila relay terkonfigurasi).
+
+### Relay (opsional)
 
 1. Jalankan relay di VPS dengan dua token; pasang TLS/tunnel.
 2. Tes relay dari VPS sendiri:
@@ -337,15 +437,24 @@ Windows `powershell`/`pwsh`/`cmd` + distro WSL dari `wsl -l -q`
 - Kill: POSIX membunuh process group (SIGTERM, SIGKILL sesudah
   timeout); Windows `taskkill /T /F` menelusuri pohon proses —
   bukan Job Object, cucu proses yang sudah reparent bisa lolos.
-- Output disimpan relay maks 4 MB/job (lihat truncasi di atas);
-  file read/write maks 5 MB — ini untuk file config/script, bukan
-  transfer file besar (itu tugas fitur file MJR Files yang lain).
+- Output disimpan maks 4 MB/job di relay maupun agent direct
+  (lihat truncasi di atas); file read/write maks 5 MB — ini untuk
+  file config/script, bukan transfer file besar (itu tugas fitur
+  file MJR Files yang lain).
+- Mode Langsung butuh HP bisa menjangkau desktop: satu LAN yang
+  sama (isolasi AP/client di sebagian WiFi bisa memblokir) atau
+  Tailscale aktif di kedua sisi. IP LAN desktop bisa berubah
+  (DHCP) — reservasi IP di router atau pakai alamat Tailscale yang
+  stabil. Direct adalah HTTP polos + token: LAN/Tailscale saja,
+  jangan port-forward publik tanpa TLS.
 - Relay satu proses, state di memori, tanpa database/HA. Cukup untuk
   pemakaian pribadi satu user; bukan layanan multi-tenant.
 - Agent Windows jalan di sesi logon user (Task Scheduler), bukan
   service: logout = offline. Mac LaunchAgent sama: per-user, saat
   login. Keduanya disengaja agar perintah berjalan dengan hak user
   normal, bukan root/SYSTEM.
-- Enkripsi ujung-ke-ujung tidak ada di luar TLS ke relay: relay
-  melihat perintah dan output apa adanya. Relay harus mesinmu
-  sendiri.
+- Enkripsi ujung-ke-ujung tidak ada di luar TLS ke relay / tunnel
+  Tailscale: relay (bila dipakai) melihat perintah dan output apa
+  adanya, dan di LAN polos siapa pun yang menyadap jaringan bisa
+  melihat token + output mode Langsung. Relay harus mesinmu
+  sendiri; untuk LAN yang tidak kamu percaya, pakai Tailscale.
