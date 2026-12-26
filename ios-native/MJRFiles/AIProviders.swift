@@ -235,6 +235,183 @@ func aiToolDefinitions() -> [[String: Any]] {
         [
             "type": "function",
             "function": [
+                "name": "browser_open",
+                "description": "Buka URL di browser gabungan (mode Lokal di HP atau Remote VPS sesuai pengaturan Browser; argumen mode lokal/remote menimpa). Membuka tab baru dan mengembalikan judul+URL+teks halaman.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "url": ["type": "string"],
+                        "mode": ["type": "string", "enum": ["lokal", "remote"]],
+                    ],
+                    "required": ["url"],
+                ],
+            ],
+        ],
+        [
+            "type": "function",
+            "function": [
+                "name": "browser_list_tabs",
+                "description": "Daftar tab browser (lokal/remote) beserta id, judul, URL, tab aktif.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "mode": ["type": "string", "enum": ["lokal", "remote"]],
+                    ],
+                ],
+            ],
+        ],
+        [
+            "type": "function",
+            "function": [
+                "name": "browser_close_tab",
+                "description": "Tutup tab browser berdasarkan tab_id (kosong = tab aktif).",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "tab_id": ["type": "string"],
+                        "mode": ["type": "string", "enum": ["lokal", "remote"]],
+                    ],
+                ],
+            ],
+        ],
+        [
+            "type": "function",
+            "function": [
+                "name": "browser_click",
+                "description": "Klik elemen di tab aktif: text label tombol/link atau selector CSS (remote juga x/y). Elemen disorot dulu di mode lokal. Tanpa login otomatis/captcha.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "text": ["type": "string"],
+                        "selector": ["type": "string"],
+                        "tab_id": ["type": "string"],
+                        "mode": ["type": "string", "enum": ["lokal", "remote"]],
+                    ],
+                ],
+            ],
+        ],
+        [
+            "type": "function",
+            "function": [
+                "name": "browser_type",
+                "description": "Isi field teks berdasarkan selector CSS + value. Field password/kartu/OTP DITOLAK; jangan masukkan kredensial.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "selector": ["type": "string"],
+                        "value": ["type": "string"],
+                        "text": ["type": "string"],
+                        "tab_id": ["type": "string"],
+                        "mode": ["type": "string", "enum": ["lokal", "remote"]],
+                    ],
+                    "required": ["selector"],
+                ],
+            ],
+        ],
+        [
+            "type": "function",
+            "function": [
+                "name": "browser_scroll",
+                "description": "Scroll halaman direction down/up sebesar amount px.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "direction": ["type": "string", "enum": ["down", "up"]],
+                        "amount": ["type": "integer"],
+                        "tab_id": ["type": "string"],
+                        "mode": ["type": "string", "enum": ["lokal", "remote"]],
+                    ],
+                ],
+            ],
+        ],
+        [
+            "type": "function",
+            "function": [
+                "name": "browser_extract",
+                "description": "Ambil judul, URL, teks bersih, link, dan kontrol tab aktif.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "tab_id": ["type": "string"],
+                        "mode": ["type": "string", "enum": ["lokal", "remote"]],
+                    ],
+                ],
+            ],
+        ],
+        [
+            "type": "function",
+            "function": [
+                "name": "browser_screenshot",
+                "description": "Screenshot tab aktif, disimpan PNG ke Documents/MJR Files/AI; hasil tool hanya path+ukuran.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "name": ["type": "string"],
+                        "tab_id": ["type": "string"],
+                        "mode": ["type": "string", "enum": ["lokal", "remote"]],
+                    ],
+                ],
+            ],
+        ],
+        [
+            "type": "function",
+            "function": [
+                "name": "browser_har_start",
+                "description": "Mulai rekam HAR (lokal: hook fetch/XHR+navigasi WebKit, subresource/Cookie asli tidak tertangkap; remote: HAR Chromium VPS).",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "mode": ["type": "string", "enum": ["lokal", "remote"]],
+                    ],
+                ],
+            ],
+        ],
+        [
+            "type": "function",
+            "function": [
+                "name": "browser_har_stop",
+                "description": "Berhenti rekam HAR dan laporkan jumlah entri.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "mode": ["type": "string", "enum": ["lokal", "remote"]],
+                    ],
+                ],
+            ],
+        ],
+        [
+            "type": "function",
+            "function": [
+                "name": "browser_har_export",
+                "description": "Ekspor entri HAR terekam sebagai file .har 1.2 ke Documents/MJR Files/AI. filter: all/xhr-fetch/successful.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "name": ["type": "string"],
+                        "filter": ["type": "string", "enum": ["all", "xhr-fetch", "successful"]],
+                        "mode": ["type": "string", "enum": ["lokal", "remote"]],
+                    ],
+                ],
+            ],
+        ],
+        [
+            "type": "function",
+            "function": [
+                "name": "browser_make_python_script",
+                "description": "Buat script Python requests dari entri HAR terekam, simpan ke menu Script (kind python, tidak auto-run) + file .py. filter: all/xhr-fetch/successful. PERINGATAN: script memuat header/cookie asli rekaman; hasil tool tidak memuat nilai rahasia.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "name": ["type": "string"],
+                        "filter": ["type": "string", "enum": ["all", "xhr-fetch", "successful"]],
+                        "mode": ["type": "string", "enum": ["lokal", "remote"]],
+                    ],
+                ],
+            ],
+        ],
+        [
+            "type": "function",
+            "function": [
                 "name": "cpanel_action",
                 "description": "Panggil cPanel UAPI di profil "
                     + "cPanel target: module+function+params. "

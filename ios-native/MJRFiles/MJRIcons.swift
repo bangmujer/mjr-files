@@ -486,7 +486,18 @@ func mjrToolIconSpec(_ toolName: String)
     case "run_script": return ("terminal", MJRAccent.darkGreen)
     case "web_search": return ("magnifyingglass", MJRAccent.blue)
     case "web_fetch": return ("globe", MJRAccent.cyan)
-    case "browser_action": return ("safari", MJRAccent.blue)
+    case "browser_action", "browser_open", "browser_list_tabs",
+         "browser_close_tab", "browser_click", "browser_type",
+         "browser_scroll", "browser_extract":
+        return ("safari", MJRAccent.blue)
+    case "browser_screenshot":
+        return ("camera.viewfinder", MJRAccent.cyan)
+    case "browser_har_start", "browser_har_stop",
+         "browser_har_export":
+        return ("record.circle", MJRAccent.red)
+    case "browser_make_python_script":
+        return ("chevron.left.forwardslash.chevron.right",
+                MJRAccent.yellow)
     case "cpanel_action":
         return ("rectangle.3.group", MJRAccent.teal)
     case "directadmin_action":

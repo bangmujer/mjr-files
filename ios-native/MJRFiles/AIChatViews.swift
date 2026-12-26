@@ -289,6 +289,8 @@ struct AISession: Identifiable, Codable, Equatable {
     var updatedAt: Double? = nil
     // Target run_script chat ini: nil = server (sesi lama /
     // belum pernah memilih lokal), "native" = Local Native,
+    // "none" = Tanpa Target (Chat Saja: tanpa server/shell,
+    // browser/web/save tetap jalan),
     // Nilai lokal lain dari versi lama = target sudah
     // tidak tersedia, user wajib memilih target lagi.
     // Persisten per chat; memilih
@@ -548,6 +550,20 @@ enum AIStore {
                 defaults.removeObject(
                     forKey: "ai_multi_agent_template_v1")
             }
+        }
+    }
+    // Pilihan target terakhir user untuk chat baru:
+    // "none" (Tanpa Target) | "native" | "server".
+    // Kosong = belum pernah memilih (ikuti chat saat ini).
+    // Chat lama tetap targetnya sendiri, tidak diubah ini.
+    static var lastTargetChoice: String {
+        get {
+            defaults.string(forKey: "ai_last_target_choice_v1")
+                ?? ""
+        }
+        set {
+            defaults.set(newValue,
+                         forKey: "ai_last_target_choice_v1")
         }
     }
     static var baseURL: String {
@@ -1316,18 +1332,24 @@ final class AIChatEngine: ObservableObject {
         aiLocalTargetName(session.localTarget)
     }
     var isLocalTarget: Bool { localTargetName != nil }
+    // Tanpa Target (Chat Saja): bukan server, bukan lokal.
+    // run_script + panel wajib error jujur, tidak reroute.
+    var isNoTarget: Bool { session.localTarget == "none" }
     // Target lokal tersimpan dari versi lama yang sudah
     // dihapus: bukan server, bukan Local Native. Semua
     // jalur wajib berhenti dan meminta user memilih lagi.
     var hasLegacyLocalTarget: Bool {
         session.localTarget != nil
             && session.localTarget != "native"
+            && session.localTarget != "none"
     }
 
     // Label environment run_script saat ini untuk kartu +
     // approval + checkpoint.
     func environmentLabel(server: HostProfile?) -> String {
         switch session.localTarget {
+        case "none":
+            return "Tanpa Target"
         case "native":
             return aiRootEnabled
                 ? "Local Native · ROOT" : "Local Native"
@@ -1346,6 +1368,7 @@ final class AIChatEngine: ObservableObject {
             aiRootEnabled = false
         }
         session.localTarget = target
+        AIStore.lastTargetChoice = target ?? "server"
         persist()
     }
 
@@ -1354,6 +1377,7 @@ final class AIChatEngine: ObservableObject {
     func setServerTarget(_ profile: HostProfile) {
         aiRootEnabled = false
         session.localTarget = nil
+        AIStore.lastTargetChoice = "server"
         session.serverId = profile.id
         session.serverName = profile.name
         persist()
@@ -1677,6 +1701,7 @@ final class AIChatEngine: ObservableObject {
     func stop() {
         task?.cancel()
         AIBrowserSession.shared.cancel()
+        BrowserStore.shared.requestAIStop()
         resolveApproval(false)
         resolveRerun(false)
         if var cp = session.checkpoint {
@@ -1809,6 +1834,9 @@ final class AIChatEngine: ObservableObject {
                 + "user memilih Local Native atau server "
                 + "dari chip target di bawah composer."
         }
+        if isNoTarget {
+            return noTargetSystemPrompt()
+        }
         if isLocalTarget {
             return localSystemPrompt()
         }
@@ -1828,7 +1856,16 @@ final class AIChatEngine: ObservableObject {
         linknya), dan browser_action (navigasi sesi browser yang \
         sama: open/click/type/scroll/back/extract untuk halaman \
         JS/SPA langkah demi langkah) yang dijalankan dari HP untuk \
-        info terkini, dokumentasi, atau halaman web. Batas browser: \
+        info terkini, dokumentasi, atau halaman web. Browser \
+        gabungan juga punya browser_open/list_tabs/close_tab/ \
+        click/type/scroll/extract/screenshot (mode Lokal di HP \
+        atau Remote VPS Chromium sesuai pengaturan Browser, \
+        argumen mode lokal/remote menimpa) plus perekam HAR: \
+        browser_har_start, browser_har_stop, browser_har_export, \
+        dan browser_make_python_script untuk mengubah rekaman \
+        HAR jadi script Python requests di menu Script (script \
+        memuat header/cookie asli rekaman, peringatkan user \
+        jangan membagikannya). Batas browser: \
         tidak ada login otomatis, captcha/OTP harus diselesaikan \
         user sendiri, dan jangan pernah memasukkan kredensial, \
         password, atau kode OTP ke halaman web. Bila target server \
@@ -1870,6 +1907,56 @@ final class AIChatEngine: ObservableObject {
         if planMode {
             text += "\n\nMode Plan: susun rencana langkah saja, "
                 + "jangan menjalankan alat apa pun."
+        }
+        return text
+    }
+
+    // System prompt Tanpa Target: chat umum, tanpa
+    // server/shell sama sekali. run_script + panel akan
+    // error jujur bila tetap dipanggil; browser/web/save
+    // tetap jalan penuh.
+    private func noTargetSystemPrompt() -> String {
+        var text = "Kamu asisten umum di aplikasi MJR Files. "
+            + "Chat ini Tanpa Target (Chat Saja): tidak ada "
+            + "server target dan tidak ada shell lokal. "
+            + "JANGAN memakai run_script dan JANGAN memakai "
+            + "alat panel (cpanel/directadmin/plesk/"
+            + "cloudflare) — alat itu akan ditolak dengan "
+            + "error, dan tidak dialihkan ke target lain. "
+            + "Yang tetap bisa kamu pakai: browser gabungan "
+            + "browser_open/list_tabs/close_tab/click/type/"
+            + "scroll/extract/screenshot (mode Lokal di HP "
+            + "atau Remote VPS), perekam HAR "
+            + "browser_har_start/browser_har_stop/"
+            + "browser_har_export/"
+            + "browser_make_python_script (mengubah rekaman "
+            + "HAR jadi script Python requests di menu "
+            + "Script; script memuat header/cookie asli "
+            + "rekaman, peringatkan user jangan "
+            + "membagikannya), web_search, web_fetch, "
+            + "save_file ke Files di HP (folder MJR "
+            + "Files/AI), dan save_script ke menu Script "
+            + "(tidak auto-run). Batas browser: tidak ada "
+            + "login otomatis, captcha/OTP diselesaikan user "
+            + "sendiri, jangan pernah memasukkan kredensial, "
+            + "password, kartu, atau kode OTP. Lampiran user "
+            + "ada di Documents/MJR Files/AI/attachments/. "
+            + "Jawab dalam bahasa yang dipakai user, ringkas "
+            + "dan jelas. Jangan menulis reasoning/monolog "
+            + "internal di jawaban akhir."
+        if AIStore.frugalCommands {
+            text += "\n\nHemat token: batasi output tool, "
+                + "hindari dump halaman/log utuh."
+        }
+        let active = activeSkills
+        if !active.isEmpty {
+            text += "\n\nSkills aktif:\n" + active
+                .map { "- \($0.name): \($0.instruction)" }
+                .joined(separator: "\n")
+        }
+        if planMode {
+            text += "\n\nMode Plan: susun rencana langkah "
+                + "saja, jangan menjalankan alat apa pun."
         }
         return text
     }
@@ -1919,7 +2006,15 @@ final class AIChatEngine: ObservableObject {
             + "MJR Files/AI), alat save_script untuk menyimpan "
             + "script ke menu Script app (tidak auto-run), "
             + "plus alat browser web_search/web_fetch/"
-            + "browser_action dari HP untuk info terkini. "
+            + "browser_action dan browser gabungan "
+            + "browser_open/list_tabs/close_tab/click/type/"
+            + "scroll/extract/screenshot (Lokal/Remote VPS) "
+            + "plus perekam HAR browser_har_start/"
+            + "browser_har_stop/browser_har_export/"
+            + "browser_make_python_script (HAR jadi script "
+            + "Python requests di menu Script; script memuat "
+            + "header/cookie asli, jangan dibagikan) dari HP "
+            + "untuk info terkini. "
             + "Alat panel server (cpanel/directadmin/plesk/"
             + "cloudflare) TIDAK jalan di target lokal. Pakai "
             + "alat untuk memeriksa dan mengerjakan "
@@ -1962,14 +2057,15 @@ final class AIChatEngine: ObservableObject {
         // Target lokal: server diabaikan untuk run_script,
         // pilihan server lama disimpan apa adanya supaya
         // kembali ke server memulihkannya.
-        if !isLocalTarget && !hasLegacyLocalTarget {
+        if !isLocalTarget && !isNoTarget
+            && !hasLegacyLocalTarget {
             session.serverId = server?.id ?? ""
             session.serverName = server?.name ?? ""
         }
         session.model = AIStore.model
         var display = text
         if !attachments.isEmpty {
-            display += isLocalTarget
+            display += isLocalTarget || isNoTarget
                 ? "\n\nLampiran lokal:"
                 : "\n\nLampiran di AI workdir:"
             for att in attachments {
@@ -2016,6 +2112,15 @@ final class AIChatEngine: ObservableObject {
             let action = (args["action"] as? String) ?? ""
             return !["open", "scroll", "back", "extract"]
                 .contains(action)
+        case "browser_open", "browser_list_tabs",
+             "browser_scroll", "browser_extract",
+             "browser_screenshot":
+            return false
+        case "browser_close_tab", "browser_click",
+             "browser_type", "browser_har_start",
+             "browser_har_stop", "browser_har_export",
+             "browser_make_python_script":
+            return true
         case "cloudflare_action", "plesk_action":
             return ((args["method"] as? String) ?? "GET")
                 .uppercased() != "GET"
@@ -2041,6 +2146,14 @@ final class AIChatEngine: ObservableObject {
             return (args["url"] as? String) ?? ""
         case "browser_action":
             return aiBrowserActionDetail(args)
+        case "browser_open", "browser_list_tabs",
+             "browser_close_tab", "browser_click",
+             "browser_type", "browser_scroll",
+             "browser_extract", "browser_screenshot",
+             "browser_har_start", "browser_har_stop",
+             "browser_har_export",
+             "browser_make_python_script":
+            return browserToolDetail(tool: tool, args: args)
         case "cpanel_action", "directadmin_action",
              "plesk_action", "cloudflare_action":
             return aiPanelActionDetail(tool, args)
@@ -2751,6 +2864,12 @@ final class AIChatEngine: ObservableObject {
 
     private func plannerTargetText(server: HostProfile?)
         -> String {
+        if isNoTarget {
+            return "Tanpa Target (Chat Saja): tidak ada "
+                + "server/shell, run_script dan panel "
+                + "ditolak. Eksekutor hanya punya browser/"
+                + "web/save_file/save_script. "
+        }
         guard let name = localTargetName else {
             if hasLegacyLocalTarget {
                 return "Target lokal lama sudah tidak "
@@ -2777,7 +2896,10 @@ final class AIChatEngine: ObservableObject {
             + "rencana langkah bernomor yang ringkas (maks 8 "
             + "langkah) untuk Eksekutor yang punya tool "
             + "run_script, save_file, save_script, web_search, "
-            + "web_fetch, browser_action, dan aksi panel "
+            + "web_fetch, browser_action, browser gabungan "
+            + "(browser_open/click/type/scroll/extract/"
+            + "screenshot + HAR browser_har_start/stop/"
+            + "export/make_python_script), dan aksi panel "
             + "(cpanel/directadmin/plesk/cloudflare). Kamu tidak "
             + "punya tool dan tidak mengeksekusi apa pun: jangan "
             + "klaim sudah menjalankan/memeriksa sesuatu. Sebut "
@@ -3414,6 +3536,14 @@ final class AIChatEngine: ObservableObject {
     }
 
     private func requireServerTarget(_ tool: String) throws {
+        if isNoTarget {
+            throw RemoteError.message(
+                "Alat \(tool) hanya untuk target server; "
+                + "chat ini Tanpa Target (Chat Saja). "
+                + "Tidak dialihkan ke target lain — pilih "
+                + "server dari chip composer bila mau "
+                + "mengelola panel.")
+        }
         if let name = localTargetName {
             throw RemoteError.message(
                 "Alat \(tool) hanya untuk target server; "
@@ -3439,6 +3569,13 @@ final class AIChatEngine: ObservableObject {
         script: String, server: HostProfile?,
         originEnvironment: String?) async throws -> ScriptCapture {
         if let origin = originEnvironment, !origin.isEmpty {
+            if origin == "Tanpa Target" {
+                throw RemoteError.message(
+                    "Chat ini Tanpa Target (Chat Saja): "
+                    + "run_script tidak jalan dan tidak "
+                    + "dialihkan ke server/lokal. Pilih "
+                    + "target dari chip composer dulu.")
+            }
             if origin.hasPrefix("Local ")
                 && !origin.hasPrefix("Local Native") {
                 throw RemoteError.message(
@@ -3486,6 +3623,12 @@ final class AIChatEngine: ObservableObject {
                 environment: server.name)
         }
         switch session.localTarget {
+        case "none":
+            throw RemoteError.message(
+                "Chat ini Tanpa Target (Chat Saja): "
+                + "run_script tidak jalan dan tidak "
+                + "dialihkan ke server/lokal. Pilih target "
+                + "dari chip composer dulu.")
         case "native":
             let result = try await AILocalRunner.runNative(
                 script: script, root: aiRootEnabled)
@@ -3549,8 +3692,8 @@ final class AIChatEngine: ObservableObject {
             pendingApproval = AIPendingApproval(
                 tool: tool, script: script,
                 serverName: tool.hasPrefix("web_")
-                        || tool == "browser_action"
-                    ? "Browser (dari HP)"
+                        || tool.hasPrefix("browser_")
+                    ? "Browser (Lokal/Remote VPS)"
                     : tool == "save_file" ? "Files (di HP)"
                     : tool == "save_script" ? "Menu Script"
                     : tool == "run_script"
@@ -3585,9 +3728,15 @@ final class AIChatEngine: ObservableObject {
             case "web_fetch":
                 item.output = try await aiWebFetch(script)
                 item.state = "done"
-            case "browser_action":
-                item.output = try await AIBrowserSession.shared
-                    .perform(args)
+            case "browser_action", "browser_open",
+                 "browser_list_tabs", "browser_close_tab",
+                 "browser_click", "browser_type",
+                 "browser_scroll", "browser_extract",
+                 "browser_screenshot", "browser_har_start",
+                 "browser_har_stop", "browser_har_export",
+                 "browser_make_python_script":
+                item.output = try await browserToolPerform(
+                    tool: tool, args: args)
                 item.state = "done"
             case "cpanel_action":
                 try requireServerTarget(tool)
@@ -4454,6 +4603,7 @@ struct AIChatView: View {
     @State var showModelSettings = false
     @State var showChatSettings = false
     @State var showSkills = false
+    @State var showBrowser = false
     @State var showUsage = false
     @State var modelName: String = AIStore.model
     @State var attachments: [AIAttachment] = []
@@ -4501,11 +4651,13 @@ struct AIChatView: View {
         if engine.hasLegacyLocalTarget {
             return "Pilih target lagi"
         }
+        if engine.isNoTarget { return "Tanpa Target" }
         return engine.localTargetName
             ?? server?.name ?? "Belum ada server"
     }
     private var targetIcon: String {
         switch engine.session.localTarget {
+        case "none": return "text.bubble"
         case "native": return "iphone"
         default: return "server.rack"
         }
@@ -4540,6 +4692,13 @@ struct AIChatView: View {
     // closure Menu tidak kompleks.
     @ViewBuilder
     private var targetMenuItems: some View {
+        Button {
+            engine.setLocalTarget("none")
+        } label: {
+            Label("Tanpa Target (Chat Saja)",
+                  systemImage: engine.session.localTarget
+                      == "none" ? "checkmark" : "text.bubble")
+        }
         Button {
             engine.setLocalTarget("native")
         } label: {
@@ -4734,6 +4893,9 @@ struct AIChatView: View {
                     ?? AIStore.skills.filter { $0.enabled }.map { $0.id },
                 onActiveChange: { engine.setSkillIds($0) })
         }
+        .sheet(isPresented: $showBrowser) {
+            BrowserSheetView()
+        }
         .sheet(isPresented: $showUsage) {
             AIUsageView(usage: engine.usage, all: engine.allUsage)
                 .presentationDetents([.medium])
@@ -4753,7 +4915,8 @@ struct AIChatView: View {
                 ? "Search the web?"
                 : engine.pendingApproval?.tool == "web_fetch"
                     ? "Fetch this URL?"
-                    : engine.pendingApproval?.tool == "browser_action"
+                    : engine.pendingApproval?.tool
+                            .hasPrefix("browser_") == true
                         ? "Browser action?"
                         : engine.pendingApproval?.tool == "cpanel_action"
                         ? "cPanel action?"
@@ -4792,13 +4955,19 @@ struct AIChatView: View {
             }
         } message: { pending in
             Text(pending.tool.hasPrefix("web_")
-                    || pending.tool == "browser_action"
-                 ? "\(pending.script)\n\nDijalankan dari HP langsung, "
-                   + "tanpa API key dan tanpa kredensial server."
-                   + (pending.tool == "browser_action"
+                    || pending.tool.hasPrefix("browser_")
+                 ? "\(pending.script)\n\nBrowser Lokal di HP "
+                   + "atau Remote VPS sesuai mode Browser, "
+                   + "tanpa kredensial server."
+                   + (pending.tool.hasPrefix("browser_")
                       ? " Tanpa login otomatis; captcha/OTP "
                         + "diselesaikan user, jangan masukkan "
                         + "kredensial."
+                        + (pending.tool
+                            == "browser_make_python_script"
+                           ? " Script hasil memuat header/"
+                             + "cookie asli rekaman HAR."
+                           : "")
                       : "")
                  : "\(pending.serverName)\n\n\(pending.script)")
         }
@@ -4918,7 +5087,9 @@ struct AIChatView: View {
                     .minimumScaleFactor(0.85)
                 HStack(spacing: 4) {
                     Circle().fill(aiRootActive
-                                  ? Color.red : Color.green)
+                                  ? Color.red
+                                  : engine.isNoTarget
+                                      ? Color.gray : Color.green)
                         .frame(width: 7, height: 7)
                     Text(targetName)
                         .font(.caption)
@@ -5039,14 +5210,23 @@ struct AIChatView: View {
         engine.stop()
         // Chat baru mengikuti Multi Agent terakhir yang
         // diatur (toggle + peran); belum pernah diatur = OFF.
-        // Chat baru mengikuti target saat ini (server atau
-        // lokal); AI Root tetap reset OFF di loadSession.
+        // Chat baru mengikuti pilihan target terakhir user
+        // (Tanpa Target/Local Native/server, persisten);
+        // belum pernah memilih = target chat saat ini.
+        // Chat lama tetap targetnya sendiri. AI Root
+        // tetap reset OFF di loadSession.
+        let lastChoice = AIStore.lastTargetChoice
+        let newTarget: String? =
+            lastChoice == "none" ? "none"
+            : lastChoice == "native" ? "native"
+            : lastChoice == "server" ? nil
+            : engine.session.localTarget
         engine.loadSession(AISession(
             serverId: server?.id ?? "",
             serverName: server?.name ?? "",
             model: AIStore.model,
             multiAgent: AIStore.multiAgentTemplate,
-            localTarget: engine.session.localTarget))
+            localTarget: newTarget))
     }
 
     private var lastAssistantIndex: Int? {
@@ -5123,6 +5303,10 @@ struct AIChatView: View {
                 + "di bawah composer."
         }
         switch engine.session.localTarget {
+        case "none":
+            return "Chat saja tanpa target — AI bisa "
+                + "memakai browser, web, dan menyimpan "
+                + "file/script, tanpa server atau shell."
         case "native":
             return "Tanya apa saja tentang HP ini — AI bisa "
                 + "menjalankan perintah Local Native (shell "
@@ -5580,6 +5764,11 @@ struct AIChatView: View {
                         chipLabel("Plan", icon: "list.bullet.indent",
                                   active: engine.planMode)
                     }
+                    Button { showBrowser = true } label: {
+                        chipLabel("Browser", icon: "safari")
+                    }
+                    .accessibilityLabel(
+                        "Buka browser Lokal/Remote VPS")
                     Button { showSkills = true } label: {
                         chipLabel(
                             engine.activeSkills.isEmpty
@@ -5734,7 +5923,7 @@ struct AIChatView: View {
             engine.send(text, server: server)
             return
         }
-        if engine.isLocalTarget {
+        if engine.isLocalTarget || engine.isNoTarget {
             submitLocalAttachments(text: text)
             return
         }
@@ -6914,7 +7103,16 @@ struct AIToolCard: View {
         switch toolName {
         case "web_search": return "Browser"
         case "web_fetch": return "Fetch URL"
-        case "browser_action": return "Browser"
+        case "browser_action", "browser_open",
+             "browser_list_tabs", "browser_close_tab",
+             "browser_click", "browser_type",
+             "browser_scroll", "browser_extract":
+            return "Browser"
+        case "browser_screenshot": return "Screenshot"
+        case "browser_har_start", "browser_har_stop",
+             "browser_har_export": return "HAR"
+        case "browser_make_python_script":
+            return "HAR ke Python"
         case "cpanel_action": return "cPanel"
         case "directadmin_action": return "DirectAdmin"
         case "plesk_action": return "Plesk"
@@ -6931,7 +7129,14 @@ struct AIToolCard: View {
         switch toolName {
         case "web_search": return "Query"
         case "web_fetch": return "URL"
-        case "browser_action", "cpanel_action", "directadmin_action",
+        case "browser_action", "browser_open",
+             "browser_list_tabs", "browser_close_tab",
+             "browser_click", "browser_type",
+             "browser_scroll", "browser_extract",
+             "browser_screenshot", "browser_har_start",
+             "browser_har_stop", "browser_har_export",
+             "browser_make_python_script",
+             "cpanel_action", "directadmin_action",
              "plesk_action", "cloudflare_action": return "Aksi"
         case "save_file": return "File"
         case "save_script": return "Script"
@@ -7233,6 +7438,8 @@ struct AIHistorySidebar: View {
                         .contains(needle)
                     || (aiLocalTargetName(session.localTarget)
                         ?? "").lowercased().contains(needle)
+                    || (session.localTarget == "none"
+                        && "tanpa target".contains(needle))
             }
         // Disematkan di atas dalam grupnya, lalu aktivitas
         // terakhir.
@@ -7881,7 +8088,7 @@ struct AIChatSettingsView: View {
                          ? "AI menjalankan perintah tanpa bertanya. "
                            + "Hati-hati: aksesnya root di server target."
                          : "Setiap alat (run_script, web_search, "
-                           + "web_fetch, browser_action, cpanel_action, "
+                           + "web_fetch, browser_*, cpanel_action, "
                            + "directadmin_action, plesk_action, "
                            + "cloudflare_action) muncul kartu "
                            + "persetujuan. "

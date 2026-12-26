@@ -8,7 +8,7 @@ import SwiftUI
 // fiturnya tidak ada di sini.
 enum AppDestination: String, CaseIterable, Identifiable {
     case metrics, terminal, sftp, container, server, forward, script,
-         aiChat,
+         aiChat, browser,
          privateKey, update, settings
 
     var id: String { rawValue }
@@ -23,6 +23,7 @@ enum AppDestination: String, CaseIterable, Identifiable {
         case .forward: return "Forward"
         case .script: return "Script"
         case .aiChat: return "AI Chat"
+        case .browser: return "Browser"
         case .privateKey: return "Private Key"
         case .update: return "Pembaruan"
         case .settings: return "Settings"
@@ -39,6 +40,7 @@ enum AppDestination: String, CaseIterable, Identifiable {
         case .forward: return "Local, SOCKS5, dan Remote tunnel SSH"
         case .script: return "Script & Group, jalankan ke banyak server"
         case .aiChat: return "Asisten AI dengan akses SFTP/Backend"
+        case .browser: return "Browser lokal/Remote VPS, HAR ke Python"
         case .privateKey: return "SSH keys, fingerprint, add to servers"
         case .update: return "Cek rilis terbaru dari GitHub"
         case .settings: return "Terminal, SFTP, Metrics, tab, tema"
@@ -57,6 +59,7 @@ enum AppDestination: String, CaseIterable, Identifiable {
         case .forward: return "arrow.left.arrow.right"
         case .script: return "scroll"
         case .aiChat: return "sparkles"
+        case .browser: return "safari"
         case .privateKey: return "key"
         case .update: return "arrow.down.circle"
         case .settings: return "gearshape"
@@ -75,6 +78,7 @@ enum AppDestination: String, CaseIterable, Identifiable {
         case .forward: return MJRAccent.blue
         case .script: return MJRAccent.green
         case .aiChat: return MJRAccent.blue
+        case .browser: return MJRAccent.cyan
         case .privateKey: return MJRAccent.green
         case .update: return MJRAccent.blue
         case .settings: return MJRAccent.green
@@ -83,7 +87,7 @@ enum AppDestination: String, CaseIterable, Identifiable {
 
     static let defaultOrder: [AppDestination] = [
         .metrics, .terminal, .sftp, .container, .server, .forward,
-        .script, .aiChat, .privateKey, .update, .settings
+        .script, .aiChat, .browser, .privateKey, .update, .settings
     ]
 }
 
@@ -175,6 +179,8 @@ struct DestinationContentView: View {
             }
         case .aiChat:
             AIChatView()
+        case .browser:
+            BrowserSheetView(embedded: true)
         case .privateKey:
             if isTab {
                 NavigationStack { PrivateKeysView() }
