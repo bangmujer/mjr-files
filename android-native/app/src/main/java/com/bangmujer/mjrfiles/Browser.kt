@@ -420,7 +420,7 @@ object BrowserStore {
             ?.apply()
     }
 
-    fun setMode(newMode: String) {
+    fun updateMode(newMode: String) {
         mode = if (newMode == BROWSER_MODE_REMOTE) {
             BROWSER_MODE_REMOTE
         } else {
@@ -2972,7 +2972,7 @@ fun BrowserSheet(
             SegmentedButton(
                 selected = !BrowserStore.isRemote,
                 onClick = {
-                    BrowserStore.setMode(BROWSER_MODE_LOCAL)
+                    BrowserStore.updateMode(BROWSER_MODE_LOCAL)
                 },
                 shape = SegmentedButtonDefaults
                     .itemShape(0, 2)
@@ -2986,7 +2986,7 @@ fun BrowserSheet(
             SegmentedButton(
                 selected = BrowserStore.isRemote,
                 onClick = {
-                    BrowserStore.setMode(BROWSER_MODE_REMOTE)
+                    BrowserStore.updateMode(BROWSER_MODE_REMOTE)
                 },
                 shape = SegmentedButtonDefaults
                     .itemShape(1, 2)
