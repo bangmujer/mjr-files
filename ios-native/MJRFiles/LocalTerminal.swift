@@ -1077,7 +1077,7 @@ final class LocalTerminalController: NSObject, ObservableObject,
         guard rc == 0 else {
             close(pipeFDs[0])
             return (nil, "root spawn id errno \(rc) "
-                    + String(cString: strerror(rc))
+                    + String(cString: strerror(rc)))
         }
         _ = fcntl(pipeFDs[0], F_SETFL, O_NONBLOCK)
         var output = ""
