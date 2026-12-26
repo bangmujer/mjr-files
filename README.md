@@ -1,19 +1,14 @@
-<div align="center">
-  
-  <img src="ios-native/MJRFiles/Assets.xcassets/AppIcon.appiconset/Icon-App-1024x1024@1x.png" alt="MJR Files icon" width="160">
-  
 # MJR Files
 
+<img src="ios-native/MJRFiles/Assets.xcassets/AppIcon.appiconset/Icon-App-1024x1024@1x.png" alt="MJR Files icon" width="96">
 
 **File manager, terminal, panel hosting, dan AI agent untuk server kamu — native iOS dan Android, tanpa akun perantara.**
 
-[![release](https://img.shields.io/github/v/release/bangmujer/mjr-files?label=release&color=orange)](https://github.com/bangmujer/mjr-files/releases/latest)
+[![Latest release](https://img.shields.io/github/v/release/bangmujer/mjr-files)](https://github.com/bangmujer/mjr-files/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![iOS 17.0 or later](https://img.shields.io/badge/iOS-17.0%2B-black?logo=apple&logoColor=white)
 ![Android 8.0 or later](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white)
 [![Build](https://github.com/bangmujer/mjr-files/actions/workflows/build.yml/badge.svg)](https://github.com/bangmujer/mjr-files/actions/workflows/build.yml)
-
-</div>
 
 MJR Files adalah aplikasi native (SwiftUI di iOS, Kotlin/Compose di Android) untuk mengelola server dari HP: browse dan edit file lewat SFTP/SSH atau Backend API, terminal PTY, metrics dan container, panel hosting (cPanel, DirectAdmin, Plesk, FTP, WebDAV, S3, Cloudflare), perpustakaan script multi-server, dan AI Chat agent yang bisa menjalankan perintah di server pilihanmu dengan persetujuan per alat. Semua kredensial tersimpan di perangkat (Keychain iOS / EncryptedSharedPreferences Android) dan hanya dikirim ke server tujuanmu sendiri.
 
@@ -39,6 +34,7 @@ MJR Files adalah aplikasi native (SwiftUI di iOS, Kotlin/Compose di Android) unt
 
 - Provider: **ArxPays** (default), **ChatGPT/OpenAI**, **Gemini**, **Claude** (Messages API native), dan **Custom** OpenAI-compatible. Base URL/model bisa diubah, daftar model dari API provider bila tersedia, API key terpisah per provider dan tidak pernah ditampilkan lagi. Langganan ChatGPT tidak bisa dipakai — perlu API key platform.
 - Agent tools dengan persetujuan per alat (sekali / selalu izinkan / batal): `run_script` di server target, `web_search`, `web_fetch` dan `browser_action` (WebView asli ber-JavaScript, tanpa login otomatis; captcha/OTP urusanmu, kolom password/kartu/OTP ditolak diisi), alat panel cPanel/DirectAdmin/Plesk/Cloudflare. Mode Plan hanya menyusun rencana. Stop membatalkan.
+- **Browser gabungan Lokal + Remote VPS**: tombol kompas di samping Plan membuka sheet Browser (tab, Open in new tab) dengan segmented Lokal (WebView di HP) | Remote VPS (Chromium headless di servermu lewat `backend/browser_server.py` stdlib-only + token `X-MJR-Token`; kamu deploy sendiri, jangan ekspos HTTP polos tanpa TLS/tunnel — lihat [docs/browser-remote.md](docs/browser-remote.md)). Tool browser AI lengkap di kedua mode (open/click/type/scroll/extract/screenshot/tap/key/stop + log langkah), kolom password/kartu/OTP tetap ditolak diisi. Rekaman **HAR 1.2** bisa diubah jadi script Python yang bisa dijalankan dan disimpan ke menu Script (rahasia hanya masuk script sesudah approval, diredaksi di chat). Target **Tanpa Target (Chat Saja)**: chat tanpa VM/server, tool browser/web/simpan jalan, `run_script` jujur tidak tersedia dan tidak dialihkan diam-diam.
 - Lampiran file/foto/video/kamera diupload ke `~/workspace/ai-workdir/` di server target; foto dikirim sebagai vision bila model mendukung.
 - Markdown penuh (tabel geser, blok kode + Copy, gambar inline zoom/simpan), reasoning sebagai pill "Thinking" terpisah, pesan panjang dilipat "Lihat selengkapnya".
 - Bar aksi gaya ChatGPT: salin, like/dislike, speaker TTS bahasa Indonesia, bagikan, titik 3 (reaksi emoji, buat ulang, salin markdown, ekspor .md). Bubble error: **Coba lagi** + **Edit pesan**; pesanmu bisa diedit dan dikirim ulang, jawaban sesudahnya dipotong.
@@ -66,6 +62,7 @@ MJR Files adalah aplikasi native (SwiftUI di iOS, Kotlin/Compose di Android) unt
 | iOS / iPadOS | iOS 17.0 | IPA unsigned | Tersedia |
 | Android | Android 8.0 (API 26) | APK release | Tersedia |
 | Backend (opsional) | Python 3, stdlib saja | `backend/server.py` | Tersedia |
+| Remote Browser (opsional) | Python 3 stdlib + Chromium di VPS | `backend/browser_server.py` | Tersedia, deploy sendiri |
 
 Build oleh GitHub Actions tiap push ke `main`; rilis berversi dari build hijau.
 
@@ -76,13 +73,13 @@ Unduh dari [halaman releases](https://github.com/bangmujer/mjr-files/releases):
 - **iOS** — `MJR-Files.ipa` (unsigned), pasang dengan **TrollStore** bila mendukung, atau AltStore/Sideloadly/ESign. Bukan App Store, tanpa akun developer berbayar.
 
   ```bash
-  curl -L -o MJR-Files.ipa https://github.com/bangmujer/mjr-files/releases/latest/download/MJR-Files.ipa
+  curl -L -o MJR-Files.ipa https://github.com/bangmujer/mjr-files/releases/download/v0.3.72/MJR-Files.ipa
   ```
 
 - **Android** — `MJR-Files.apk`, pasang langsung.
 
   ```bash
-  curl -L -o MJR-Files.apk https://github.com/bangmujer/mjr-files/releases/latest/download/MJR-Files.apk
+  curl -L -o MJR-Files.apk https://github.com/bangmujer/mjr-files/releases/download/v0.3.72/MJR-Files.apk
   ```
 
 Lalu tambah profil pertama: SFTP/SSH, Backend API, atau panel hosting yang kamu punya.
@@ -138,6 +135,7 @@ xcodebuild -project MJRFiles.xcodeproj -scheme MJRFiles \
 - [FEATURES.md](FEATURES.md) — daftar fitur rinci.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — desain koneksi.
 - [backend/README.md](backend/README.md) — deployment backend.
+- [docs/browser-remote.md](docs/browser-remote.md) — browser Remote VPS (install, token, systemd, API).
 
 ## Struktur Repo
 
@@ -148,4 +146,4 @@ xcodebuild -project MJRFiles.xcodeproj -scheme MJRFiles \
 
 ## Lisensi & Kredit
 
-[MIT](LICENSE) © 2026 MJR. Dibangun untuk mengelola VM dan server sendiri dari HP; pakai dan fork dengan risiko masing-masing — terutama fitur yang menjalankan perintah di servermu.
+[MIT](LICENSE) © 2026 Bodhi. Dibangun untuk mengelola VM dan server sendiri dari HP; pakai dan fork dengan risiko masing-masing — terutama fitur yang menjalankan perintah di servermu.

@@ -47,6 +47,26 @@
   `/api/write`, `/api/download`, `/api/upload`, `/api/mkdir`, `/api/grep`,
   `/api/create`, `/api/rename`, `/api/delete`, `/api/search`
 
+## Browser gabungan & AI (v0.3.72)
+
+- Sheet Browser (tombol kompas di samping Plan): Close All / Browser /
+  Done, Open in new tab, keadaan kosong "No Browser Tabs", segmented
+  **Lokal** (WebView di HP) | **Remote VPS** (Chromium headless di
+  server sendiri lewat `backend/browser_server.py`, Python
+  stdlib-only, token `X-MJR-Token`, bind 127.0.0.1:8792; deploy
+  sendiri, wajib TLS/tunnel/Tailscale bila diakses dari luar —
+  `docs/browser-remote.md`)
+- Tool browser AI lengkap di kedua mode dengan approval per alat:
+  open/close tab, click teks/selector/koordinat, type, scroll,
+  extract, screenshot, tap koordinat viewport, key ke elemen fokus,
+  stop, log langkah tugas; kolom password/kartu/OTP ditolak diisi,
+  captcha/OTP/login manual
+- Rekam HAR 1.2 (header, postData, body dibatasi, timing) lalu ubah
+  jadi script Python yang bisa dijalankan, simpan ke menu Script;
+  rahasia hanya masuk script sesudah approval dan diredaksi di chat
+- Target AI "Tanpa Target (Chat Saja)": tanpa VM/server, tool
+  browser/web/simpan jalan, `run_script` tidak tersedia apa adanya
+
 ## Belum ada (rencana)
 
 - Upload chunked untuk file sangat besar lewat API
