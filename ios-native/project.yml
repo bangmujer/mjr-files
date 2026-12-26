@@ -28,14 +28,6 @@ targets:
     platform: iOS
     sources:
       - path: MJRFiles
-      # Rootfs Alpine fakefs hasil CI (folder data + meta.db).
-      # Optional supaya xcodegen lokal tanpa langkah CI Alpine
-      # tetap jalan; build tanpa resource ini melaporkan Alpine
-      # tidak tertanam, bukan Alpine palsu.
-      - path: AlpineRootFS
-        type: folder
-        buildPhase: resources
-        optional: true
     # UIBackgroundModes audio: keep-alive audio senyap selama
     # AI/Forward/transfer yang user mulai berjalan (toggle
     # "Jaga Background (audio senyap)", default ON). XcodeGen
@@ -74,10 +66,4 @@ targets:
         INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "Pilih foto/video untuk dilampirkan ke AI Chat dan diupload ke AI workdir server target."
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
         CODE_SIGNING_ALLOWED: NO
-        # Bridge Alpine (iSH): header core hasil clone CI di
-        # ish-core, static lib di-link lewat OTHER_LDFLAGS yang
-        # disuntik workflow sesudah Meson build. Tanpa ish-core,
-        # AlpineBridge.m jadi stub jujur dan app tetap compile.
-        SWIFT_OBJC_BRIDGING_HEADER: MJRFiles/AlpineBridge.h
-        HEADER_SEARCH_PATHS: $(inherited) $(SRCROOT)/ish-core
         CLANG_ENABLE_MODULES: YES
