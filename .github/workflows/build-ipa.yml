@@ -48,7 +48,28 @@ jobs:
       # AlpineRootFS. Gagal di langkah ini = build gagal
       # terlihat, tidak ada Alpine palsu. Atribusi:
       # THIRD_PARTY_NOTICES.md.
+      # Cache core+rootfs Alpine: commit iSH dan versi Alpine
+      # ter-pin, hasil build tidak berubah antar-run. Cache hit
+      # melewati brew LLVM/Meson/Ninja/fakefsify sepenuhnya.
+      - name: Cache Alpine core + rootfs
+        id: alpine-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ios-native/ish-core
+            ios-native/AlpineRootFS
+          key: alpine-ish-35bf43d137364ebbbc155be7d1d7aa980b49333d-alpine-3.19.1-v1
+      - name: Verify cached Alpine core + rootfs
+        if: steps.alpine-cache.outputs.cache-hit == 'true'
+        run: |
+          test -f ish-core/build/libish.a
+          test -f ish-core/build/libish_emu.a
+          test -f ish-core/build/libfakefs.a
+          test -d AlpineRootFS/data
+          test -f AlpineRootFS/meta.db
+          du -sh ish-core AlpineRootFS
       - name: Build Alpine core (iSH) + rootfs
+        if: steps.alpine-cache.outputs.cache-hit != 'true'
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           ISH_COMMIT: 35bf43d137364ebbbc155be7d1d7aa980b49333d
