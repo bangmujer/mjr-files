@@ -4532,13 +4532,6 @@ struct AIChatView: View {
                   systemImage: engine.session.localTarget
                       == "native" ? "checkmark" : "iphone")
         }
-        Button {
-            engine.setLocalTarget("alpine")
-        } label: {
-            Label("Local Alpine (di HP)",
-                  systemImage: engine.session.localTarget
-                      == "alpine" ? "checkmark" : "shippingbox")
-        }
         if engine.session.localTarget == "native" {
             Toggle(isOn: aiRootBinding) {
                 Label("AI Root (uid 0)",
