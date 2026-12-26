@@ -156,7 +156,7 @@ import kotlin.coroutines.resumeWithException
 //
 // Keamanan tool: browser_type menolak field
 // password/kartu/OTP; hasil tool menyensor nilai header
-// Authorization/Cookie dan token Bearer. Script Python
+// Authorization/Cookie dan token Bearer. Script Python/PHP
 // hasil generate BISA berisi header rahasia itu apa adanya
 // supaya bisa jalan — dialog preview memperingatkan, dan
 // hasil tool tidak pernah menggemakan isinya.
@@ -235,7 +235,7 @@ fun browserNormalizeAddress(raw: String): String {
 
 /** Sensor nilai rahasia di teks hasil tool (header
  *  Authorization/Cookie + token Bearer). Isi file HAR /
- *  script Python TIDAK disensor (peringatan di UI), hanya
+ *  script Python/PHP TIDAK disensor (peringatan di UI), hanya
  *  teks yang kembali ke model / tampil ringkas. */
 fun browserRedactSecrets(text: String): String {
     var out = text
@@ -315,7 +315,7 @@ object BrowserStore {
         tabs.firstOrNull { it.id == activeTabId }
 
     /** Idempoten; aman dipanggil dari UI/tool tiap kali.
-     *  store dipakai save_script hasil generate Python. */
+     *  store dipakai save_script hasil generate Python/PHP. */
     fun init(context: Context, appStore: AppStore? = null) {
         if (appStore != null) store = appStore
         if (loaded && appContext != null) return
@@ -1622,6 +1622,274 @@ fun browserSavePythonScript(
         "dibagikan tanpa menyensor.")
 }
 
+
+// --- Generator script PHP (cURL) dari entri HAR ---
+// Deterministik sama seperti Python. Cookie rekaman
+// dikirim lewat CURLOPT_COOKIE + jar cookies.txt supaya
+// Set-Cookie antar-request ikut terbawa.
+
+private fun browserPhpQuote(value: String): String =
+    "'" + value.replace("\\", "\\\\")
+        .replace("'", "\\'") + "'"
+
+private fun browserPhpArray(
+    pairs: List<Pair<String, String>>
+): String {
+    if (pairs.isEmpty()) return "[]"
+    return "[\n" + pairs.joinToString(",\n") {
+        "    " + browserPhpQuote(it.first) + " => " +
+            browserPhpQuote(it.second)
+    } + ",\n]"
+}
+
+fun browserGeneratePhp(
+    entries: List<BrowserHarEntry>
+): String {
+    require(entries.isNotEmpty()) {
+        "Tidak ada entri HAR yang dipilih untuk " +
+            "dijadikan script PHP."
+    }
+    val skipHeaders = setOf(
+        "host", "content-length", "connection",
+        "accept-encoding", "cookie")
+    val cookies = linkedMapOf<String, String>()
+    for (entry in entries) {
+        val cookie = entry.requestHeaders.firstOrNull {
+            it.first.equals("Cookie", true)
+        }?.second ?: continue
+        for (part in cookie.split(';')) {
+            val pair = part.trim()
+            val eq = pair.indexOf('=')
+            if (eq > 0) {
+                cookies[pair.substring(0, eq)] =
+                    pair.substring(eq + 1)
+            }
+        }
+    }
+    val out = StringBuilder()
+    out.append("<?php\n")
+    out.append("// Script hasil generate MJR Files " +
+        "Browser\n")
+    out.append("// dari ${entries.size} request " +
+        "terekam (HAR). Urutan sama dengan tangkapan.\n")
+    out.append("// PERINGATAN: script ini bisa berisi " +
+        "header Authorization/Cookie\n")
+    out.append("// dari sesi loginmu. Jangan dibagikan " +
+        "tanpa menyensornya dulu.\n")
+    out.append("// Butuh PHP CLI + ekstensi cURL: " +
+        "php script.php\n\n")
+    out.append("\$cookieJar = __DIR__ . " +
+        "'/cookies.txt';\n")
+    out.append("\$cookieString = " + browserPhpQuote(
+        cookies.entries.joinToString("; ") {
+            it.key + "=" + it.value
+        }) + ";\n")
+    entries.forEachIndexed { index, entry ->
+        val n = index + 1
+        val qIndex = entry.url.indexOf('?')
+        val baseUrl = if (qIndex >= 0) {
+            entry.url.substring(0, qIndex)
+        } else {
+            entry.url
+        }
+        val params = if (qIndex >= 0) {
+            entry.url.substring(qIndex + 1)
+                .split('&').filter { it.isNotEmpty() }
+                .map { pair ->
+                    java.net.URLDecoder.decode(
+                        pair.substringBefore('='),
+                        "UTF-8") to
+                        java.net.URLDecoder.decode(
+                            pair.substringAfter('=', ""),
+                            "UTF-8")
+                }
+        } else {
+            emptyList()
+        }
+        out.append("\n// $n. ${entry.method} " +
+            "${entry.url} -> ${entry.status}\n")
+        if (params.isEmpty()) {
+            out.append("\$url$n = " +
+                browserPhpQuote(baseUrl) + ";\n")
+        } else {
+            out.append("\$url$n = " +
+                browserPhpQuote(baseUrl) +
+                " . '?' . http_build_query(" +
+                browserPhpArray(params) + ");\n")
+        }
+        val headers = entry.requestHeaders.filter {
+            it.first.lowercase() !in skipHeaders
+        }
+        out.append("\$headers$n = [\n")
+        for (header in headers) {
+            out.append("    " + browserPhpQuote(
+                header.first + ": " + header.second) +
+                ",\n")
+        }
+        out.append("];\n")
+        val body = entry.requestBody
+        val hasBody = body.isNotEmpty() &&
+            entry.method !in listOf("GET", "HEAD")
+        if (hasBody) {
+            val mime = entry.requestMime.lowercase()
+            val jsonOk = mime.contains("json") && try {
+                JSONObject(body); true
+            } catch (e: Exception) {
+                try {
+                    JSONArray(body); true
+                } catch (e2: Exception) {
+                    false
+                }
+            }
+            when {
+                jsonOk -> out.append("\$body$n = " +
+                    "json_encode(json_decode(" +
+                    browserPhpQuote(body) + ", true));\n")
+                mime.contains(
+                    "x-www-form-urlencoded") -> {
+                    val pairs = body.split('&')
+                        .filter { it.isNotEmpty() }
+                        .map { pair ->
+                            java.net.URLDecoder.decode(
+                                pair.substringBefore('='),
+                                "UTF-8") to
+                                java.net.URLDecoder
+                                    .decode(
+                                        pair.substringAfter(
+                                            '=', ""),
+                                        "UTF-8")
+                        }
+                    if (pairs.isEmpty()) {
+                        out.append("\$body$n = " +
+                            browserPhpQuote(body) + ";\n")
+                    } else {
+                        out.append("\$body$n = " +
+                            "http_build_query(" +
+                            browserPhpArray(pairs) +
+                            ");\n")
+                    }
+                }
+                else -> out.append("\$body$n = " +
+                    browserPhpQuote(body) + ";\n")
+            }
+        }
+        out.append("\$ch = curl_init();\n")
+        out.append("curl_setopt_array(\$ch, [\n")
+        out.append("    CURLOPT_URL => \$url$n,\n")
+        out.append("    CURLOPT_CUSTOMREQUEST => " +
+            browserPhpQuote(entry.method) + ",\n")
+        out.append("    CURLOPT_RETURNTRANSFER => true,\n")
+        out.append("    CURLOPT_FOLLOWLOCATION => true,\n")
+        out.append("    CURLOPT_MAXREDIRS => 5,\n")
+        out.append("    CURLOPT_TIMEOUT => 30,\n")
+        out.append("    CURLOPT_ENCODING => '',\n")
+        out.append("    CURLOPT_HTTPHEADER => " +
+            "\$headers$n,\n")
+        out.append("    CURLOPT_COOKIE => " +
+            "\$cookieString,\n")
+        out.append("    CURLOPT_COOKIEJAR => " +
+            "\$cookieJar,\n")
+        out.append("    CURLOPT_COOKIEFILE => " +
+            "\$cookieJar,\n")
+        if (entry.method.equals("HEAD", true)) {
+            out.append("    CURLOPT_NOBODY => true,\n")
+        }
+        if (hasBody) {
+            out.append("    CURLOPT_POSTFIELDS => " +
+                "\$body$n,\n")
+        }
+        out.append("]);\n")
+        out.append("\$response$n = curl_exec(\$ch);\n")
+        out.append("\$status$n = curl_getinfo(\$ch, " +
+            "CURLINFO_RESPONSE_CODE);\n")
+        out.append("if (\$response$n === false) {\n")
+        out.append("    fwrite(STDERR, '[$n] curl " +
+            "error: ' . curl_error(\$ch) . PHP_EOL);\n")
+        out.append("    \$response$n = '';\n}\n")
+        out.append("curl_close(\$ch);\n")
+        out.append("echo '[$n] ' . \$status$n . ' ' . " +
+            "\$url$n . PHP_EOL;\n")
+        val ext = when {
+            entry.responseMime.contains("json") -> "json"
+            entry.responseMime.contains("html") -> "html"
+            else -> "txt"
+        }
+        out.append("file_put_contents(__DIR__ . " +
+            "'/response_$n.$ext', \$response$n);\n")
+    }
+    return out.toString()
+}
+
+/** Simpan script hasil generate (Python/PHP). Python:
+ *  menu Script kind python grup Python + file .py. PHP:
+ *  tidak ada kind php (hanya shell/python/timpa), jadi
+ *  menu Script grup PHP berisi shell heredoc
+ *  `php <<'PHPEOF'` supaya Run menjalankan PHP CLI,
+ *  file .php mentah siap `php file.php`. Ringkasan
+ *  TANPA isi script. */
+fun browserSaveScript(
+    entries: List<BrowserHarEntry>,
+    name: String,
+    language: String
+): Pair<String, String> {
+    val lang = language.lowercase()
+    require(lang == "python" || lang == "php") {
+        "Bahasa script tidak dikenal: $language. " +
+            "Pakai python atau php."
+    }
+    val isPhp = lang == "php"
+    val code = if (isPhp) {
+        browserGeneratePhp(entries)
+    } else {
+        browserGeneratePython(entries)
+    }
+    val ext = if (isPhp) "php" else "py"
+    val cleanName = name.trim()
+        .removeSuffix(".py").removeSuffix(".php")
+        .ifEmpty {
+            browserTimestampName("browser-script", ext)
+                .removeSuffix(".$ext")
+        }
+    val fileName = "$cleanName.$ext"
+    val (uri, path) = aiSaveFileToDocuments(
+        BrowserStore.context, fileName, code, "Browser")
+    val scriptCode = if (isPhp) {
+        var delimiter = "PHPEOF"
+        while (code.lines().contains(delimiter)) {
+            delimiter += "X"
+        }
+        "php <<'$delimiter'\n" + code +
+            (if (code.endsWith("\n")) "" else "\n") +
+            delimiter + "\n"
+    } else {
+        code
+    }
+    val group = if (isPhp) "PHP" else "Python"
+    val store = BrowserStore.store
+    val summary = if (store != null) {
+        val saved = aiSaveScriptToLibrary(
+            store, cleanName, scriptCode, group,
+            if (isPhp) "shell" else "python", false)
+        "Tersimpan di menu Script: ${saved.name} · grup " +
+            "${saved.group} · " +
+            (if (isPhp) "php (shell heredoc)" else
+                "python") +
+            " · id ${saved.id} (tidak dijalankan). " +
+            "File .$ext juga tersimpan: $path · " +
+            "${entries.size} request."
+    } else {
+        "Store menu Script tidak tersedia di konteks " +
+            "ini, jadi script hanya ditulis sebagai file " +
+            ".$ext: $path · ${entries.size} request. " +
+            "Buka AI Chat/Browser sekali supaya " +
+            "save_script bisa dipakai."
+    }
+    return uri to (summary +
+        " PERINGATAN: script bisa berisi header " +
+        "Authorization/Cookie sesi login; jangan " +
+        "dibagikan tanpa menyensor.")
+}
+
 // --- Klien Remote VPS (backend/browser_server.py) ---
 //
 // Kontrak API: GET /health, GET /tabs,
@@ -1882,7 +2150,7 @@ suspend fun browserRemoteScreenshotBitmap(): Bitmap =
     }
 
 /** Ambil HAR remote (GET /har) dan gabung ke daftar
- *  entri yang sama dengan lokal supaya export/Python
+ *  entri yang sama dengan lokal supaya export/Python/PHP
  *  satu jalur. Mengembalikan jumlah entri terimpor. */
 suspend fun browserRemoteImportHar(): Int =
     withContext(Dispatchers.IO) {
@@ -2002,8 +2270,17 @@ fun browserToolDetail(tool: String, args: JSONObject): String =
         "browser_har_export" ->
             args.optString("name")
                 .ifEmpty { "(nama otomatis)" }
-        "browser_make_python_script" ->
-            "filter=" + args.optString("filter", "all") +
+        "browser_make_python_script",
+        "browser_make_php_script" ->
+            "language=" + args.optString(
+                "language",
+                if (tool == "browser_make_php_script") {
+                    "php"
+                } else {
+                    "python"
+                }) +
+                " filter=" +
+                args.optString("filter", "all") +
                 " nama=" + args.optString("name")
                     .ifEmpty { "(otomatis)" }
         "browser_action" -> aiBrowserActionDetail(args)
@@ -2500,7 +2777,8 @@ suspend fun browserToolPerform(
                             "berhenti: $count entri " +
                             "terimpor. Pakai " +
                             "browser_har_export atau " +
-                            "browser_make_python_script."
+                            "browser_make_python_script/" +
+                            "browser_make_php_script."
                     } else {
                         "Perekaman HAR Remote VPS " +
                             "berhenti, tapi GET /har " +
@@ -2511,7 +2789,8 @@ suspend fun browserToolPerform(
                     "Perekaman HAR lokal berhenti: " +
                         "$count entri. Pakai " +
                         "browser_har_export atau " +
-                        "browser_make_python_script."
+                        "browser_make_python_script/" +
+                        "browser_make_php_script."
                 }
             }
             "browser_har_export" -> {
@@ -2529,7 +2808,8 @@ suspend fun browserToolPerform(
                     "header rahasia sesi login; jangan " +
                     "dibagikan tanpa menyensor."
             }
-            "browser_make_python_script" -> {
+            "browser_make_python_script",
+            "browser_make_php_script" -> {
                 if (remote &&
                     BrowserStore.harEntries.isEmpty()
                 ) {
@@ -2565,8 +2845,16 @@ suspend fun browserToolPerform(
                             "aksi, browser_har_stop, lalu " +
                             "coba lagi.")
                 }
-                val (_, summary) = browserSavePythonScript(
-                    picked, args.optString("name"))
+                val language = if (
+                    tool == "browser_make_php_script"
+                ) {
+                    "php"
+                } else {
+                    args.optString("language", "python")
+                }
+                val (_, summary) = browserSaveScript(
+                    picked, args.optString("name"),
+                    language)
                 summary
             }
             else -> throw IllegalStateException(
@@ -2622,7 +2910,7 @@ fun BrowserSheet(
     // konfigurasi remote harus benar sejak komposisi
     // pertama, bukan sesudah LaunchedEffect.
     BrowserStore.init(context, store)
-    var showPython by remember { mutableStateOf(false) }
+    var showScript by remember { mutableStateOf(false) }
     var resultDialog by remember {
         mutableStateOf<Pair<String, String>?>(null)
     }
@@ -2754,13 +3042,13 @@ fun BrowserSheet(
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (BrowserStore.isRemote) {
                 BrowserRemoteContent(
-                    onShowPython = { showPython = true },
+                    onShowScript = { showScript = true },
                     onResult = { title, body ->
                         resultDialog = title to body
                     })
             } else {
                 BrowserLocalContent(
-                    onShowPython = { showPython = true },
+                    onShowScript = { showScript = true },
                     onResult = { title, body ->
                         resultDialog = title to body
                     })
@@ -2788,11 +3076,11 @@ fun BrowserSheet(
             Spacer(Modifier.height(2.dp))
         }
     }
-    if (showPython) {
-        BrowserPythonDialog(
-            onDismiss = { showPython = false },
+    if (showScript) {
+        BrowserScriptDialog(
+            onDismiss = { showScript = false },
             onResult = { title, body ->
-                showPython = false
+                showScript = false
                 resultDialog = title to body
             })
     }
@@ -2815,7 +3103,7 @@ fun BrowserSheet(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun BrowserLocalContent(
-    onShowPython: () -> Unit,
+    onShowScript: () -> Unit,
     onResult: (String, String) -> Unit
 ) {
     // Baca tick supaya url/judul tab ter-refresh.
@@ -2982,7 +3270,7 @@ private fun BrowserLocalContent(
                 },
                 label = { Text("History") })
             BrowserHarMenu(
-                onShowPython = onShowPython,
+                onShowScript = onShowScript,
                 onResult = onResult)
         }
         if (showTabs || BrowserStore.tabs.isEmpty()) {
@@ -3230,7 +3518,7 @@ private fun BrowserUrlListDialog(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun BrowserHarMenu(
-    onShowPython: () -> Unit,
+    onShowScript: () -> Unit,
     onResult: (String, String) -> Unit
 ) {
     val context = LocalContext.current
@@ -3381,11 +3669,11 @@ private fun BrowserHarMenu(
                         MJRAccent.Green)
                 },
                 text = {
-                    Text("Buat Script Python dari HAR")
+                    Text("Buat Script Python/PHP dari HAR")
                 },
                 onClick = {
                     open = false
-                    onShowPython()
+                    onShowScript()
                 })
             DropdownMenuItem(
                 leadingIcon = {
@@ -3425,7 +3713,7 @@ private fun BrowserHarMenu(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun BrowserRemoteContent(
-    onShowPython: () -> Unit,
+    onShowScript: () -> Unit,
     onResult: (String, String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -3768,7 +4056,7 @@ private fun BrowserRemoteContent(
                 },
                 label = { Text("Screenshot") })
             BrowserHarMenu(
-                onShowPython = onShowPython,
+                onShowScript = onShowScript,
                 onResult = onResult)
         }
         Row(
@@ -4013,12 +4301,15 @@ private fun BrowserRemoteSetup(onSaved: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun BrowserPythonDialog(
+private fun BrowserScriptDialog(
     onDismiss: () -> Unit,
     onResult: (String, String) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var language by remember {
+        mutableStateOf("python")
+    }
     var filter by remember { mutableStateOf("all") }
     var name by remember { mutableStateOf("") }
     var selectedIds by remember {
@@ -4027,18 +4318,30 @@ private fun BrowserPythonDialog(
     val entries = BrowserStore.harEntries.toList()
     val picked = browserFilterHarEntries(
         entries, filter, selectedIds)
+    val isPhp = language == "php"
+    val ext = if (isPhp) "php" else "py"
     val preview = remember(
-        filter, selectedIds, entries.size
+        language, filter, selectedIds, entries.size
     ) {
         try {
-            browserGeneratePython(picked)
+            if (isPhp) {
+                browserGeneratePhp(picked)
+            } else {
+                browserGeneratePython(picked)
+            }
         } catch (e: Exception) {
-            "# ${e.message}"
+            (if (isPhp) "// " else "# ") + e.message
         }
     }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Script Python dari HAR") },
+        title = {
+            Text(if (isPhp) {
+                "Script PHP dari HAR"
+            } else {
+                "Script Python dari HAR"
+            })
+        },
         text = {
             Column(
                 Modifier.heightIn(max = 560.dp)
@@ -4057,6 +4360,32 @@ private fun BrowserPythonDialog(
                         .bodySmall,
                     color = MJRAccent.Red,
                     fontWeight = FontWeight.Bold)
+                Row(
+                    horizontalArrangement =
+                        Arrangement.spacedBy(8.dp)
+                ) {
+                    for ((value, label) in listOf(
+                        "python" to "Python",
+                        "php" to "PHP"
+                    )) {
+                        FilterChip(
+                            selected = language == value,
+                            onClick = { language = value },
+                            label = { Text(label) })
+                    }
+                }
+                Text(
+                    if (isPhp) {
+                        "Script PHP cURL; menu Script " +
+                            "grup PHP (shell heredoc php), " +
+                            "file .php mentah siap " +
+                            "php file.php."
+                    } else {
+                        "Script Python requests; menu " +
+                            "Script grup Python, file .py."
+                    },
+                    style = MaterialTheme.typography
+                        .bodySmall)
                 Row(
                     Modifier.horizontalScroll(
                         rememberScrollState()),
@@ -4181,11 +4510,17 @@ private fun BrowserPythonDialog(
                                     withContext(
                                         Dispatchers.IO
                                     ) {
-                                        browserSavePythonScript(
-                                            picked, name)
+                                        browserSaveScript(
+                                            picked, name,
+                                            language)
                                     }
                                 onResult(
-                                    "Script Python tersimpan",
+                                    if (isPhp) {
+                                        "Script PHP tersimpan"
+                                    } else {
+                                        "Script Python " +
+                                            "tersimpan"
+                                    },
                                     summary)
                             } catch (e: Exception) {
                                 BrowserStore.statusText =
@@ -4196,7 +4531,10 @@ private fun BrowserPythonDialog(
                         }
                     },
                     enabled = picked.isNotEmpty()
-                ) { Text("Simpan ke Menu Script + .py") }
+                ) {
+                    Text("Simpan ke Menu Script + " +
+                        ".$ext")
+                }
                 Row {
                     TextButton(
                         onClick = {
@@ -4206,15 +4544,29 @@ private fun BrowserPythonDialog(
                                         withContext(
                                             Dispatchers.IO
                                         ) {
-                                            browserSavePythonScript(
-                                                picked, name)
+                                            browserSaveScript(
+                                                picked, name,
+                                                language)
                                         }
                                     browserShareUri(
                                         context, uri,
-                                        "text/x-python",
-                                        "Bagikan script Python")
+                                        if (isPhp) {
+                                            "text/x-php"
+                                        } else {
+                                            "text/x-python"
+                                        },
+                                        if (isPhp) {
+                                            "Bagikan script PHP"
+                                        } else {
+                                            "Bagikan script " +
+                                                "Python"
+                                        })
                                     onResult(
-                                        "Script Python",
+                                        if (isPhp) {
+                                            "Script PHP"
+                                        } else {
+                                            "Script Python"
+                                        },
                                         summary)
                                 } catch (e: Exception) {
                                     BrowserStore.statusText =
@@ -4226,7 +4578,7 @@ private fun BrowserPythonDialog(
                             }
                         },
                         enabled = picked.isNotEmpty()
-                    ) { Text("Simpan + Bagikan .py") }
+                    ) { Text("Simpan + Bagikan .$ext") }
                     TextButton(onClick = onDismiss) {
                         Text("Batal")
                     }

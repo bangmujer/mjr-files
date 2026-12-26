@@ -2500,9 +2500,11 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
             "browser_har_stop/browser_har_export (HAR 1.2 " +
             "dari hook JS fetch/XHR lokal atau server " +
             "remote; batasnya disampaikan jujur di hasil " +
-            "tool), browser_make_python_script (script " +
-            "Python requests dari entri HAR, tersimpan ke " +
-            "menu Script + file .py, TIDAK auto-run; bisa " +
+            "tool), browser_make_python_script language " +
+            "python/php atau browser_make_php_script " +
+            "(script Python requests / PHP cURL dari " +
+            "entri HAR, tersimpan ke menu Script + file " +
+            ".py/.php, TIDAK auto-run; bisa " +
             "berisi header rahasia jadi peringatkan user " +
             "jangan membagikannya tanpa menyensor). " +
             "Batas browser: tidak ada login otomatis, captcha/OTP harus " +
@@ -2589,7 +2591,8 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
             "browser_extract", "browser_screenshot",
             "browser_har_start", "browser_har_stop",
             "browser_har_export",
-            "browser_make_python_script" ->
+            "browser_make_python_script",
+            "browser_make_php_script" ->
                 browserToolDetail(toolName, args)
             "cpanel_action", "directadmin_action",
             "plesk_action", "cloudflare_action" ->
@@ -2637,7 +2640,8 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
             "browser_extract", "browser_screenshot",
             "browser_har_start", "browser_har_stop",
             "browser_har_export",
-            "browser_make_python_script" ->
+            "browser_make_python_script",
+            "browser_make_php_script" ->
                 browserToolIsMutating(toolName, args)
             "cloudflare_action", "plesk_action" ->
                 args.optString("method", "GET")
@@ -2954,7 +2958,8 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
             "browser_* gabungan (open/list_tabs/" +
             "close_tab/click/type/scroll/extract/" +
             "screenshot/har_start/har_stop/har_export/" +
-            "make_python_script), dan panel action " +
+            "make_python_script/make_php_script), dan " +
+            "panel action " +
             "(profil server)" +
             (if (localTarget == "none") {
                 ". PENTING: chat Tanpa Target — " +
@@ -3400,7 +3405,8 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                     "browser_har_start",
                     "browser_har_stop",
                     "browser_har_export",
-                    "browser_make_python_script" ->
+                    "browser_make_python_script",
+                    "browser_make_php_script" ->
                         item.copy(
                             output = browserToolPerform(
                                 toolName, args),
@@ -3973,14 +3979,32 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                             emptyList()))
                         .put(toolDefProps(
                             "browser_make_python_script",
-                            "Buat script Python requests " +
-                                "dari entri HAR: filter " +
+                            "Buat script dari entri HAR: " +
+                                "language python (requests, " +
+                                "file .py, default) atau php " +
+                                "(cURL, file .php), filter " +
                                 "all/xhr/successful/pick " +
                                 "(pick butuh indices atau " +
                                 "selected_ids), name opsional. " +
                                 "Tersimpan ke menu Script + " +
-                                "file .py, tidak auto-run, " +
+                                "file mentah, tidak auto-run, " +
                                 "bisa berisi header rahasia.",
+                            listOf("language" to "string",
+                                "filter" to "string",
+                                "name" to "string",
+                                "indices" to "array",
+                                "selected_ids" to "array"),
+                            emptyList()))
+                        .put(toolDefProps(
+                            "browser_make_php_script",
+                            "Alias language=php: buat " +
+                                "script PHP cURL dari entri " +
+                                "HAR, filter " +
+                                "all/xhr/successful/pick, " +
+                                "name opsional. Tersimpan " +
+                                "menu Script grup PHP + file " +
+                                ".php, tidak auto-run, bisa " +
+                                "berisi header rahasia.",
                             listOf("filter" to "string",
                                 "name" to "string",
                                 "indices" to "array",
@@ -6034,7 +6058,9 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.Dns, MJRAccent.Teal) },
                 "browser_har_stop" -> "Stop rekam HAR?"
                 "browser_har_export" -> "Export file HAR?"
                 "browser_make_python_script" ->
-                    "Buat script Python dari HAR?"
+                    "Buat script Python/PHP dari HAR?"
+                "browser_make_php_script" ->
+                    "Buat script PHP dari HAR?"
                 "cpanel_action" -> "cPanel action?"
                 "directadmin_action" -> "DirectAdmin action?"
                 "plesk_action" -> "Plesk action?"
@@ -6101,7 +6127,9 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.Dns, MJRAccent.Teal) },
                                     (if (toolName ==
                                         "browser_har_export" ||
                                         toolName ==
-                                        "browser_make_python_script"
+                                        "browser_make_python_script" ||
+                                        toolName ==
+                                        "browser_make_php_script"
                                     ) {
                                         " Hasil bisa berisi " +
                                             "header rahasia " +
@@ -7192,7 +7220,9 @@ private fun AIToolCard(
         "browser_har_stop" -> "HAR · Stop Rekam"
         "browser_har_export" -> "HAR · Export"
         "browser_make_python_script" ->
-            "HAR · Script Python"
+            "HAR · Script Python/PHP"
+        "browser_make_php_script" ->
+            "HAR · Script PHP"
         "cpanel_action" -> "cPanel"
         "directadmin_action" -> "DirectAdmin"
         "plesk_action" -> "Plesk"
@@ -7212,7 +7242,8 @@ private fun AIToolCard(
         "browser_extract", "browser_screenshot",
         "browser_har_start", "browser_har_stop",
         "browser_har_export",
-        "browser_make_python_script" -> "Aksi"
+        "browser_make_python_script",
+        "browser_make_php_script" -> "Aksi"
         "save_file" -> "File"
         else -> "Script"
     }

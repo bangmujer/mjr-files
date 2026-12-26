@@ -615,7 +615,8 @@ fun mjrToolIconSpec(toolName: String): Pair<ImageVector, Color> =
         "browser_har_start", "browser_har_stop",
         "browser_har_export" ->
             Icons.Outlined.Description to MJRAccent.Orange
-        "browser_make_python_script" ->
+        "browser_make_python_script",
+        "browser_make_php_script" ->
             Icons.Outlined.Code to MJRAccent.Green
         "cpanel_action" -> Icons.Outlined.Dashboard to MJRAccent.Teal
         "directadmin_action" -> Icons.Outlined.Tune to MJRAccent.Blue
