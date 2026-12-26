@@ -1490,7 +1490,7 @@ struct LocalTerminalView: View {
     var body: some View {
         VStack(spacing: 8) {
             Picker("Mode Local Terminal", selection: $segment) {
-                ForEach(LocalTerminalSegment.allCases, id: \.self) {
+                ForEach([LocalTerminalSegment.native], id: \.self) {
                     Text($0.rawValue).tag($0)
                 }
             }
