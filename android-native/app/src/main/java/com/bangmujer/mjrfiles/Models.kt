@@ -177,6 +177,8 @@ object ProfileRegistry {
 enum class AppDestination(val id: String, val label: String, val subtitle: String) {
     Metrics("metrics", "Metrics", "CPU, memory, disk per server"),
     Terminal("terminal", "Terminal", "Sesi terminal SSH"),
+    AgentDesktop("agentDesktop", "Agent Desktop",
+        "Terminal + file Mac/Windows via agent"),
     Sftp("sftp", "SFTP", "Akun dan file manager"),
     Container("container", "Container", "Docker dan dashboard VPS"),
     Server("server", "Server", "Server SSH, jump/bastion, dan grup"),
@@ -757,6 +759,8 @@ class AppStore(context: Context) {
                         AppDestination.Server -> AppDestination.Container
                         AppDestination.Forward -> AppDestination.Server
                         AppDestination.Browser -> AppDestination.AiChat
+                        AppDestination.AgentDesktop ->
+                            AppDestination.Terminal
                         else -> null
                     }
                     val anchorIndex = anchor?.let {

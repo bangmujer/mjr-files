@@ -318,7 +318,12 @@ data class AISession(
     // tanpa field
     // ini = "" (server, persis dulu). Pilih profil server
     // di picker mengosongkan field ini kembali.
-    var localTarget: String = ""
+    // "agent:<deviceId>" = MJR Agent Desktop (Mac/Windows
+    // via relay); agentName/agentShell di bawah persisten
+    // per chat untuk label + shell run_script chat ini.
+    var localTarget: String = "",
+    var agentName: String = "",
+    var agentShell: String = ""
 )
 
 // Usage resmi server satu peran pada satu provider+model:
@@ -363,20 +368,26 @@ fun aiRoleLabel(roleId: String, model: String): String =
 
 // --- Target lokal run_script (v0.3.70) ---
 // Kode target: "" = server, normal|embedded|fdroid lokal.
-fun aiLocalTargetName(target: String): String = when (target) {
-    "none" -> "Tanpa Target"
-    "normal" -> "Local Normal"
-    "embedded" -> "Termux Tertanam"
-    "fdroid" -> "Termux F-Droid"
+fun aiLocalTargetName(target: String): String = when {
+    target == "none" -> "Tanpa Target"
+    target == "normal" -> "Local Normal"
+    target == "embedded" -> "Termux Tertanam"
+    target == "fdroid" -> "Termux F-Droid"
+    isAgentTarget(target) -> agentTargetLabel(target)
     else -> ""
 }
 
 // Nama target tampil (header/chip/approval/kartu): lokal
 // memakai nama environment-nya, server memakai nama profil.
 fun aiTargetDisplayName(
-    localTarget: String, serverName: String?
-): String = aiLocalTargetName(localTarget).ifEmpty {
-    serverName?.ifBlank { "Server" } ?: "Belum ada server"
+    localTarget: String, serverName: String?,
+    agentName: String = ""
+): String = if (isAgentTarget(localTarget)) {
+    agentTargetLabel(localTarget, agentName)
+} else {
+    aiLocalTargetName(localTarget).ifEmpty {
+        serverName?.ifBlank { "Server" } ?: "Belum ada server"
+    }
 }
 
 // Environment aktif + batasnya untuk system prompt dan
@@ -385,7 +396,8 @@ fun aiTargetDisplayName(
 // atau menganggap lokal itu server.
 fun aiEnvironmentPrompt(
     localTarget: String, serverName: String?,
-    serverDetail: String?
+    serverDetail: String?,
+    agentName: String = "", agentShell: String = ""
 ): String = when (localTarget) {
     "normal" ->
         "Environment aktif run_script: Local Normal di HP " +
@@ -456,11 +468,36 @@ fun aiEnvironmentPrompt(
             "bisa dipakai: chat biasa, web_search, " +
             "web_fetch, browser_* (browser gabungan " +
             "lokal/Remote VPS), save_file, save_script."
-    else ->
+    else -> if (isAgentTarget(localTarget)) {
+        "Environment aktif run_script: MJR Agent Desktop " +
+            "di komputer user sendiri (" +
+            agentTargetLabel(localTarget, agentName) +
+            "), shell " +
+            agentShell.ifBlank { "bawaan device" } +
+            ", lewat agent outbound + relay VPS, BUKAN " +
+            "server dan bukan HP. Perintah jalan sebagai " +
+            "user desktop itu (Mac: zsh/bash login shell; " +
+            "Windows: PowerShell/cmd/WSL sesuai shell " +
+            "terpilih), jadi tulis perintah yang cocok " +
+            "dengan OS + shell itu. Akses file + shell " +
+            "penuh setingkat user desktop, tanpa batas " +
+            "folder (tetap bukan root/admin). Jangan " +
+            "pakai pkg/apt " +
+            "kecuali memang ada di komputer itu. Tiap " +
+            "run_script one-shot baru: cd/export/variabel " +
+            "tidak persisten antar panggilan, file di " +
+            "komputer persisten. Timeout 300 detik lalu " +
+            "job dibunuh. Bila hasil tool bilang device " +
+            "offline, sampaikan agent di desktop harus " +
+            "dinyalakan; jangan pindah target sendiri dan " +
+            "jangan mengarang hasil perintah. " +
+            "Non-interaktif, selesai sendiri."
+    } else {
         "Environment aktif run_script: server target " +
             (serverName ?: "-") + " (" +
             (serverDetail ?: "-") + "). Perintah shell jalan " +
             "di server itu, bukan di HP."
+    }
 }
 
 // Heuristik nama model yang dikenal BUKAN model chat tool
@@ -811,6 +848,15 @@ class AISettings(
         if (serverId.isNotEmpty()) lastServerId = serverId
     }
 
+    // Nama + shell device agent terakhir: default chat baru
+    // yang targetnya agent (device id-nya di lastLocalTarget).
+    var lastAgentName: String
+        get() = store.aiGet("last_agent_name") ?: ""
+        set(v) = store.aiPut("last_agent_name", v)
+    var lastAgentShell: String
+        get() = store.aiGet("last_agent_shell") ?: ""
+        set(v) = store.aiPut("last_agent_shell", v)
+
     val providerHost: String
         get() = try { URL(baseUrl).host } catch (e: Exception) { baseUrl }
 
@@ -992,8 +1038,12 @@ class AISettings(
                 // Sesi lama tanpa field = server ("").
                 session.localTarget = o.optString("localTarget")
                     .takeIf {
-                        it in listOf("normal", "embedded", "fdroid")
+                        it in listOf(
+                            "none", "normal", "embedded",
+                            "fdroid") || isAgentTarget(it)
                     } ?: ""
+                session.agentName = o.optString("agentName")
+                session.agentShell = o.optString("agentShell")
                 val pendingArr = o.optJSONArray("cpPending")
                 if (pendingArr != null) {
                     for (j in 0 until pendingArr.length()) {
@@ -1063,6 +1113,8 @@ class AISettings(
             sessionObj.put("updatedAt", s.updatedAt)
                 .put("pinned", s.pinned)
                 .put("localTarget", s.localTarget)
+                .put("agentName", s.agentName)
+                .put("agentShell", s.agentShell)
                 .put("multiAgent", s.multiAgent)
                 .put("maPlannerOn", s.maPlannerOn)
                 .put("maReviewerOn", s.maReviewerOn)
@@ -1939,6 +1991,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         // store diteruskan supaya make_python_script bisa
         // save_script ke menu Script.
         BrowserStore.init(context, store)
+        AgentDesktopStore.init(context)
         // Checkpoint running saat proses baru naik = proses lama
         // mati di tengah: tandai terputus + kartu unknown.
         if (first.cpStatus == "running") {
@@ -2089,6 +2142,12 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         }
     }
     val browser = AIChatRuntime.browser!!
+    // Cache device Agent Desktop untuk picker target; relay
+    // belum dikonfigurasi = diam (refreshDevices no-op).
+    LaunchedEffect(Unit) {
+        AgentDesktopStore.init(context)
+        AgentDesktopStore.refreshDevices()
+    }
     val attachments = AIChatRuntime.attachments
     var attachError by remember { mutableStateOf("") }
     var uploading by remember { mutableStateOf(false) }
@@ -2361,6 +2420,12 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
             } else {
                 localTarget
             }
+        if (isAgentTarget(created.localTarget)) {
+            created.agentName = settings.lastAgentName
+                .ifBlank { session.agentName }
+            created.agentShell = settings.lastAgentShell
+                .ifBlank { session.agentShell }
+        }
         settings.applyMultiDefaults(created)
         return created
     }
@@ -2388,9 +2453,49 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         persist()
     }
 
+    // Pilih device Agent Desktop: localTarget =
+    // "agent:<id>", nama + shell persisten per chat dan
+    // jadi default chat baru. Profil server tetap disimpan
+    // (panel action/lampiran), sama seperti target lokal.
+    fun setAgentTarget(device: AgentDevice) {
+        val code = agentTargetCode(device.id)
+        localTarget = code
+        session.localTarget = code
+        session.agentName = device.displayName
+        if (device.shells.none { it.id == session.agentShell }) {
+            session.agentShell =
+                device.shells.firstOrNull()?.id ?: ""
+        }
+        settings.lastAgentName = session.agentName
+        settings.lastAgentShell = session.agentShell
+        settings.saveLastTarget(code, serverId)
+        persist()
+    }
+
+    // Shell run_script chat ini (target agent), persisten.
+    fun setAgentShell(shell: String) {
+        session.agentShell = shell
+        settings.lastAgentShell = shell
+        persist()
+    }
+
+    // Environment run_script yang dicatat di kartu/pending:
+    // agent membawa device+shell+nama asal; selain itu kode
+    // target apa adanya ("" = server, normal/embedded/
+    // fdroid/none).
+    fun environmentCode(): String =
+        if (isAgentTarget(localTarget)) {
+            agentEnvironmentCode(
+                agentDeviceIdOf(localTarget),
+                session.agentShell, session.agentName)
+        } else {
+            localTarget
+        }
+
     // Nama target aktif untuk header/chip/placeholder.
     fun targetName(): String =
-        aiTargetDisplayName(localTarget, server?.name)
+        aiTargetDisplayName(
+            localTarget, server?.name, session.agentName)
 
     // Toggle on/off tengah chat: hanya field sesi + default
     // chat baru yang berubah. Checkpoint, history, rencana,
@@ -2475,7 +2580,8 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
     fun systemPrompt(): String {
         var text = "Kamu asisten di aplikasi MJR Files. " +
             aiEnvironmentPrompt(
-                localTarget, server?.name, server?.detail) +
+                localTarget, server?.name, server?.detail,
+                session.agentName, session.agentShell) +
             " Kamu punya alat " +
             "run_script untuk menjalankan perintah shell di " +
             "environment aktif itu, " +
@@ -2538,6 +2644,14 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                     "/home/hatch/workspace/ai-workdir/ (AI " +
                     "workdir server), baca lewat run_script " +
                     "bila perlu. "
+            } else if (isAgentTarget(localTarget)) {
+                "Lampiran user TIDAK otomatis ada di " +
+                    "komputer agent (lampiran file diupload " +
+                    "ke AI workdir server profil/folder " +
+                    "internal app, foto dikirim sebagai " +
+                    "gambar ke model); jangan mengarang isi " +
+                    "lampiran yang tidak terbaca dari " +
+                    "komputer itu. "
             } else {
                 "Lampiran user TIDAK otomatis terbaca " +
                     "run_script lokal (lampiran file diupload " +
@@ -2947,7 +3061,8 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
         var text = "Kamu Perencana dalam mode Multi Agent di " +
             "aplikasi MJR Files. " +
             aiEnvironmentPrompt(
-                localTarget, server?.name, server?.detail) +
+                localTarget, server?.name, server?.detail,
+                session.agentName, session.agentShell) +
             " Tugasmu hanya " +
             "menyusun rencana, kamu TIDAK punya tool dan " +
             "tidak menjalankan apa pun. Eksekutor sesudahmu " +
@@ -3337,7 +3452,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
     ): AIItem {
         val effectiveEnvironment =
             if (toolName == "run_script") {
-                environmentOverride ?: localTarget
+                environmentOverride ?: environmentCode()
             } else {
                 existing?.environment ?: ""
             }
@@ -3357,7 +3472,8 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
             val environmentLabel = when {
                 toolName == "run_script" ->
                     aiTargetDisplayName(
-                        effectiveEnvironment, server?.name)
+                        effectiveEnvironment, server?.name,
+                        session.agentName)
                 toolName.startsWith("web_") ->
                     "Browser (dari HP)"
                 toolName == "browser_action" ||
@@ -3485,12 +3601,36 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                         // diam-diam jatuh ke server; setup
                         // lokal belum siap = error jujur dari
                         // runner-nya.
-                        val localResult = when (
-                            effectiveEnvironment
-                        ) {
-                            "normal" ->
+                        val localResult = when {
+                            isAgentTarget(
+                                effectiveEnvironment) -> {
+                                // Agent Desktop: streaming
+                                // chunk relay ke kartu tool
+                                // yang sedang jalan. Offline/
+                                // relay gagal = error jujur
+                                // dari agentRunForChat, tidak
+                                // pernah jatuh ke server/lokal.
+                                val baseItem = item
+                                val agentResult =
+                                    agentRunForChat(
+                                        effectiveEnvironment,
+                                        session.agentShell,
+                                        session.agentName,
+                                        detail
+                                    ) { streamed ->
+                                        liveTool = baseItem.copy(
+                                            output = streamed,
+                                            state = "running")
+                                    }
+                                AILocalRunResult(
+                                    agentResult.output,
+                                    agentResult.exitCode,
+                                    agentResult.timedOut)
+                            }
+                            effectiveEnvironment == "normal" ->
                                 runNormalLocalScript(detail)
-                            "embedded" -> {
+                            effectiveEnvironment ==
+                                "embedded" -> {
                                 val embedded =
                                     runEmbeddedTermuxScript(
                                         context, detail)
@@ -3499,7 +3639,8 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                                     embedded.exitCode,
                                     embedded.timedOut)
                             }
-                            "fdroid" -> runFdroidScript(detail)
+                            effectiveEnvironment == "fdroid" ->
+                                runFdroidScript(detail)
                             else -> null
                         }
                         val captured = if (localResult != null) {
@@ -3605,7 +3746,8 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                     pending.detail,
                     if (pending.tool == "run_script") {
                         aiTargetDisplayName(
-                            pending.environment, server?.name)
+                            pending.environment, server?.name,
+                            session.agentName)
                     } else {
                         ""
                     },
@@ -3665,6 +3807,9 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
     }
 
     fun stopAgent() {
+        // Job Agent Desktop yang jalan dibunuh di relay/
+        // desktop, bukan cuma polling lokal yang berhenti.
+        AgentDesktopStore.killActiveJob()
         approval?.deferred?.complete(false)
         rerunConfirm?.third?.complete(false)
         browser.cancel()
@@ -4205,7 +4350,7 @@ fun AIChatScreen(store: AppStore, onBack: () -> Unit) {
                         mutating = toolIsMutating(toolName, args),
                         environment =
                             if (toolName == "run_script") {
-                                localTarget
+                                environmentCode()
                             } else {
                                 ""
                             }))
@@ -5382,6 +5527,11 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.BarChart, MJRAccent.Purple) },
                                     "menjalankan perintah lewat " +
                                         "SFTP/Backend dengan " +
                                         "persetujuanmu."
+                                } else if (isAgentTarget(
+                                        localTarget)) {
+                                    "menjalankan perintah di " +
+                                        "komputer itu lewat agent " +
+                                        "dengan persetujuanmu."
                                 } else {
                                     "menjalankan perintah lokal di " +
                                         "HP ini dengan persetujuanmu."
@@ -5847,7 +5997,13 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.BarChart, MJRAccent.Purple) },
                             shape = RoundedCornerShape(50),
                             color = MaterialTheme.colorScheme
                                 .surfaceVariant,
-                            modifier = Modifier.clickable { serverOpen = true }
+                            modifier = Modifier.clickable {
+                                serverOpen = true
+                                scope.launch {
+                                    AgentDesktopStore
+                                        .refreshDevices()
+                                }
+                            }
                         ) {
                             Row(
                                 Modifier.padding(horizontal = 12.dp,
@@ -5857,11 +6013,14 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.BarChart, MJRAccent.Purple) },
                                     Arrangement.spacedBy(5.dp)
                             ) {
                                 MJRPlainIcon(
-                                    when (localTarget) {
-                                        "none" ->
+                                    when {
+                                        localTarget == "none" ->
                                             Icons.Outlined
                                                 .ChatBubbleOutline
-                                        "" -> Icons.Outlined.Dns
+                                        localTarget.isEmpty() ->
+                                            Icons.Outlined.Dns
+                                        isAgentTarget(localTarget) ->
+                                            Icons.Outlined.Computer
                                         else ->
                                             Icons.Outlined
                                                 .Terminal
@@ -5924,6 +6083,91 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.BarChart, MJRAccent.Purple) },
                                     })
                             }
                             HorizontalDivider()
+                            // Device MJR Agent Desktop
+                            // (Mac/Windows via relay).
+                            if (!AgentDesktopStore.configured) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text("Agent Desktop belum " +
+                                            "diatur — Settings > " +
+                                            "MJR Agent Desktop")
+                                    },
+                                    leadingIcon = {
+                                        MJRPlainIcon(
+                                            Icons.Outlined.Computer,
+                                            MJRAccent.Gray)
+                                    },
+                                    onClick = {
+                                        serverOpen = false
+                                    })
+                            } else if (
+                                AgentDesktopStore.devices
+                                    .isEmpty()
+                            ) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (AgentDesktopStore
+                                                    .devicesLoading
+                                            ) {
+                                                "Memuat device agent…"
+                                            } else {
+                                                "Belum ada device " +
+                                                    "agent di relay"
+                                            })
+                                    },
+                                    leadingIcon = {
+                                        MJRPlainIcon(
+                                            Icons.Outlined.Computer,
+                                            MJRAccent.Gray)
+                                    },
+                                    onClick = {
+                                        scope.launch {
+                                            AgentDesktopStore
+                                                .refreshDevices()
+                                        }
+                                    })
+                            }
+                            for (device in
+                                AgentDesktopStore.devices
+                            ) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "${device.displayName} " +
+                                                "· Agent" +
+                                                if (device.online) {
+                                                    ""
+                                                } else {
+                                                    " (offline)"
+                                                })
+                                    },
+                                    leadingIcon = {
+                                        if (localTarget ==
+                                            agentTargetCode(
+                                                device.id)
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.Check,
+                                                contentDescription =
+                                                    null)
+                                        } else {
+                                            MJRPlainIcon(
+                                                Icons.Outlined
+                                                    .Computer,
+                                                if (device.online) {
+                                                    MJRAccent.Teal
+                                                } else {
+                                                    MJRAccent.Gray
+                                                })
+                                        }
+                                    },
+                                    onClick = {
+                                        setAgentTarget(device)
+                                        serverOpen = false
+                                    })
+                            }
+                            HorizontalDivider()
                             if (store.profiles.isEmpty()) {
                                 DropdownMenuItem(
 leadingIcon = { MJRPlainIcon(Icons.Outlined.Dns, MJRAccent.Teal) },
@@ -5955,6 +6199,97 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.Dns, MJRAccent.Teal) },
                                         setServerTarget(profile)
                                         serverOpen = false
                                     })
+                            }
+                        }
+                    }
+                    if (isAgentTarget(localTarget)) {
+                        // Shell run_script chat ini
+                        // (persisten per chat).
+                        Box {
+                            var shellOpen by remember {
+                                mutableStateOf(false)
+                            }
+                            val agentDevice =
+                                AgentDesktopStore.deviceById(
+                                    agentDeviceIdOf(localTarget))
+                            val shellOptions =
+                                agentDevice?.shells
+                                    ?.takeIf { it.isNotEmpty() }
+                                    ?: listOf(AgentShell(
+                                        session.agentShell
+                                            .ifBlank { "default" },
+                                        session.agentShell
+                                            .ifBlank { "default" }))
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme
+                                    .surfaceVariant,
+                                modifier = Modifier.clickable {
+                                    shellOpen = true
+                                    scope.launch {
+                                        AgentDesktopStore
+                                            .refreshDevices()
+                                    }
+                                }
+                            ) {
+                                Row(
+                                    Modifier.padding(
+                                        horizontal = 12.dp,
+                                        vertical = 8.dp),
+                                    verticalAlignment =
+                                        Alignment.CenterVertically,
+                                    horizontalArrangement =
+                                        Arrangement.spacedBy(5.dp)
+                                ) {
+                                    MJRPlainIcon(
+                                        Icons.Outlined.Terminal,
+                                        MJRAccent.Teal, size = 16)
+                                    Text(
+                                        shellOptions.firstOrNull {
+                                            it.id ==
+                                                session.agentShell
+                                        }?.label
+                                            ?: session.agentShell
+                                                .ifBlank { "Shell" },
+                                        maxLines = 1)
+                                    Icon(
+                                        Icons.Outlined
+                                            .KeyboardArrowDown,
+                                        contentDescription = null,
+                                        modifier =
+                                            Modifier.size(16.dp))
+                                }
+                            }
+                            DropdownMenu(
+                                expanded = shellOpen,
+                                onDismissRequest = {
+                                    shellOpen = false
+                                }
+                            ) {
+                                for (shell in shellOptions) {
+                                    DropdownMenuItem(
+                                        text = { Text(shell.label) },
+                                        leadingIcon = {
+                                            if (shell.id ==
+                                                session.agentShell
+                                            ) {
+                                                Icon(
+                                                    Icons.Outlined
+                                                        .Check,
+                                                    contentDescription =
+                                                        null)
+                                            } else {
+                                                MJRPlainIcon(
+                                                    Icons.Outlined
+                                                        .Terminal,
+                                                    MJRAccent.Teal)
+                                            }
+                                        },
+                                        onClick = {
+                                            setAgentShell(shell.id)
+                                            shellOpen = false
+                                        })
+                                }
                             }
                         }
                     }
@@ -6291,6 +6626,7 @@ leadingIcon = { MJRPlainIcon(Icons.Outlined.Dns, MJRAccent.Teal) },
                 settings.model = picked; modelName = picked; dialog = ""
             }, { profile -> setServerTarget(profile) },
             { code -> setLocalTarget(code) },
+            { device -> setAgentTarget(device) },
             { dialog = "modelSettings" }, { dialog = "" })
         "sent" -> AISentDialog(sessions, { picked ->
             input = picked; dialog = ""
@@ -7623,6 +7959,7 @@ private fun AIModelPopup(
     profiles: List<HostProfile>, onPick: (String) -> Unit,
     onServer: (HostProfile) -> Unit,
     onLocalTarget: (String) -> Unit,
+    onAgentTarget: (AgentDevice) -> Unit,
     onSettings: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -7667,10 +8004,14 @@ private fun AIModelPopup(
                     var open by remember { mutableStateOf(false) }
                     TextButton(onClick = { open = true }) {
                         MJRPlainIcon(
-                            when (localTarget) {
-                                "none" -> Icons.Outlined
-                                    .ChatBubbleOutline
-                                "" -> Icons.Outlined.Dns
+                            when {
+                                localTarget == "none" ->
+                                    Icons.Outlined
+                                        .ChatBubbleOutline
+                                localTarget.isEmpty() ->
+                                    Icons.Outlined.Dns
+                                isAgentTarget(localTarget) ->
+                                    Icons.Outlined.Computer
                                 else -> Icons.Outlined.Terminal
                             },
                             MJRAccent.Teal)
@@ -7719,6 +8060,70 @@ private fun AIModelPopup(
                                 text = { Text(label) },
                                 onClick = {
                                     onLocalTarget(code)
+                                    open = false
+                                })
+                        }
+                        HorizontalDivider()
+                        if (!AgentDesktopStore.configured) {
+                            DropdownMenuItem(
+                                leadingIcon = {
+                                    MJRPlainIcon(
+                                        Icons.Outlined.Computer,
+                                        MJRAccent.Gray)
+                                },
+                                text = {
+                                    Text("Agent Desktop belum " +
+                                        "diatur — Settings > " +
+                                        "MJR Agent Desktop")
+                                },
+                                onClick = { open = false })
+                        } else if (
+                            AgentDesktopStore.devices.isEmpty()
+                        ) {
+                            DropdownMenuItem(
+                                leadingIcon = {
+                                    MJRPlainIcon(
+                                        Icons.Outlined.Computer,
+                                        MJRAccent.Gray)
+                                },
+                                text = {
+                                    Text("Belum ada device " +
+                                        "agent di relay")
+                                },
+                                onClick = { open = false })
+                        }
+                        for (device in
+                            AgentDesktopStore.devices
+                        ) {
+                            DropdownMenuItem(
+                                leadingIcon = {
+                                    if (localTarget ==
+                                        agentTargetCode(device.id)
+                                    ) {
+                                        Icon(Icons.Outlined.Check,
+                                            contentDescription = null)
+                                    } else {
+                                        MJRPlainIcon(
+                                            Icons.Outlined.Computer,
+                                            if (device.online) {
+                                                MJRAccent.Teal
+                                            } else {
+                                                MJRAccent.Gray
+                                            })
+                                    }
+                                },
+                                text = {
+                                    Text(
+                                        "${device.displayName} " +
+                                            "· Agent" +
+                                            if (device.online) {
+                                                ""
+                                            } else {
+                                                " (offline)"
+                                            })
+                                },
+                                onClick = {
+                                    onAgentTarget(device)
                                     open = false
                                 })
                         }

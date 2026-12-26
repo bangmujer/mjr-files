@@ -125,6 +125,7 @@ private sealed interface RootScreen {
     ) : RootScreen
     data class TerminalSession(val profile: HostProfile) : RootScreen
     data object LocalTerminal : RootScreen
+    data object AgentDesktop : RootScreen
 }
 
 class MainActivity : ComponentActivity() {
@@ -231,8 +232,11 @@ private fun AppRoot(store: AppStore) {
             AppDestination.Terminal -> TerminalScreen(
                 store = store,
                 openSession = { push(RootScreen.TerminalSession(it)) },
-                openLocalTerminal = { push(RootScreen.LocalTerminal) }
+                openLocalTerminal = { push(RootScreen.LocalTerminal) },
+                openAgentDesktop = { push(RootScreen.AgentDesktop) }
             )
+            AppDestination.AgentDesktop -> AgentDesktopScreen(
+                store = store, onBack = back)
             AppDestination.Sftp -> HostsScreen(
                 store = store,
                 openBrowser = { push(RootScreen.Browser(it)) },
@@ -276,6 +280,9 @@ private fun AppRoot(store: AppStore) {
             }
             is RootScreen.LocalTerminal -> LocalShellScreen(
                 onBack = { pop() }
+            )
+            is RootScreen.AgentDesktop -> AgentDesktopScreen(
+                store = store, onBack = { pop() }
             )
             is RootScreen.TerminalSession -> TerminalSessionScreen(
                 store = store,

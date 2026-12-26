@@ -2523,7 +2523,8 @@ private fun StatRow(label: String, value: String) {
 fun TerminalScreen(
     store: AppStore,
     openSession: (HostProfile) -> Unit,
-    openLocalTerminal: () -> Unit
+    openLocalTerminal: () -> Unit,
+    openAgentDesktop: () -> Unit = {}
 ) {
     var search by remember { mutableStateOf("") }
     var closeMessage by remember { mutableStateOf("") }
@@ -2541,6 +2542,7 @@ fun TerminalScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             LocalTerminalRow(openLocalTerminal)
+            AgentDesktopRow(openAgentDesktop)
             EmptyServers("Belum ada server")
         }
     } else {
@@ -2550,6 +2552,7 @@ fun TerminalScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item { LocalTerminalRow(openLocalTerminal) }
+            item { AgentDesktopRow(openAgentDesktop) }
             item {
                 OutlinedTextField(
                     value = search,
@@ -2708,6 +2711,47 @@ private fun LocalTerminalRow(onClick: () -> Unit) {
 }
 
 @Composable
+private fun AgentDesktopRow(onClick: () -> Unit) {
+    val context = LocalContext.current
+    AgentDesktopStore.init(context)
+    LaunchedEffect(Unit) { AgentDesktopStore.refreshDevices() }
+    val online = AgentDesktopStore.devices.count { it.online }
+    Card(onClick = onClick, shape = RoundedCornerShape(14.dp)) {
+        Row(
+            Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            MJRPlainIcon(Icons.Outlined.Computer, MJRAccent.Teal)
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "Agent Desktop",
+                    style = MaterialTheme.typography.titleSmall
+                )
+                Text(
+                    when {
+                        !AgentDesktopStore.configured ->
+                            "Mac/Windows via agent outbound + relay"
+                        AgentDesktopStore.devices.isEmpty() ->
+                            "Belum ada device terdaftar di relay"
+                        else -> "$online dari " +
+                            "${AgentDesktopStore.devices.size} " +
+                            "device online"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Icon(
+                Icons.Outlined.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
 private fun CountBadge(count: Int, color: Color) {
     Text(
         count.toString(),
@@ -2819,6 +2863,7 @@ fun destinationIcon(destination: AppDestination): ImageVector =
     when (destination) {
         AppDestination.Metrics -> Icons.Outlined.DeveloperBoard
         AppDestination.Terminal -> Icons.Outlined.Terminal
+        AppDestination.AgentDesktop -> Icons.Outlined.Computer
         AppDestination.Sftp -> Icons.Outlined.Folder
         AppDestination.Container -> Icons.Outlined.Inventory2
         AppDestination.Server -> Icons.Outlined.Storage
@@ -2849,6 +2894,7 @@ fun destinationAccent(destination: AppDestination): Color =
     when (destination) {
         AppDestination.Metrics -> MJRAccent.Blue
         AppDestination.Terminal -> MJRAccent.DarkGreen
+        AppDestination.AgentDesktop -> MJRAccent.Teal
         AppDestination.Sftp -> MJRAccent.Orange
         AppDestination.Container -> MJRAccent.Indigo
         AppDestination.Server -> MJRAccent.Magenta
@@ -2957,7 +3003,7 @@ private fun DestinationRow(
 }
 
 private enum class SettingsPage {
-    MENU, TERMINAL, SFTP, METRICS, TAB_ORDER, KNOWN_HOSTS, THEME,
+    MENU, TERMINAL, AGENT, SFTP, METRICS, TAB_ORDER, KNOWN_HOSTS, THEME,
     BOOKMARKS, LEGEND, UPDATE, ABOUT
 }
 
@@ -2969,6 +3015,8 @@ fun SettingsScreen(store: AppStore, onBack: (() -> Unit)?) {
     when (page) {
         SettingsPage.TERMINAL ->
             TerminalSettingsScreen(store) { backToMenu() }
+        SettingsPage.AGENT ->
+            AgentSettingsScreen(store) { backToMenu() }
         SettingsPage.SFTP -> SftpSettingsScreen(store) { backToMenu() }
         SettingsPage.METRICS ->
             MetricsSettingsScreen(store) { backToMenu() }
@@ -3006,6 +3054,13 @@ fun SettingsScreen(store: AppStore, onBack: (() -> Unit)?) {
                             "Terminal Settings",
                             "${store.quickCommands.size} perintah siap pakai"
                         ) { page = SettingsPage.TERMINAL }
+                    }
+                    item {
+                        SettingRow(
+                            Icons.Outlined.Computer, MJRAccent.Teal,
+                            "MJR Agent Desktop",
+                            "Relay, token, device Mac/Windows"
+                        ) { page = SettingsPage.AGENT }
                     }
                     item {
                         SettingRow(
