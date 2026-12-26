@@ -3470,7 +3470,7 @@ struct SettingsView: View {
                              + "dan AI Chat dalam satu app.")
                             .multilineTextAlignment(.center)
                             .foregroundStyle(.secondary)
-                        Text("Versi 0.3.71")
+                        Text("Versi 0.3.73")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Spacer()
