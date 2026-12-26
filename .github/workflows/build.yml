@@ -223,16 +223,15 @@ jobs:
           retention-days: 14
           compression-level: 0
 
-  # Utama SEMENTARA Intel (macos-26-intel): pool arm64 macos-26 pernah
-  # antre >2 jam. Ini bukan pilihan permanen — kembalikan macos-26 jadi
-  # utama begitu antreannya normal, Intel jadi fallback lagi.
+  # Utama macos-26 (arm64) atas keputusan user 2026-12-26: runner
+  # Intel meng-compile LLVM/z3 dari source berjam-jam untuk Alpine.
   build-ipa:
     uses: ./.github/workflows/build-ipa.yml
     with:
-      runner: macos-26-intel
-      artifact-name: mjr-files-ipa-intel
+      runner: macos-26
+      artifact-name: mjr-files-ipa-macos26
 
-  # Fallback ke macos-26 (arm64): jalan bila job utama Intel gagal
+  # Fallback ke macos-26-intel: jalan bila job utama macos-26 gagal
   # (failure) ATAU job-nya dibatalkan (cancelled, mis. timeout).
   # !cancelled() menjaga supaya pembatalan seluruh workflow (mis.
   # concurrency cancel-in-progress oleh push baru) tidak menghidupkan
@@ -245,8 +244,8 @@ jobs:
     if: ${{ !cancelled() && (needs.build-ipa.result == 'failure' || needs.build-ipa.result == 'cancelled') }}
     uses: ./.github/workflows/build-ipa.yml
     with:
-      runner: macos-26
-      artifact-name: mjr-files-ipa-macos26
+      runner: macos-26-intel
+      artifact-name: mjr-files-ipa-intel
 
   # Release hanya bila APK sukses DAN salah satu IPA (utama/fallback)
   # sukses, hanya dari main, dan workflow tidak sedang dibatalkan.
@@ -269,14 +268,14 @@ jobs:
         run: |
           cp artifacts/mjr-files-apk/MJR-Files.apk ./MJR-Files.apk
           if [ -f artifacts/mjr-files-ipa-intel/MJR-Files.ipa ] && [ -f artifacts/mjr-files-ipa-macos26/MJR-Files.ipa ]; then
-            echo "::warning::Dua artifact IPA ada (utama sempat upload lalu job dibatalkan); memakai IPA job utama Intel."
+            echo "::warning::Dua artifact IPA ada (utama sempat upload lalu job dibatalkan); memakai IPA job utama macos-26."
           fi
-          if [ -f artifacts/mjr-files-ipa-intel/MJR-Files.ipa ]; then
-            cp artifacts/mjr-files-ipa-intel/MJR-Files.ipa ./MJR-Files.ipa
-            echo "IPA dari job utama (macos-26-intel)."
-          elif [ -f artifacts/mjr-files-ipa-macos26/MJR-Files.ipa ]; then
+          if [ -f artifacts/mjr-files-ipa-macos26/MJR-Files.ipa ]; then
             cp artifacts/mjr-files-ipa-macos26/MJR-Files.ipa ./MJR-Files.ipa
-            echo "IPA dari job fallback (macos-26)."
+            echo "IPA dari job utama (macos-26)."
+          elif [ -f artifacts/mjr-files-ipa-intel/MJR-Files.ipa ]; then
+            cp artifacts/mjr-files-ipa-intel/MJR-Files.ipa ./MJR-Files.ipa
+            echo "IPA dari job fallback (macos-26-intel)."
           else
             echo "::error::Artifact IPA tidak ditemukan."
             find artifacts -type f || true
