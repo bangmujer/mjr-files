@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- MJR Files desktop agent LaunchAgent.
+     install-macos.sh replaces __HOME__ and __PYTHON__ and copies this
+     to ~/Library/LaunchAgents/. Do not load this template as-is. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.bangmujer.mjr-agent</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>__PYTHON__</string>
+        <string>__HOME__/.mjr-agent/mjr_agent.py</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+    <key>StandardOutPath</key>
+    <string>__HOME__/.mjr-agent/agent.log</string>
+    <key>StandardErrorPath</key>
+    <string>__HOME__/.mjr-agent/agent.log</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+</dict>
+</plist>
