@@ -199,7 +199,7 @@ struct BrowserLocalView: View {
     @Binding var statusText: String
     @State var addressText: String = ""
     @State var shareItem: BrowserShareItem? = nil
-    @State var showPythonSheet = false
+    @State var showScriptSheet = false
     @State var showHAREntries = false
     @State var showSavedLinks = false
 
@@ -241,8 +241,8 @@ struct BrowserLocalView: View {
         .sheet(item: $shareItem) { item in
             BrowserShareSheet(url: item.url)
         }
-        .sheet(isPresented: $showPythonSheet) {
-            BrowserPythonSheet(statusText: $statusText)
+        .sheet(isPresented: $showScriptSheet) {
+            BrowserScriptSheet(statusText: $statusText)
         }
         .sheet(isPresented: $showHAREntries) {
             BrowserHAREntriesSheet()
@@ -455,9 +455,9 @@ struct BrowserLocalView: View {
             }
             .disabled(store.harEntries.isEmpty)
             Button {
-                showPythonSheet = true
+                showScriptSheet = true
             } label: {
-                Label("Buat script Python",
+                Label("Buat script Python/PHP",
                       systemImage: "chevron.left.forwardslash.chevron.right")
             }
             .disabled(store.harEntries.isEmpty)
@@ -572,12 +572,14 @@ struct BrowserHAREntriesSheet: View {
     }
 }
 
-// MARK: - HAR -> Python (filter, pilih, pratinjau, simpan)
+// MARK: - HAR -> Python/PHP (bahasa, filter, pilih,
+// pratinjau, simpan)
 
-struct BrowserPythonSheet: View {
+struct BrowserScriptSheet: View {
     @ObservedObject var store = BrowserStore.shared
     @Binding var statusText: String
     @Environment(\.dismiss) var dismiss
+    @State var language: String = "python"
     @State var filter: String = "xhr-fetch"
     @State var selectedIds: Set<String> = []
     @State var name: String = ""
@@ -591,10 +593,18 @@ struct BrowserPythonSheet: View {
                 ? selectedIds : nil)
     }
 
+    private var isPHP: Bool { language == "php" }
+    private var fileExtension: String {
+        isPHP ? ".php" : ".py"
+    }
     private var previewCode: String {
-        store.generatePython(
-            entries: entries,
-            name: name.isEmpty ? "Browser HAR" : name)
+        isPHP
+            ? store.generatePHP(
+                entries: entries,
+                name: name.isEmpty ? "Browser HAR" : name)
+            : store.generatePython(
+                entries: entries,
+                name: name.isEmpty ? "Browser HAR" : name)
     }
 
     var body: some View {
@@ -611,6 +621,22 @@ struct BrowserPythonSheet: View {
                         systemImage: "exclamationmark.shield")
                         .font(.footnote)
                         .foregroundStyle(.orange)
+                }
+                Section("Bahasa") {
+                    Picker("Bahasa", selection: $language) {
+                        Text("Python").tag("python")
+                        Text("PHP").tag("php")
+                    }
+                    .pickerStyle(.segmented)
+                    Text(isPHP
+                         ? "Script PHP cURL; di menu Script "
+                            + "tersimpan grup PHP sebagai shell "
+                            + "heredoc php, file .php mentah "
+                            + "siap php file.php."
+                         : "Script Python requests; tersimpan "
+                            + "grup Python, file .py mentah.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 Section("Filter") {
                     Picker("Filter", selection: $filter) {
@@ -665,7 +691,7 @@ struct BrowserPythonSheet: View {
                     TextField("Mis. Ambil data API",
                               text: $name)
                 }
-                Section("Pratinjau Python") {
+                Section(isPHP ? "Pratinjau PHP" : "Pratinjau Python") {
                     ScrollView(.horizontal,
                                showsIndicators: false) {
                         Text(entries.isEmpty
@@ -687,20 +713,22 @@ struct BrowserPythonSheet: View {
                     Button {
                         save()
                     } label: {
-                        Label("Simpan ke menu Script + file .py",
+                        Label("Simpan ke menu Script + file "
+                              + fileExtension,
                               systemImage: "square.and.arrow.down")
                     }
                     .disabled(entries.isEmpty)
                     Button {
                         saveAndShare()
                     } label: {
-                        Label("Simpan lalu bagikan .py",
+                        Label("Simpan lalu bagikan " + fileExtension,
                               systemImage: "square.and.arrow.up")
                     }
                     .disabled(entries.isEmpty)
                 }
             }
-            .navigationTitle("Buat Script Python")
+            .navigationTitle(isPHP ? "Buat Script PHP"
+                             : "Buat Script Python")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -715,10 +743,13 @@ struct BrowserPythonSheet: View {
 
     private func save() {
         do {
-            let saved = try store.savePythonScript(
-                name: name, entries: entries)
+            let saved = try store.saveScript(
+                name: name, entries: entries,
+                language: language)
             localStatus = "Tersimpan: \(saved.scriptName) "
-                + "(menu Script, grup Python) · \(saved.filePath)"
+                + "(menu Script, grup "
+                + "\(isPHP ? "PHP" : "Python")) "
+                + "· \(saved.filePath)"
             statusText = localStatus
         } catch {
             localStatus = error.localizedDescription
@@ -727,8 +758,9 @@ struct BrowserPythonSheet: View {
 
     private func saveAndShare() {
         do {
-            let saved = try store.savePythonScript(
-                name: name, entries: entries)
+            let saved = try store.saveScript(
+                name: name, entries: entries,
+                language: language)
             localStatus = "Tersimpan: \(saved.scriptName) "
                 + "· \(saved.filePath)"
             statusText = localStatus
@@ -751,7 +783,7 @@ struct BrowserRemoteView: View {
     @State var typeSelector: String = ""
     @State var typeText: String = ""
     @State var busy = false
-    @State var showPythonSheet = false
+    @State var showScriptSheet = false
     @State var shareItem: BrowserShareItem? = nil
 
     private var installCommands: String {
@@ -803,8 +835,8 @@ struct BrowserRemoteView: View {
                 _ = try? await store.remoteFetchScreenshot()
             }
         }
-        .sheet(isPresented: $showPythonSheet) {
-            BrowserPythonSheet(statusText: $statusText)
+        .sheet(isPresented: $showScriptSheet) {
+            BrowserScriptSheet(statusText: $statusText)
         }
         .sheet(item: $shareItem) { item in
             BrowserShareSheet(url: item.url)
@@ -1167,10 +1199,10 @@ struct BrowserRemoteView: View {
                 Button {
                     Task {
                         _ = try? await store.remoteHARFetch()
-                        showPythonSheet = true
+                        showScriptSheet = true
                     }
                 } label: {
-                    Label("Buat script Python",
+                    Label("Buat script Python/PHP",
                           systemImage: "chevron.left.forwardslash.chevron.right")
                 }
                 .buttonStyle(.bordered)

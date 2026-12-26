@@ -19,7 +19,7 @@ import WebKit
 // menangkap semua subresource (img/css/script yang dimuat
 // parser), header Cookie asli, atau status HTTP navigasi
 // dokumen — WebKit tidak mengeksposnya. Entri navigasi
-// karena itu berstatus 0. Script Python hasil generate
+// karena itu berstatus 0. Script Python/PHP hasil generate
 // memuat nilai header/cookie ASLI (termasuk Authorization/
 // Cookie) supaya bisa dijalankan; teks hasil tool AI selalu
 // diredaksi, nilai penuh hanya ada di file script tersimpan.
@@ -94,7 +94,7 @@ struct HAREntry: Identifiable, Codable, Equatable {
 
 // Redaksi rahasia untuk teks yang kembali ke model / tampil
 // di log tool. Nilai penuh hanya boleh ada di file script
-// Python yang user simpan sendiri.
+// Python/PHP yang user simpan sendiri.
 func browserRedactSecrets(_ text: String) -> String {
     var out = text
     // Template per pola: jumlah grup beda, $3 hanya
@@ -1464,11 +1464,198 @@ final class BrowserStore: NSObject, ObservableObject,
         return out
     }
 
-    // Simpan ke menu Script (kind python, grup Python,
-    // tidak auto-run) + file .py di Documents/MJR Files/AI
-    // untuk dibagikan. Mengembalikan (nama script, path .py).
-    func savePythonScript(name rawName: String,
-                          entries: [HAREntry])
+
+    // MARK: Generator PHP (cURL) dari HAR
+
+    static func phpLiteral(_ value: String) -> String {
+        "'" + value
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "'", with: "\\'")
+            + "'"
+    }
+
+    static func phpArrayLiteral(
+        _ pairs: [(String, String)], indent: String) -> String {
+        if pairs.isEmpty { return "[]" }
+        let lines = pairs.map {
+            indent + "    " + phpLiteral($0.0) + " => "
+                + phpLiteral($0.1) + ","
+        }
+        return "[\n" + lines.joined(separator: "\n")
+            + "\n" + indent + "]"
+    }
+
+    func generatePHP(entries: [HAREntry],
+                     name: String) -> String {
+        var cookies: [(String, String)] = []
+        var cookieSeen = Set<String>()
+        for entry in entries {
+            if let cookie = entry.headerValue(
+                "Cookie", in: entry.requestHeaders) {
+                for part in cookie.split(separator: ";") {
+                    let pair = part.trimmingCharacters(
+                        in: .whitespaces)
+                    guard let eq = pair.firstIndex(of: "=")
+                    else { continue }
+                    let key = String(pair[..<eq])
+                    let value = String(pair[pair.index(
+                        after: eq)...])
+                    if cookieSeen.insert(key).inserted {
+                        cookies.append((key, value))
+                    } else if let i = cookies.firstIndex(
+                        where: { $0.0 == key }) {
+                        cookies[i].1 = value
+                    }
+                }
+            }
+        }
+        let safeName = name
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+        var out = "<?php\n// " + safeName + "\n"
+        out += "// Dibuat MJR Files dari rekaman HAR browser.\n"
+        out += "// PERINGATAN: file ini memuat header/cookie "
+            + "ASLI\n// (termasuk Authorization/Cookie bila ada "
+            + "di rekaman).\n// Jangan dibagikan tanpa "
+            + "membersihkannya dulu.\n"
+        out += "// Butuh PHP CLI dengan ekstensi cURL: "
+            + "php script.php\n\n"
+        out += "$cookieJar = __DIR__ . '/cookies.txt';\n"
+        let cookieString = cookies
+            .map { $0.0 + "=" + $0.1 }
+            .joined(separator: "; ")
+        out += "$cookieString = "
+            + Self.phpLiteral(cookieString) + ";\n"
+        let dropHeaders: Set<String> = [
+            "host", "content-length", "cookie",
+            "accept-encoding", "connection",
+        ]
+        for (index, entry) in entries.enumerated() {
+            let n = index + 1
+            let components = URLComponents(string: entry.url)
+            var base = components
+            let params: [(String, String)] =
+                (components?.queryItems ?? []).map {
+                    ($0.name, $0.value ?? "")
+                }
+            base?.queryItems = nil
+            let url = base?.string ?? entry.url
+            let headers: [(String, String)] =
+                entry.requestHeaders
+                    .filter {
+                        !dropHeaders.contains(
+                            $0.name.lowercased())
+                    }
+                    .map { ($0.name, $0.value) }
+            out += "\n// \(n). \(entry.method) \(entry.url) "
+                + "(status rekaman: "
+                + "\(entry.status == 0 ? "-" : String(entry.status)))\n"
+            if params.isEmpty {
+                out += "$url\(n) = "
+                    + Self.phpLiteral(url) + ";\n"
+            } else {
+                out += "$url\(n) = "
+                    + Self.phpLiteral(url)
+                    + " . '?' . http_build_query("
+                    + Self.phpArrayLiteral(
+                        params, indent: "") + ");\n"
+            }
+            out += "$headers\(n) = [\n"
+            for header in headers {
+                out += "    "
+                    + Self.phpLiteral(
+                        header.0 + ": " + header.1) + ",\n"
+            }
+            out += "];\n"
+            let body = entry.requestBody
+            let contentType = entry.requestContentType
+                .lowercased()
+            var hasBody = false
+            if !body.isEmpty {
+                hasBody = true
+                if contentType.contains("json"),
+                   let data = body.data(using: .utf8),
+                   (try? JSONSerialization.jsonObject(
+                       with: data)) != nil {
+                    out += "$body\(n) = json_encode("
+                        + "json_decode("
+                        + Self.phpLiteral(body)
+                        + ", true));\n"
+                } else if contentType.contains(
+                    "application/x-www-form-urlencoded") {
+                    var formComponents = URLComponents()
+                    formComponents.query = body
+                    let form: [(String, String)] =
+                        (formComponents.queryItems ?? [])
+                            .map { ($0.name, $0.value ?? "") }
+                    if form.isEmpty {
+                        out += "$body\(n) = "
+                            + Self.phpLiteral(body) + ";\n"
+                    } else {
+                        out += "$body\(n) = "
+                            + "http_build_query("
+                            + Self.phpArrayLiteral(
+                                form, indent: "") + ");\n"
+                    }
+                } else {
+                    out += "$body\(n) = "
+                        + Self.phpLiteral(body) + ";\n"
+                }
+            }
+            out += "$ch = curl_init();\n"
+            out += "curl_setopt_array($ch, [\n"
+            out += "    CURLOPT_URL => $url\(n),\n"
+            out += "    CURLOPT_CUSTOMREQUEST => "
+                + Self.phpLiteral(entry.method) + ",\n"
+            out += "    CURLOPT_RETURNTRANSFER => true,\n"
+            out += "    CURLOPT_FOLLOWLOCATION => true,\n"
+            out += "    CURLOPT_MAXREDIRS => 5,\n"
+            out += "    CURLOPT_TIMEOUT => 30,\n"
+            out += "    CURLOPT_ENCODING => '',\n"
+            out += "    CURLOPT_HTTPHEADER => "
+                + "$headers\(n),\n"
+            out += "    CURLOPT_COOKIE => $cookieString,\n"
+            out += "    CURLOPT_COOKIEJAR => $cookieJar,\n"
+            out += "    CURLOPT_COOKIEFILE => $cookieJar,\n"
+            if entry.method.uppercased() == "HEAD" {
+                out += "    CURLOPT_NOBODY => true,\n"
+            }
+            if hasBody {
+                out += "    CURLOPT_POSTFIELDS => "
+                    + "$body\(n),\n"
+            }
+            out += "]);\n"
+            out += "$response\(n) = curl_exec($ch);\n"
+            out += "$status\(n) = curl_getinfo($ch, "
+                + "CURLINFO_RESPONSE_CODE);\n"
+            out += "if ($response\(n) === false) {\n"
+            out += "    fwrite(STDERR, '[\(n)] curl error: ' "
+                + ". curl_error($ch) . PHP_EOL);\n"
+            out += "    $response\(n) = '';\n}\n"
+            out += "curl_close($ch);\n"
+            out += "echo '[\(n)] ' . $status\(n) . ' ' "
+                + ". $url\(n) . PHP_EOL;\n"
+            let ext = entry.mimeType.contains("json")
+                ? "json"
+                : entry.mimeType.contains("html")
+                    ? "html" : "txt"
+            out += "file_put_contents(__DIR__ . "
+                + "'/response_\(n).\(ext)', $response\(n));\n"
+        }
+        return out
+    }
+
+    // Simpan ke menu Script + file .py/.php di
+    // Documents/MJR Files/AI untuk dibagikan. Python:
+    // kind python grup Python. PHP: tidak ada kind php di
+    // menu Script (hanya shell/python/timpa), jadi code
+    // menu Script adalah shell heredoc `php <<'PHPEOF'`
+    // grup PHP supaya Run di server menjalankan PHP CLI,
+    // sedangkan file .php mentah siap `php file.php`.
+    // Mengembalikan (nama script, id, path file).
+    func saveScript(name rawName: String,
+                    entries: [HAREntry],
+                    language rawLanguage: String)
         throws -> (scriptName: String, scriptId: String,
                    filePath: String) {
         guard !entries.isEmpty else {
@@ -1476,20 +1663,64 @@ final class BrowserStore: NSObject, ObservableObject,
                 "Belum ada entri HAR untuk dijadikan script. "
                 + "Rekam HAR dulu.")
         }
-        let name = rawName.trimmingCharacters(
+        let language = rawLanguage.lowercased()
+        guard language == "python" || language == "php"
+        else {
+            throw RemoteError.message(
+                "Bahasa script tidak dikenal: "
+                + "\(rawLanguage). Pakai python atau php.")
+        }
+        let isPHP = language == "php"
+        var name = rawName.trimmingCharacters(
             in: .whitespacesAndNewlines)
+        for suffix in [".py", ".php"]
+        where name.lowercased().hasSuffix(suffix) {
+            name = String(name.dropLast(suffix.count))
+        }
         let finalName = name.isEmpty
             ? "Browser HAR \(Self.fileStamp())" : name
-        let code = generatePython(entries: entries,
-                                  name: finalName)
+        let code = isPHP
+            ? generatePHP(entries: entries, name: finalName)
+            : generatePython(entries: entries,
+                             name: finalName)
+        let scriptCode: String
+        if isPHP {
+            var delimiter = "PHPEOF"
+            while code.split(separator: "\n").contains(
+                Substring(delimiter)) {
+                delimiter += "X"
+            }
+            scriptCode = "php <<'\(delimiter)'\n" + code
+                + (code.hasSuffix("\n") ? "" : "\n")
+                + delimiter + "\n"
+        } else {
+            scriptCode = code
+        }
         let saved = try aiSaveScriptToLibrary(
-            name: finalName, code: code, group: "Python",
-            kind: "python", updateExisting: false)
-        let fileName = finalName.lowercased().hasSuffix(".py")
-            ? finalName : finalName + ".py"
+            name: finalName, code: scriptCode,
+            group: isPHP ? "PHP" : "Python",
+            kind: isPHP ? "shell" : "python",
+            updateExisting: false)
+        let fileName = finalName + (isPHP ? ".php" : ".py")
         let url = try saveDataToAI(
             name: fileName, data: Data(code.utf8))
         return (saved.name, saved.id, Self.relativeAIPath(url))
+    }
+
+    func savePythonScript(name rawName: String,
+                          entries: [HAREntry])
+        throws -> (scriptName: String, scriptId: String,
+                   filePath: String) {
+        try saveScript(name: rawName, entries: entries,
+                       language: "python")
+    }
+
+    func savePHPScript(name rawName: String,
+                       entries: [HAREntry])
+        throws -> (scriptName: String, scriptId: String,
+                   filePath: String) {
+        try saveScript(name: rawName, entries: entries,
+                       language: "php")
     }
 
     // MARK: Klien Remote VPS (backend/browser_server.py)
@@ -1916,7 +2147,7 @@ final class BrowserStore: NSObject, ObservableObject,
 // (Lokal/Remote VPS), argumen "mode" opsional menimpa
 // per panggilan. Hasil selalu diredaksi rahasianya;
 // nilai Authorization/Cookie penuh hanya masuk file
-// script Python tersimpan, tidak pernah ke hasil tool.
+// script Python/PHP tersimpan, tidak pernah ke hasil tool.
 
 func browserToolNames() -> [String] {
     ["browser_open", "browser_list_tabs", "browser_close_tab",
@@ -1924,6 +2155,7 @@ func browserToolNames() -> [String] {
      "browser_extract", "browser_screenshot",
      "browser_har_start", "browser_har_stop",
      "browser_har_export", "browser_make_python_script",
+     "browser_make_php_script",
      "browser_action"]
 }
 
@@ -1932,6 +2164,7 @@ func browserToolDetail(tool: String,
     var parts = [tool]
     for key in ["action", "url", "text", "selector",
                 "direction", "mode", "name", "filter",
+                "language",
                 "tab_id"] {
         if let value = args[key] as? String, !value.isEmpty {
             // value/type tidak ditampilkan (bisa sensitif).
@@ -1941,7 +2174,8 @@ func browserToolDetail(tool: String,
     if let amount = args["amount"] as? NSNumber {
         parts.append("amount=\(amount.intValue)")
     }
-    if tool == "browser_make_python_script" {
+    if tool == "browser_make_python_script"
+        || tool == "browser_make_php_script" {
         parts.append("script memuat header/cookie asli "
                      + "rekaman — jangan dibagikan")
     }
@@ -2149,17 +2383,27 @@ func browserToolPerform(tool: String,
         result = "HAR tersimpan: "
             + BrowserStore.relativeAIPath(url)
             + " · \(entries.count) entri"
-    case "browser_make_python_script":
+    case "browser_make_python_script",
+         "browser_make_php_script":
         if mode == .remote {
             _ = try? await store.remoteHARFetch()
         }
         let entries = store.filteredHAREntries(
             filter: str("filter"))
-        let saved = try store.savePythonScript(
-            name: str("name"), entries: entries)
-        result = "Script Python tersimpan di menu Script: "
-            + "\(saved.scriptName) · grup Python · id "
-            + "\(saved.scriptId). File .py: \(saved.filePath)"
+        let language = effectiveTool
+            == "browser_make_php_script" ? "php"
+            : (str("language").isEmpty
+               ? "python" : str("language").lowercased())
+        let saved = try store.saveScript(
+            name: str("name"), entries: entries,
+            language: language)
+        let isPHP = language == "php"
+        result = "Script \(isPHP ? "PHP" : "Python") "
+            + "tersimpan di menu Script: "
+            + "\(saved.scriptName) · grup "
+            + "\(isPHP ? "PHP" : "Python") · id "
+            + "\(saved.scriptId). File "
+            + "\(isPHP ? ".php" : ".py"): \(saved.filePath)"
             + " · \(entries.count) request. Tidak dijalankan. "
             + "PERINGATAN: script memuat header/cookie asli "
             + "rekaman (Authorization/Cookie bila ada) — "

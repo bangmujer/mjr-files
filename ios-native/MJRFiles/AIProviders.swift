@@ -398,7 +398,23 @@ func aiToolDefinitions() -> [[String: Any]] {
             "type": "function",
             "function": [
                 "name": "browser_make_python_script",
-                "description": "Buat script Python requests dari entri HAR terekam, simpan ke menu Script (kind python, tidak auto-run) + file .py. filter: all/xhr-fetch/successful. PERINGATAN: script memuat header/cookie asli rekaman; hasil tool tidak memuat nilai rahasia.",
+                "description": "Buat script dari entri HAR terekam, simpan ke menu Script (tidak auto-run) + file mentah. language: python (requests, kind python, file .py, default) atau php (cURL, grup PHP shell heredoc php, file .php). filter: all/xhr-fetch/successful. PERINGATAN: script memuat header/cookie asli rekaman; hasil tool tidak memuat nilai rahasia.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "name": ["type": "string"],
+                        "language": ["type": "string", "enum": ["python", "php"]],
+                        "filter": ["type": "string", "enum": ["all", "xhr-fetch", "successful"]],
+                        "mode": ["type": "string", "enum": ["lokal", "remote"]],
+                    ],
+                ],
+            ],
+        ],
+        [
+            "type": "function",
+            "function": [
+                "name": "browser_make_php_script",
+                "description": "Alias browser_make_python_script dengan language=php: buat script PHP cURL dari entri HAR terekam, simpan ke menu Script grup PHP (shell heredoc php, tidak auto-run) + file .php. filter: all/xhr-fetch/successful. PERINGATAN: script memuat header/cookie asli rekaman; hasil tool tidak memuat nilai rahasia.",
                 "parameters": [
                     "type": "object",
                     "properties": [

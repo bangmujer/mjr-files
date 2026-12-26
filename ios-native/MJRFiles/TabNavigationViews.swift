@@ -40,7 +40,7 @@ enum AppDestination: String, CaseIterable, Identifiable {
         case .forward: return "Local, SOCKS5, dan Remote tunnel SSH"
         case .script: return "Script & Group, jalankan ke banyak server"
         case .aiChat: return "Asisten AI dengan akses SFTP/Backend"
-        case .browser: return "Browser lokal/Remote VPS, HAR ke Python"
+        case .browser: return "Browser lokal/Remote VPS, HAR ke Python/PHP"
         case .privateKey: return "SSH keys, fingerprint, add to servers"
         case .update: return "Cek rilis terbaru dari GitHub"
         case .settings: return "Terminal, SFTP, Metrics, tab, tema"

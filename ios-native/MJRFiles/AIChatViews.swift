@@ -1862,8 +1862,10 @@ final class AIChatEngine: ObservableObject {
         atau Remote VPS Chromium sesuai pengaturan Browser, \
         argumen mode lokal/remote menimpa) plus perekam HAR: \
         browser_har_start, browser_har_stop, browser_har_export, \
-        dan browser_make_python_script untuk mengubah rekaman \
-        HAR jadi script Python requests di menu Script (script \
+        dan browser_make_python_script (language python/php; \
+        alias browser_make_php_script) untuk mengubah rekaman \
+        HAR jadi script Python requests / PHP cURL di menu \
+        Script (script \
         memuat header/cookie asli rekaman, peringatkan user \
         jangan membagikannya). Batas browser: \
         tidak ada login otomatis, captcha/OTP harus diselesaikan \
@@ -1929,8 +1931,10 @@ final class AIChatEngine: ObservableObject {
             + "atau Remote VPS), perekam HAR "
             + "browser_har_start/browser_har_stop/"
             + "browser_har_export/"
-            + "browser_make_python_script (mengubah rekaman "
-            + "HAR jadi script Python requests di menu "
+            + "browser_make_python_script language "
+            + "python/php atau browser_make_php_script "
+            + "(mengubah rekaman HAR jadi script Python "
+            + "requests / PHP cURL di menu "
             + "Script; script memuat header/cookie asli "
             + "rekaman, peringatkan user jangan "
             + "membagikannya), web_search, web_fetch, "
@@ -2011,8 +2015,9 @@ final class AIChatEngine: ObservableObject {
             + "scroll/extract/screenshot (Lokal/Remote VPS) "
             + "plus perekam HAR browser_har_start/"
             + "browser_har_stop/browser_har_export/"
-            + "browser_make_python_script (HAR jadi script "
-            + "Python requests di menu Script; script memuat "
+            + "browser_make_python_script language "
+            + "python/php (HAR jadi script Python requests / "
+            + "PHP cURL di menu Script; script memuat "
             + "header/cookie asli, jangan dibagikan) dari HP "
             + "untuk info terkini. "
             + "Alat panel server (cpanel/directadmin/plesk/"
@@ -2119,7 +2124,8 @@ final class AIChatEngine: ObservableObject {
         case "browser_close_tab", "browser_click",
              "browser_type", "browser_har_start",
              "browser_har_stop", "browser_har_export",
-             "browser_make_python_script":
+             "browser_make_python_script",
+             "browser_make_php_script":
             return true
         case "cloudflare_action", "plesk_action":
             return ((args["method"] as? String) ?? "GET")
@@ -2152,7 +2158,8 @@ final class AIChatEngine: ObservableObject {
              "browser_extract", "browser_screenshot",
              "browser_har_start", "browser_har_stop",
              "browser_har_export",
-             "browser_make_python_script":
+             "browser_make_python_script",
+             "browser_make_php_script":
             return browserToolDetail(tool: tool, args: args)
         case "cpanel_action", "directadmin_action",
              "plesk_action", "cloudflare_action":
@@ -2899,7 +2906,8 @@ final class AIChatEngine: ObservableObject {
             + "web_fetch, browser_action, browser gabungan "
             + "(browser_open/click/type/scroll/extract/"
             + "screenshot + HAR browser_har_start/stop/"
-            + "export/make_python_script), dan aksi panel "
+            + "export/make_python_script/make_php_script), "
+            + "dan aksi panel "
             + "(cpanel/directadmin/plesk/cloudflare). Kamu tidak "
             + "punya tool dan tidak mengeksekusi apa pun: jangan "
             + "klaim sudah menjalankan/memeriksa sesuatu. Sebut "
@@ -3734,7 +3742,8 @@ final class AIChatEngine: ObservableObject {
                  "browser_scroll", "browser_extract",
                  "browser_screenshot", "browser_har_start",
                  "browser_har_stop", "browser_har_export",
-                 "browser_make_python_script":
+                 "browser_make_python_script",
+                 "browser_make_php_script":
                 item.output = try await browserToolPerform(
                     tool: tool, args: args)
                 item.state = "done"
@@ -4963,8 +4972,10 @@ struct AIChatView: View {
                       ? " Tanpa login otomatis; captcha/OTP "
                         + "diselesaikan user, jangan masukkan "
                         + "kredensial."
-                        + (pending.tool
+                        + ((pending.tool
                             == "browser_make_python_script"
+                            || pending.tool
+                            == "browser_make_php_script")
                            ? " Script hasil memuat header/"
                              + "cookie asli rekaman HAR."
                            : "")
@@ -7112,7 +7123,9 @@ struct AIToolCard: View {
         case "browser_har_start", "browser_har_stop",
              "browser_har_export": return "HAR"
         case "browser_make_python_script":
-            return "HAR ke Python"
+            return "HAR ke Python/PHP"
+        case "browser_make_php_script":
+            return "HAR ke PHP"
         case "cpanel_action": return "cPanel"
         case "directadmin_action": return "DirectAdmin"
         case "plesk_action": return "Plesk"
@@ -7136,6 +7149,7 @@ struct AIToolCard: View {
              "browser_screenshot", "browser_har_start",
              "browser_har_stop", "browser_har_export",
              "browser_make_python_script",
+             "browser_make_php_script",
              "cpanel_action", "directadmin_action",
              "plesk_action", "cloudflare_action": return "Aksi"
         case "save_file": return "File"

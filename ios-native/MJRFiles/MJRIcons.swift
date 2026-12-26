@@ -495,7 +495,8 @@ func mjrToolIconSpec(_ toolName: String)
     case "browser_har_start", "browser_har_stop",
          "browser_har_export":
         return ("record.circle", MJRAccent.red)
-    case "browser_make_python_script":
+    case "browser_make_python_script",
+         "browser_make_php_script":
         return ("chevron.left.forwardslash.chevron.right",
                 MJRAccent.yellow)
     case "cpanel_action":
