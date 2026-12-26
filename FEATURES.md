@@ -62,7 +62,7 @@
   stop, log langkah tugas; kolom password/kartu/OTP ditolak diisi,
   captcha/OTP/login manual
 - Rekam HAR 1.2 (header, postData, body dibatasi, timing) lalu ubah
-  jadi script Python yang bisa dijalankan, simpan ke menu Script;
+  jadi script Python (`requests`) atau PHP (cURL) yang bisa dijalankan, simpan ke menu Script;
   rahasia hanya masuk script sesudah approval dan diredaksi di chat
 - Target AI "Tanpa Target (Chat Saja)": tanpa VM/server, tool
   browser/web/simpan jalan, `run_script` tidak tersedia apa adanya
