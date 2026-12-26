@@ -152,10 +152,17 @@ xcodebuild -project MJRFiles.xcodeproj -scheme MJRFiles \
 ## MJR Agent Desktop (v0.3.73)
 
 AI Chat bisa berkomunikasi dengan terminal Mac/Windows lewat agent
-outbound-only (`desktop/mjr_agent.py`, Python stdlib) + relay di VPS
-(`backend/agent_relay.py`). Desktop tidak membuka port masuk; agent
-menyambung keluar via WebSocket bertoken. Target per device muncul di
-picker AI Chat (shell zsh/bash di Mac; PowerShell/cmd/WSL di Windows),
-output streaming, Stop membunuh proses remote, approval tetap.
-Akses file dan shell penuh setingkat user desktop, tanpa batas folder
-dan tanpa elevasi root/admin otomatis. Panduan: `docs/agent-desktop.md`.
+Python stdlib (`desktop/mjr_agent.py`) dengan mode koneksi
+**Relay | Langsung | Otomatis** di app. **Langsung** (default ON,
+port 8794, HTTP bertoken) bicara langsung ke desktop lewat
+LAN/Tailscale — **tanpa VPS**, dan tetap jalan kalau VPS habis
+masa/mati. **Relay** (opsional, `backend/agent_relay.py` di VPS)
+adalah jalur outbound WebSocket bertoken untuk beda jaringan tanpa
+Tailscale; **Otomatis** mencoba Langsung dulu lalu jatuh ke Relay.
+Target per device muncul di picker AI Chat (shell zsh/bash di Mac;
+PowerShell/cmd/WSL di Windows), output streaming, Stop membunuh
+proses remote, approval tetap. Akses file dan shell penuh setingkat
+user desktop, tanpa batas folder dan tanpa elevasi root/admin
+otomatis. Mode Langsung hanya untuk LAN/Tailscale — jangan
+port-forward 8794 ke internet publik tanpa TLS. Panduan:
+`docs/agent-desktop.md`.
