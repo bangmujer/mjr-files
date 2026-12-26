@@ -47,3 +47,10 @@ MJR_FILES_ROOT=/tmp/contoh MJR_FILES_REQUIRE_ACCESS=0 python3 server.py
 
 `MJR_FILES_REQUIRE_ACCESS=0` hanya untuk lokal; jangan dipakai di
 server yang terekspos.
+
+
+## agent_relay.py (v0.3.73)
+
+Relay MJR Agent Desktop: WebSocket untuk agent Mac/Windows +
+HTTP API untuk app, token `X-MJR-Token`, bind loopback default
+`127.0.0.1:8793`. Deploy + pairing: `docs/agent-desktop.md`.
