@@ -41,6 +41,7 @@ private func agentOnlineDot(_ online: Bool) -> some View {
 
 // Status satu device apa adanya: online lewat jalur
 // mana, atau offline + mode yang dipilih.
+@MainActor
 private func agentDeviceStatusLine(
     _ device: AgentDevice,
     store: AgentDesktopStore) -> String {
@@ -814,6 +815,20 @@ struct AgentDeviceView: View {
         }
     }
 
+    @MainActor
+    private func offlineDeviceText(
+        _ device: AgentDevice) -> String {
+        let modeLabel = store.mode(for: device.id).label
+        var text = "Device offline (mode " + modeLabel + "): "
+        text += "terminal dan file tidak "
+        text += "dijalankan/dialihkan ke device lain. "
+        text += "Nyalakan agent di desktop itu — "
+        text += "mode Langsung cukup LAN/Tailscale "
+        text += "tanpa VPS — lalu refresh atau "
+        text += "Tes koneksi di bawah."
+        return text
+    }
+
     @ViewBuilder
     private func deviceSection(
         _ device: AgentDevice) -> some View {
@@ -839,14 +854,7 @@ struct AgentDeviceView: View {
                 }
             }
             if !device.online {
-                Text("Device offline (mode "
-                     + store.mode(for: device.id).label
-                     + "): terminal dan file tidak "
-                     + "dijalankan/dialihkan ke device "
-                     + "lain. Nyalakan agent di desktop "
-                     + "itu — mode Langsung cukup LAN/"
-                     + "Tailscale tanpa VPS — lalu refresh "
-                     + "atau Tes koneksi di bawah.")
+                Text(offlineDeviceText(device))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                 Button {

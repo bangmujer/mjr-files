@@ -5404,24 +5404,7 @@ struct AIChatView: View {
                 engine.resolveApproval(false)
             }
         } message: { pending in
-            Text(pending.tool.hasPrefix("web_")
-                    || pending.tool.hasPrefix("browser_")
-                 ? "\(pending.script)\n\nBrowser Lokal di HP "
-                   + "atau Remote VPS sesuai mode Browser, "
-                   + "tanpa kredensial server."
-                   + (pending.tool.hasPrefix("browser_")
-                      ? " Tanpa login otomatis; captcha/OTP "
-                        + "diselesaikan user, jangan masukkan "
-                        + "kredensial."
-                        + ((pending.tool
-                            == "browser_make_python_script"
-                            || pending.tool
-                            == "browser_make_php_script")
-                           ? " Script hasil memuat header/"
-                             + "cookie asli rekaman HAR."
-                           : "")
-                      : "")
-                 : "\(pending.serverName)\n\n\(pending.script)")
+            Text(approvalMessageText(pending))
         }
         .onAppear {
             modelName = AIStore.model
@@ -5430,6 +5413,30 @@ struct AIChatView: View {
                 Task { await agentStore.refreshDevices() }
             }
         }
+    }
+
+    private func approvalMessageText(
+        _ pending: AIPendingApproval) -> String {
+        let isBrowser = pending.tool.hasPrefix("browser_")
+        let isWeb = pending.tool.hasPrefix("web_")
+        if isWeb || isBrowser {
+            var text = pending.script
+            text += "\n\nBrowser Lokal di HP "
+            text += "atau Remote VPS sesuai mode Browser, "
+            text += "tanpa kredensial server."
+            if isBrowser {
+                text += " Tanpa login otomatis; captcha/OTP "
+                text += "diselesaikan user, jangan masukkan "
+                text += "kredensial."
+                if pending.tool == "browser_make_python_script"
+                    || pending.tool == "browser_make_php_script" {
+                    text += " Script hasil memuat header/"
+                    text += "cookie asli rekaman HAR."
+                }
+            }
+            return text
+        }
+        return pending.serverName + "\n\n" + pending.script
     }
 
     // Sidebar riwayat gaya macOS: panel blur tembus cahaya

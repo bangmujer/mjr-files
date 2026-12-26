@@ -1727,7 +1727,8 @@ final class AgentDesktopStore: ObservableObject {
             } else {
                 rows = []
             }
-            return rows.compactMap { (row: [String: Any]) -> AgentFileEntry? in
+            let entries: [AgentFileEntry] = rows.compactMap {
+                (row: [String: Any]) -> AgentFileEntry? in
                 let entryPath = (row["path"] as? String) ?? ""
                 let name = (row["name"] as? String)
                     ?? (entryPath as NSString)
@@ -1748,12 +1749,13 @@ final class AgentDesktopStore: ObservableObject {
                     size: (row["size"] as? NSNumber)?
                         .int64Value)
             }
-            .sorted {
-                if $0.isDirectory != $1.isDirectory {
-                    return $0.isDirectory
+            return entries.sorted {
+                (a: AgentFileEntry, b: AgentFileEntry) -> Bool in
+                if a.isDirectory != b.isDirectory {
+                    return a.isDirectory
                 }
-                return $0.name.lowercased()
-                    < $1.name.lowercased()
+                return a.name.lowercased()
+                    < b.name.lowercased()
             }
         }
         return result.value
