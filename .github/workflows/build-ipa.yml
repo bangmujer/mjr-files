@@ -59,8 +59,11 @@ jobs:
           # Meson/Ninja via pip: brew install meson di runner
           # Intel meng-upgrade dependensi cmake/make dari source
           # dan membakar timeout job. Wheel pip jauh lebih cepat.
-          python3 -m pip install --user --upgrade meson ninja
-          export PATH="$(python3 -m site --user-base)/bin:$HOME/.local/bin:$PATH"
+          # Python runner externally-managed (PEP 668): venv
+          # sekali pakai, bukan pip --user.
+          python3 -m venv /tmp/mjr-alpine-venv
+          /tmp/mjr-alpine-venv/bin/python -m pip install --upgrade meson ninja
+          export PATH="/tmp/mjr-alpine-venv/bin:$PATH"
           # VDSO iSH butuh clang + lld LLVM. Formula lld terpisah
           # memastikan ld.lld benar-benar ada, bukan hanya prefix.
           brew list llvm >/dev/null 2>&1 || brew install llvm
