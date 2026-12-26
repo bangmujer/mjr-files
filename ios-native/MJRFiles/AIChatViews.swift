@@ -1403,9 +1403,12 @@ final class AIChatEngine: ObservableObject {
             let name = agentDevice?.name
                 ?? agentDeviceId ?? "Agent"
             let shell = agentShellLabel
-            return shell.isEmpty
+            let path = AgentDesktopStore.shared
+                .pathLabel(for: agentDeviceId ?? "")
+            let base = shell.isEmpty
                 ? "\(name) · Agent"
                 : "\(name) · Agent · \(shell)"
+            return path.isEmpty ? base : base + " · " + path
         }
         switch session.localTarget {
         case "none":
@@ -2069,8 +2072,12 @@ final class AIChatEngine: ObservableObject {
         let detail = device?.detailText ?? ""
         let shell = agentShellLabel.isEmpty
             ? "shell pertama device" : agentShellLabel
+        let pathNote = device?.pathLabel ?? ""
         let onlineNote = device?.online == true
-            ? "Device terdeteksi online saat terakhir dicek."
+            ? "Device terdeteksi online saat terakhir "
+                + "dicek"
+                + (pathNote.isEmpty
+                   ? "." : " via " + pathNote + ".")
             : "Status online device belum terkonfirmasi; "
                 + "bila offline run_script akan error apa "
                 + "adanya dan tidak dialihkan ke target lain."
@@ -2078,8 +2085,10 @@ final class AIChatEngine: ObservableObject {
             + "Target run_script: MJR Agent Desktop di "
             + "komputer user \"\(name)\""
             + (detail.isEmpty ? "" : " (\(detail))")
-            + ", shell \(shell). Agent di desktop connect "
-            + "keluar ke relay VPS; perintah jalan sebagai "
+            + ", shell \(shell). Agent di desktop "
+            + "terhubung via relay VPS atau langsung "
+            + "LAN/Tailscale sesuai mode device; perintah "
+            + "jalan sebagai "
             + "user desktop itu dengan akses penuh level user "
             + "(path mana pun yang bisa diakses user "
             + "itu, tanpa batas folder; tanpa elevasi "
@@ -3792,27 +3801,34 @@ final class AIChatEngine: ObservableObject {
         guard store.configured else {
             throw RemoteError.message(
                 "MJR Agent Desktop belum dikonfigurasi: "
-                + "endpoint relay/token kosong. Isi di "
-                + "menu Agent atau Chat Settings > MJR "
-                + "Agent Desktop. Perintah tidak dialihkan "
-                + "ke server/Local Native.")
+                + "token kosong, atau belum ada endpoint "
+                + "relay (VPS, opsional) maupun endpoint "
+                + "langsung/device manual. Isi di menu "
+                + "Agent atau Chat Settings > MJR Agent "
+                + "Desktop. Perintah tidak dialihkan ke "
+                + "server/Local Native.")
         }
         let devices = try await store.fetchDevices()
         guard let device = devices.first(
                 where: { $0.id == deviceId }) else {
             throw RemoteError.message(
                 "Device Agent \(deviceId) tidak dikenal "
-                + "relay (belum pernah pairing atau relay "
-                + "baru restart dan agent belum connect "
-                + "lagi). Perintah tidak dialihkan ke "
-                + "device/target lain.")
+                + "(tidak ada di daftar relay maupun "
+                + "device manual langsung; belum pairing, "
+                + "atau relay baru restart dan agent "
+                + "belum connect lagi). Perintah tidak "
+                + "dialihkan ke device/target lain.")
         }
         guard device.online else {
             throw RemoteError.message(
                 "Device \(device.name) · Agent sedang "
-                + "offline (terakhir \(device.lastSeenText)). "
-                + "Nyalakan mjr_agent.py di desktop itu; "
-                + "perintah tidak dialihkan ke target lain.")
+                + "offline (mode "
+                + store.mode(for: device.id).label
+                + ", terakhir \(device.lastSeenText)). "
+                + "Nyalakan agent di desktop itu — mode "
+                + "Langsung cukup LAN/Tailscale tanpa "
+                + "VPS; perintah tidak dialihkan ke "
+                + "target lain.")
         }
         let chosenShell = shell.isEmpty
             ? (device.shells.first?.id ?? "") : shell
@@ -3855,7 +3871,10 @@ final class AIChatEngine: ObservableObject {
             displayText: display,
             exitCode: result.exitCode,
             environment: "\(device.name) · Agent · "
-                + shellLabel)
+                + shellLabel
+                + (result.pathLabel.isEmpty
+                   ? ""
+                   : " · " + result.pathLabel))
     }
 
     // Routing run_script. originEnvironment (kartu retry /
@@ -5086,8 +5105,9 @@ struct AIChatView: View {
                       systemImage: "desktopcomputer")
             }
             Text(agentStore.configured
-                 ? "Belum ada device terdaftar di relay"
-                 : "Relay belum dikonfigurasi")
+                 ? "Belum ada device Agent (relay/manual "
+                    + "langsung)"
+                 : "Agent belum dikonfigurasi")
         } else {
             ForEach(agentStore.devices) { device in
                 Button {
@@ -5096,7 +5116,10 @@ struct AIChatView: View {
                     Label(
                         device.name + " · Agent"
                             + (device.online
-                               ? "" : " (offline)"),
+                               ? (device.pathLabel.isEmpty
+                                  ? ""
+                                  : " · " + device.pathLabel)
+                               : " (offline)"),
                         systemImage:
                             engine.agentDeviceId == device.id
                             ? "checkmark"

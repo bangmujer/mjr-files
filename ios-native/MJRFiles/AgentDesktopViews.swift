@@ -1,19 +1,27 @@
 import SwiftUI
 import UIKit
 
-// MARK: - Layar MJR Agent Desktop (v0.3.73)
+// MARK: - Layar MJR Agent Desktop (v0.3.73 + Langsung)
 //
 // Settings section (dipakai menu Agent + Chat Settings),
 // daftar device online/offline, terminal live per device
-// (output streaming polling chunk relay, input perintah,
+// (output streaming polling chunk, input perintah,
 // pilihan shell, Kill), dan browse file device
-// (list/baca/edit teks sederhana lewat API file relay).
-// Agent connect OUT ke relay; tidak ada port inbound di
-// Mac/Windows. Token hanya di Keychain. Akses penuh
-// level user desktop: tanpa batas folder, path mana pun
-// yang bisa diakses user desktop; tanpa elevasi
-// root/admin otomatis. Pengaman: token, approval per
-// alat di app, audit log di agent desktop.
+// (list/baca/edit teks sederhana). Dua jalur ke device
+// yang sama, mode per device Relay | Langsung |
+// Otomatis (bawaan Otomatis: Langsung dulu, gagal baru
+// Relay). VPS/relay opsional: mode Langsung bicara
+// langsung ke server agent di desktop lewat LAN/
+// Tailscale dan tetap jalan walau VPS expired. Device
+// direct-only bisa ditambah manual (nama + endpoint)
+// dan tetap tampil di picker tanpa relay. Token yang
+// sama untuk kedua jalur, hanya di Keychain. Akses
+// penuh level user desktop: tanpa batas folder, path
+// mana pun yang bisa diakses user desktop; tanpa
+// elevasi root/admin otomatis. Pengaman: token,
+// approval per alat di app, audit log di agent desktop,
+// dan verifikasi identitas endpoint langsung sebelum
+// perintah dikirim.
 
 private func agentDeviceIcon(_ device: AgentDevice) -> String {
     let os = device.os.lowercased()
@@ -31,6 +39,190 @@ private func agentOnlineDot(_ online: Bool) -> some View {
         .accessibilityLabel(online ? "Online" : "Offline")
 }
 
+// Status satu device apa adanya: online lewat jalur
+// mana, atau offline + mode yang dipilih.
+private func agentDeviceStatusLine(
+    _ device: AgentDevice,
+    store: AgentDesktopStore) -> String {
+    var parts: [String] = []
+    if !device.detailText.isEmpty {
+        parts.append(device.detailText)
+    }
+    if device.online {
+        parts.append("online"
+                     + (device.pathLabel.isEmpty
+                        ? "" : " · " + device.pathLabel))
+    } else {
+        parts.append("offline · terakhir "
+                     + device.lastSeenText)
+    }
+    parts.append("mode "
+                 + store.mode(for: device.id).label)
+    if device.manualFlag {
+        parts.append("manual")
+    }
+    if !device.shells.isEmpty {
+        parts.append(device.shells
+            .map { $0.label }.joined(separator: "/"))
+    }
+    return parts.joined(separator: " · ")
+}
+
+// Kontrol koneksi satu device: mode Relay/Langsung/
+// Otomatis, endpoint langsung (IP/host:port, port
+// bawaan 8794), salin URL langsung, tes per jalur.
+// Dipakai baris device di Settings dan layar device.
+struct AgentConnectionControls: View {
+    let deviceId: String
+    @ObservedObject var store = AgentDesktopStore.shared
+    @State var directText: String = ""
+    @State var busy = false
+    @State var result: String = ""
+
+    private var modeBinding: Binding<AgentConnectionMode> {
+        Binding(
+            get: { store.mode(for: deviceId) },
+            set: { newMode in
+                store.setMode(newMode, for: deviceId)
+                result = "Mode device ini: "
+                    + "\(newMode.label). "
+                    + modeNote(newMode)
+            })
+    }
+
+    private func modeNote(
+        _ mode: AgentConnectionMode) -> String {
+        switch mode {
+        case .relay:
+            return "Hanya lewat relay VPS."
+        case .direct:
+            return "Hanya langsung ke desktop "
+                + "(LAN/Tailscale), tanpa VPS."
+        case .automatic:
+            return "Langsung dicoba dulu bila endpoint "
+                + "langsung terisi, gagal baru Relay "
+                + "device yang sama."
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("Mode koneksi", selection: modeBinding) {
+                ForEach(AgentConnectionMode.allCases) { mode in
+                    Text(mode.label).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            TextField("Endpoint langsung, mis. 192.168.1.10 "
+                      + "atau 100.x.y.z (Tailscale)",
+                      text: $directText)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+                .font(.system(.caption,
+                              design: .monospaced))
+            Text("Tanpa port = 8794, tanpa skema = http://. "
+                 + "Hanya LAN/Tailscale — jangan "
+                 + "port-forward port agent ke internet "
+                 + "publik tanpa TLS.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                Button {
+                    store.setDirectEndpoint(
+                        directText, for: deviceId)
+                    directText = store.directEndpoint(
+                        for: deviceId)
+                    result = directText.isEmpty
+                        ? "Endpoint langsung dikosongkan."
+                        : "Endpoint langsung tersimpan: "
+                            + directText
+                } label: {
+                    Label("Simpan endpoint",
+                          systemImage: "key")
+                }
+                .buttonStyle(.bordered)
+                Button {
+                    let value = AgentDesktopStore
+                        .normalizedDirectEndpoint(directText)
+                    UIPasteboard.general.string = value
+                    result = value.isEmpty
+                        ? "Endpoint langsung masih kosong."
+                        : "URL langsung disalin: " + value
+                } label: {
+                    Label("Salin URL",
+                          systemImage: "doc.on.doc")
+                }
+                .buttonStyle(.bordered)
+                .disabled(directText.isEmpty)
+            }
+            HStack(spacing: 8) {
+                Button {
+                    saveDirect()
+                    Task { await runTest(direct: true) }
+                } label: {
+                    Label("Tes Langsung",
+                          systemImage: "wifi")
+                }
+                .buttonStyle(.bordered)
+                .disabled(busy)
+                Button {
+                    Task { await runTest(direct: false) }
+                } label: {
+                    Label("Tes Relay",
+                          systemImage:
+                            "antenna.radiowaves.left.and.right")
+                }
+                .buttonStyle(.bordered)
+                .disabled(busy)
+                Button {
+                    saveDirect()
+                    Task { await runBoth() }
+                } label: {
+                    Label("Tes keduanya",
+                          systemImage: "checkmark.circle")
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(busy)
+                if busy {
+                    ProgressView().controlSize(.small)
+                }
+            }
+            if !result.isEmpty {
+                Text(result)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .onAppear {
+            directText = store.directEndpoint(for: deviceId)
+        }
+    }
+
+    private func saveDirect() {
+        store.setDirectEndpoint(directText, for: deviceId)
+        directText = store.directEndpoint(for: deviceId)
+    }
+
+    private func runTest(direct: Bool) async {
+        busy = true
+        if direct {
+            result = await store.testDirectConnection(
+                deviceId: deviceId)
+        } else {
+            result = await store.testRelayConnection()
+        }
+        busy = false
+    }
+
+    private func runBoth() async {
+        busy = true
+        result = await store.testBothConnections(
+            deviceId: deviceId)
+        busy = false
+    }
+}
+
 // Section pengaturan MJR Agent Desktop. Ditaruh di dalam
 // Form/List pemanggil (menu Agent, Chat Settings, dan
 // Settings utama tinggal menyisipkan satu baris ini).
@@ -40,6 +232,8 @@ struct AgentDesktopSettingsSection: View {
     @State var tokenText: String = ""
     @State var busy = false
     @State var localStatus: String = ""
+    @State var manualName: String = ""
+    @State var manualEndpoint: String = ""
 
     private var relayCommands: String {
         """
@@ -47,6 +241,7 @@ struct AgentDesktopSettingsSection: View {
         python3 backend/agent_relay.py
         # bind bawaan 127.0.0.1:8793 — taruh TLS/tunnel
         # di depannya, jangan ekspos HTTP polos.
+        # Relay/VPS OPSIONAL bila memakai mode Langsung.
         """
     }
 
@@ -70,21 +265,47 @@ struct AgentDesktopSettingsSection: View {
         """
     }
 
+    private var directNote: String {
+        """
+        Mode Langsung (tanpa VPS): jalankan server
+        langsung agent di desktop (port bawaan 8794,
+        token yang sama), lalu isi endpoint langsung
+        device itu di atas dengan IP LAN/Tailscale
+        desktop, mis. 192.168.1.10 atau 100.x.y.z.
+        Device yang tidak ada di relay bisa ditambah
+        manual (nama + endpoint) di bawah. Tetap jalan
+        walau VPS/relay mati atau expired. Hanya
+        LAN/Tailscale: jangan port-forward port agent
+        ke internet publik tanpa TLS.
+        """
+    }
+
     var body: some View {
         Section(header: MJRSectionHeader(
             title: "MJR Agent Desktop",
             systemName: "desktopcomputer",
             accent: MJRAccent.teal)) {
             Text("AI Chat dan terminal bisa menjalankan "
-                 + "perintah di Mac/Windows kamu. Agent di "
-                 + "desktop connect keluar (outbound) ke "
-                 + "relay di VPS — tidak ada port inbound "
-                 + "yang dibuka di desktop. Siapa pun yang "
-                 + "memegang token app bisa menjalankan "
-                 + "perintah shell di semua device online: "
-                 + "perlakukan token seperti password dan "
-                 + "pakai TLS/tunnel/Tailscale, jangan HTTP "
-                 + "polos ke internet. Aksesnya penuh "
+                 + "perintah di Mac/Windows kamu lewat dua "
+                 + "jalur ke device yang sama. Relay: agent "
+                 + "di desktop connect keluar (outbound) "
+                 + "ke relay di VPS, tidak ada port "
+                 + "inbound di desktop. Langsung: app "
+                 + "bicara langsung ke server agent di "
+                 + "desktop lewat LAN/Tailscale — VPS "
+                 + "tidak wajib dan mode ini tetap jalan "
+                 + "walau VPS expired. Mode per device "
+                 + "Relay/Langsung/Otomatis (bawaan "
+                 + "Otomatis: Langsung dulu, gagal baru "
+                 + "Relay device yang sama, tidak pernah "
+                 + "dialihkan ke device lain). Siapa pun "
+                 + "yang memegang token bisa menjalankan "
+                 + "perintah shell di device: perlakukan "
+                 + "token seperti password. Relay pakai "
+                 + "TLS/tunnel/Tailscale, jangan HTTP "
+                 + "polos ke internet; Langsung hanya "
+                 + "LAN/Tailscale, jangan port-forward "
+                 + "publik tanpa TLS. Aksesnya penuh "
                  + "level user desktop — perintah dan file "
                  + "bisa ke path mana pun yang bisa diakses "
                  + "user itu, tanpa batas folder — tapi "
@@ -94,13 +315,13 @@ struct AgentDesktopSettingsSection: View {
                  + "desktop.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
-            TextField("Endpoint relay, mis. "
+            TextField("Endpoint relay VPS (opsional), mis. "
                       + "https://relay.example.com",
                       text: $endpointText)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .keyboardType(.URL)
-            SecureField("Token (MJR_RELAY_TOKEN)",
+            SecureField("Token (sama untuk Relay + Langsung)",
                         text: $tokenText)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -115,11 +336,19 @@ struct AgentDesktopSettingsSection: View {
                 .buttonStyle(.bordered)
                 Button {
                     save()
-                    Task { await testConnection() }
+                    Task { await testRelay() }
                 } label: {
-                    Label("Tes koneksi",
+                    Label("Tes Relay",
                           systemImage:
                             "antenna.radiowaves.left.and.right")
+                }
+                .buttonStyle(.bordered)
+                .disabled(busy)
+                Button {
+                    save()
+                    Task { await testDirectAll() }
+                } label: {
+                    Label("Tes Langsung", systemImage: "wifi")
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(busy)
@@ -135,9 +364,10 @@ struct AgentDesktopSettingsSection: View {
                     UIPasteboard.general.string = generated
                     localStatus = "Token baru dibuat, "
                         + "disimpan di Keychain, dan disalin. "
-                        + "Pasang token yang sama di relay "
-                        + "(MJR_RELAY_TOKEN) dan agent desktop "
-                        + "(MJR_AGENT_TOKEN), lalu Tes "
+                        + "Pasang token yang sama di agent "
+                        + "desktop (MJR_AGENT_TOKEN) dan, "
+                        + "bila memakai relay, di relay "
+                        + "(MJR_RELAY_TOKEN), lalu Tes "
                         + "koneksi. Token lama tidak berlaku "
                         + "lagi."
                 } label: {
@@ -158,17 +388,7 @@ struct AgentDesktopSettingsSection: View {
                 }
                 .buttonStyle(.bordered)
             }
-            if let connected = store.connected {
-                Label(connected
-                      ? "Terhubung ke relay"
-                      : "Belum terhubung / putus",
-                      systemImage: connected
-                        ? "checkmark.circle.fill"
-                        : "xmark.circle.fill")
-                    .font(.caption.bold())
-                    .foregroundStyle(connected
-                                     ? Color.green : Color.red)
-            }
+            pathStatusLine
             if !localStatus.isEmpty {
                 Text(localStatus)
                     .font(.caption)
@@ -179,33 +399,18 @@ struct AgentDesktopSettingsSection: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            if store.devices.isEmpty {
-                Text("Belum ada device. Jalankan relay di "
-                     + "VPS dan mjr_agent.py di Mac/Windows "
-                     + "dengan token yang sama, lalu Tes "
-                     + "koneksi.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            } else {
-                ForEach(store.devices) { device in
-                    HStack(spacing: 10) {
-                        agentOnlineDot(device.online)
-                        MJRPlainIcon(
-                            systemName: agentDeviceIcon(device),
-                            accent: MJRAccent.teal, size: 20)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(device.name + " · Agent")
-                                .font(.subheadline)
-                            Text(deviceStatusLine(device))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-            }
+            deviceRows
+            manualAddBlock
             DisclosureGroup("Cara pairing (perintah salin)") {
                 pairingBlock(
-                    title: "1. Relay di VPS",
+                    title: "Mode Langsung (tanpa VPS)",
+                    commands: directNote,
+                    note: "Endpoint langsung diisi per "
+                        + "device di atas; URL-nya bisa "
+                        + "disalin dari kontrol device. "
+                        + "Token yang sama dengan relay.")
+                pairingBlock(
+                    title: "1. Relay di VPS (opsional)",
                     commands: relayCommands,
                     note: "Endpoint app adalah alamat HTTPS "
                         + "relay tanpa /agent. Token terpisah "
@@ -213,7 +418,8 @@ struct AgentDesktopSettingsSection: View {
                         + "untuk app dan "
                         + "MJR_RELAY_AGENT_TOKEN untuk agent; "
                         + "MJR_RELAY_TOKEN memakai satu token "
-                        + "untuk keduanya.")
+                        + "untuk keduanya. Tanpa relay pun "
+                        + "mode Langsung tetap jalan.")
                 pairingBlock(
                     title: "2. Agent di Mac",
                     commands: macCommands,
@@ -238,21 +444,166 @@ struct AgentDesktopSettingsSection: View {
         }
     }
 
-    private func deviceStatusLine(
-        _ device: AgentDevice) -> String {
-        var parts: [String] = []
-        if !device.detailText.isEmpty {
-            parts.append(device.detailText)
+    // Status jujur per jalur: mana yang terbukti
+    // terhubung, mana gagal, mana belum dites.
+    @ViewBuilder
+    private var pathStatusLine: some View {
+        if store.relayConnected != nil
+            || store.directConnected != nil {
+            VStack(alignment: .leading, spacing: 2) {
+                Label("Relay: "
+                      + pathStateText(store.relayConnected),
+                      systemImage: pathStateIcon(
+                        store.relayConnected))
+                    .font(.caption.bold())
+                    .foregroundStyle(pathStateColor(
+                        store.relayConnected))
+                Label("Langsung: "
+                      + pathStateText(store.directConnected),
+                      systemImage: pathStateIcon(
+                        store.directConnected))
+                    .font(.caption.bold())
+                    .foregroundStyle(pathStateColor(
+                        store.directConnected))
+            }
         }
-        parts.append(device.online
-                     ? "online"
-                     : "offline · terakhir "
-                        + device.lastSeenText)
-        if !device.shells.isEmpty {
-            parts.append(device.shells
-                .map { $0.label }.joined(separator: "/"))
+    }
+
+    private func pathStateText(_ value: Bool?) -> String {
+        switch value {
+        case .some(true): return "terhubung"
+        case .some(false): return "gagal / putus"
+        case .none: return "belum dites"
         }
-        return parts.joined(separator: " · ")
+    }
+
+    private func pathStateIcon(_ value: Bool?) -> String {
+        switch value {
+        case .some(true): return "checkmark.circle.fill"
+        case .some(false): return "xmark.circle.fill"
+        case .none: return "questionmark.circle"
+        }
+    }
+
+    private func pathStateColor(_ value: Bool?) -> Color {
+        switch value {
+        case .some(true): return Color.green
+        case .some(false): return Color.red
+        case .none: return Color.secondary
+        }
+    }
+
+    @ViewBuilder
+    private var deviceRows: some View {
+        if store.devices.isEmpty {
+            Text("Belum ada device. Tambah device "
+                 + "langsung manual di bawah (tanpa VPS), "
+                 + "atau jalankan relay di VPS dan "
+                 + "mjr_agent.py di Mac/Windows dengan "
+                 + "token yang sama, lalu Tes koneksi.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        } else {
+            ForEach(store.devices) { device in
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 10) {
+                        agentOnlineDot(device.online)
+                        MJRPlainIcon(
+                            systemName: agentDeviceIcon(device),
+                            accent: MJRAccent.teal, size: 20)
+                        VStack(alignment: .leading,
+                               spacing: 1) {
+                            Text(device.name + " · Agent")
+                                .font(.subheadline)
+                            Text(agentDeviceStatusLine(
+                                device, store: store))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if device.manualFlag {
+                            Button(role: .destructive) {
+                                store.removeManualDevice(
+                                    device.id)
+                                localStatus = "Device manual "
+                                    + "\(device.name) dihapus "
+                                    + "dari app."
+                            } label: {
+                                Image(systemName: "trash")
+                            }
+                            .buttonStyle(.bordered)
+                            .accessibilityLabel(
+                                "Hapus device manual "
+                                + device.name)
+                        }
+                    }
+                    AgentConnectionControls(
+                        deviceId: device.id)
+                }
+                .padding(.vertical, 4)
+            }
+        }
+    }
+
+    // Tambah device direct-only: tampil di picker walau
+    // relay tidak ada/expired.
+    @ViewBuilder
+    private var manualAddBlock: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Tambah device langsung (tanpa relay)")
+                .font(.subheadline.bold())
+            TextField("Nama device, mis. MacBook",
+                      text: $manualName)
+                .autocorrectionDisabled()
+            TextField("Endpoint langsung, mis. 192.168.1.10 "
+                      + "atau 100.x.y.z",
+                      text: $manualEndpoint)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+                .font(.system(.caption,
+                              design: .monospaced))
+            Button {
+                save()
+                let id = store.addManualDevice(
+                    name: manualName,
+                    directEndpoint: manualEndpoint)
+                let addedName = manualName
+                manualName = ""
+                manualEndpoint = ""
+                localStatus = "Device manual ditambah; "
+                    + "mengetes Langsung…"
+                Task {
+                    busy = true
+                    localStatus = await store
+                        .testDirectConnection(deviceId: id)
+                    await store.refreshDevices()
+                    busy = false
+                    if addedName.isEmpty {
+                        localStatus += " Nama bisa diganti "
+                            + "dari device-nya sesudah "
+                            + "terhubung."
+                    }
+                }
+            } label: {
+                Label("Tambah + Tes Langsung",
+                      systemImage: "plus.circle")
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(busy
+                      || manualEndpoint.trimmingCharacters(
+                            in: .whitespaces).isEmpty)
+            Text("Device manual tersimpan di app dan "
+                 + "tetap tampil di picker target walau "
+                 + "relay/VPS tidak ada atau expired. "
+                 + "Mode bawaannya Otomatis; karena tidak "
+                 + "terdaftar di relay, jalurnya Langsung "
+                 + "saja sampai device itu terlihat di "
+                 + "relay.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 4)
     }
 
     @ViewBuilder
@@ -295,16 +646,37 @@ struct AgentDesktopSettingsSection: View {
         tokenText = store.token
     }
 
-    private func testConnection() async {
+    private func testRelay() async {
         busy = true
+        localStatus = await store.testRelayConnection()
         await store.refreshDevices()
         busy = false
-        localStatus = store.connected == true
-            ? "Tes koneksi berhasil."
-            : "Tes koneksi gagal — lihat status di bawah."
+    }
+
+    // Tes Langsung semua device yang endpoint langsungnya
+    // terisi (termasuk manual), hasil per device.
+    private func testDirectAll() async {
+        busy = true
+        let targets = store.devices.filter {
+            !store.directEndpoint(for: $0.id).isEmpty
+        }
+        if targets.isEmpty {
+            localStatus = "Belum ada endpoint langsung: "
+                + "isi endpoint langsung satu device di "
+                + "bawah atau tambah device manual dulu."
+            busy = false
+            return
+        }
+        var results: [String] = []
+        for device in targets {
+            let result = await store.testDirectConnection(
+                deviceId: device.id)
+            results.append(device.name + " — " + result)
+        }
+        localStatus = results.joined(separator: "\n")
+        busy = false
     }
 }
-
 // Destinasi "Agent" (Tab Menu Order): pengaturan + daftar
 // device; ketuk device membuka terminal live + file.
 struct AgentDesktopView: View {
@@ -323,11 +695,14 @@ struct AgentDesktopView: View {
                         title: "Belum ada perangkat",
                         systemName: "desktopcomputer",
                         accent: MJRAccent.teal,
-                        message: "Konfigurasi relay di atas, "
+                        message: "Tambah device langsung "
+                            + "manual di atas (tanpa VPS), "
+                            + "atau konfigurasi relay dan "
                             + "jalankan mjr_agent.py di "
                             + "Mac/Windows, lalu refresh. "
-                            + "Device yang pernah terdaftar "
-                            + "tetap tampil offline di sini.")
+                            + "Device manual/cache tetap "
+                            + "tampil offline di sini walau "
+                            + "relay expired.")
                         .listRowSeparator(.hidden)
                 }
                 ForEach(store.devices) { device in
@@ -340,16 +715,8 @@ struct AgentDesktopView: View {
                                     agentDeviceIcon(device),
                                 accent: MJRAccent.teal,
                                 title: device.name + " · Agent",
-                                subtitle: device.online
-                                    ? "Online"
-                                        + (device.detailText
-                                               .isEmpty
-                                           ? ""
-                                           : " · "
-                                               + device
-                                                   .detailText)
-                                    : "Offline · terakhir "
-                                        + device.lastSeenText)
+                                subtitle: agentDeviceStatusLine(
+                                    device, store: store))
                             Spacer()
                             agentOnlineDot(device.online)
                         }
@@ -422,8 +789,9 @@ struct AgentDeviceView: View {
                     systemName: "desktopcomputer",
                     accent: MJRAccent.teal,
                     message: "Device \(deviceId) tidak ada "
-                        + "di daftar relay saat ini. Refresh "
-                        + "daftar perangkat; perintah tidak "
+                        + "di daftar saat ini (relay maupun "
+                        + "manual langsung). Refresh daftar "
+                        + "perangkat; perintah tidak "
                         + "dialihkan ke device lain.")
                     .listRowSeparator(.hidden)
             }
@@ -457,6 +825,9 @@ struct AgentDeviceView: View {
                 agentOnlineDot(device.online)
                 Text(device.online
                      ? "Online"
+                        + (device.pathLabel.isEmpty
+                           ? ""
+                           : " · " + device.pathLabel)
                      : "Offline · terakhir "
                         + device.lastSeenText)
                     .font(.subheadline.bold())
@@ -468,10 +839,14 @@ struct AgentDeviceView: View {
                 }
             }
             if !device.online {
-                Text("Device offline: terminal dan file "
-                     + "tidak dijalankan/dialihkan ke device "
-                     + "lain. Nyalakan mjr_agent.py di "
-                     + "desktop itu, lalu refresh.")
+                Text("Device offline (mode "
+                     + store.mode(for: device.id).label
+                     + "): terminal dan file tidak "
+                     + "dijalankan/dialihkan ke device "
+                     + "lain. Nyalakan agent di desktop "
+                     + "itu — mode Langsung cukup LAN/"
+                     + "Tailscale tanpa VPS — lalu refresh "
+                     + "atau Tes koneksi di bawah.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                 Button {
@@ -490,6 +865,7 @@ struct AgentDeviceView: View {
                  + "log agent desktop.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            AgentConnectionControls(deviceId: device.id)
         }
     }
 
@@ -572,8 +948,13 @@ struct AgentDeviceView: View {
             if running {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("Menjalankan di \(device.name)… "
-                         + "Kill menghentikan job di desktop.")
+                    Text("Menjalankan di \(device.name)"
+                         + (store.activePathLabel.isEmpty
+                            ? ""
+                            : " via "
+                                + store.activePathLabel)
+                         + "… Kill menghentikan job di "
+                         + "desktop.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -708,8 +1089,10 @@ struct AgentDeviceView: View {
                     }
                     Text("Edit teks sederhana: simpan "
                          + "menulis ulang file utuh lewat "
-                         + "relay (maks ukuran file agent). "
-                         + "File biner tidak dibuka editor.")
+                         + "jalur device ini (Langsung/"
+                         + "Relay sesuai mode; maks ukuran "
+                         + "file agent). File biner tidak "
+                         + "dibuka editor.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -741,19 +1124,25 @@ struct AgentDeviceView: View {
                     onChunk: { chunk in
                         output += chunk
                     })
+                let via = result.pathLabel.isEmpty
+                    ? "" : " · " + result.pathLabel
                 if result.killed {
-                    terminalStatus = "Job dihentikan (kill)."
+                    terminalStatus = "Job dihentikan (kill)"
+                        + via + "."
                 } else if result.timedOut {
-                    terminalStatus = "Job timeout di device."
+                    terminalStatus = "Job timeout di device"
+                        + via + "."
                 } else if let code = result.exitCode {
-                    terminalStatus = "Selesai · exit \(code)."
+                    terminalStatus = "Selesai · exit \(code)"
+                        + via + "."
                 } else {
-                    terminalStatus = "Selesai."
+                    terminalStatus = "Selesai" + via + "."
                 }
             } catch {
                 if error is CancellationError {
                     terminalStatus = "Dihentikan; kill job "
-                        + "remote diminta ke relay."
+                        + "remote diminta lewat jalur "
+                        + "pembuat job (Langsung/Relay)."
                 } else {
                     terminalStatus = error.localizedDescription
                 }
@@ -778,12 +1167,14 @@ struct AgentDeviceView: View {
         do {
             entries = try await store.listFiles(
                 deviceId: device.id, path: path)
-            fileStatus = entries.isEmpty
+            let via = store.pathLabel(for: device.id)
+            fileStatus = (entries.isEmpty
                 ? "Folder kosong / tidak ada entri."
                 : "\(entries.count) entri di "
                     + (path.isEmpty ? "home user desktop"
                                     : path)
-                    + "."
+                    + ".")
+                + (via.isEmpty ? "" : " Via " + via + ".")
         } catch {
             entries = []
             fileStatus = error.localizedDescription
@@ -798,7 +1189,9 @@ struct AgentDeviceView: View {
             openedText = try await store.readFile(
                 deviceId: device.id, path: entry.path)
             openedPath = entry.path
+            let via = store.pathLabel(for: device.id)
             fileStatus = "Membuka \(entry.path)."
+                + (via.isEmpty ? "" : " Via " + via + ".")
         } catch {
             openedPath = ""
             openedText = ""
@@ -815,8 +1208,10 @@ struct AgentDeviceView: View {
             try await store.writeFile(
                 deviceId: device.id, path: openedPath,
                 content: openedText)
+            let via = store.pathLabel(for: device.id)
             fileStatus = "Tersimpan ke \(device.name): "
                 + openedPath
+                + (via.isEmpty ? "" : " · via " + via)
         } catch {
             fileStatus = error.localizedDescription
         }

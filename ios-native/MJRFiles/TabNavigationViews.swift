@@ -42,7 +42,7 @@ enum AppDestination: String, CaseIterable, Identifiable {
         case .script: return "Script & Group, jalankan ke banyak server"
         case .aiChat: return "Asisten AI dengan akses SFTP/Backend"
         case .browser: return "Browser lokal/Remote VPS, HAR ke Python/PHP"
-        case .agent: return "Terminal + file Mac/Windows via relay"
+        case .agent: return "Terminal + file Mac/Windows via Relay/Langsung"
         case .privateKey: return "SSH keys, fingerprint, add to servers"
         case .update: return "Cek rilis terbaru dari GitHub"
         case .settings: return "Terminal, SFTP, Metrics, tab, tema"
