@@ -1,7 +1,7 @@
 import Foundation
 import Darwin
 
-// MARK: - Runner lokal AI Chat (target Local Native / Local Alpine)
+// MARK: - Runner lokal AI Chat (target Local Native)
 //
 // Native: one-shot spawn shell Darwin kandidat
 // /var/jb/bin/sh, /bin/sh, /bin/zsh dengan pipe capture
@@ -16,15 +16,13 @@ import Darwin
 // = error jujur; script TIDAK dijalankan sebagai mobile
 // atau Safe diam-diam. Sudo jailbreak interaktif (password)
 // tidak dipakai untuk AI.
-// Alpine: lewat AlpineTerminalController.shared yang sama
-// dengan layar Local Terminal (satu kernel/sesi emulasi).
 
 struct AILocalRunResult {
     var output: String
     var exitCode: Int
     // Label environment untuk kartu tool, mis.
     // "Local Native · /bin/sh", "Local Native · Safe",
-    // "Local Native · ROOT · /bin/sh", "Local Alpine".
+    // "Local Native · ROOT · /bin/sh".
     var environment: String
 
     // Output + marker [exit N] format yang sama dengan
@@ -40,7 +38,7 @@ enum AILocalRunner {
     static let shellCandidates = ["/var/jb/bin/sh", "/bin/sh",
                                   "/bin/zsh"]
     // Batas satu run_script lokal; perintah yang lewat batas
-    // ini dibunuh (native) / di-Ctrl-C (Alpine).
+    // ini dibunuh.
     static let timeoutSeconds: TimeInterval = 300
 
     // MARK: Native
@@ -147,17 +145,6 @@ enum AILocalRunner {
             + "jailbreak); sudo interaktif berpassword tidak "
             + "dipakai untuk AI. Matikan AI Root untuk jalan "
             + "sebagai mobile.")
-    }
-
-    // MARK: Alpine
-
-    static func runAlpine(script: String) async throws
-        -> AILocalRunResult {
-        let result = try await AlpineTerminalController.shared
-            .runAIScript(script)
-        return AILocalRunResult(output: result.output,
-                                exitCode: result.exitCode,
-                                environment: "Local Alpine")
     }
 
     // MARK: Spawn one-shot + pipe capture

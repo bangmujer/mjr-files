@@ -11,8 +11,8 @@ import QuickLook
 // Agen OpenAI-compatible dengan alat run_script (dieksekusi
 // lewat Remote(profile target) yang sudah ada (SSH untuk SFTP/VPS,
 // /api/exec untuk Backend), atau target lokal di HP sendiri:
-// Local Native (shell Darwin/Safe via AILocalRunner) dan
-// Local Alpine (Alpine i386 emulasi iSH). API key hanya di
+// Local Native (shell Darwin/Safe via AILocalRunner).
+// API key hanya di
 // Keychain, tidak pernah ditampilkan ulang penuh atau di-log.
 
 struct AISkill: Identifiable, Codable, Equatable {
@@ -62,18 +62,20 @@ struct AIItem: Identifiable, Codable, Equatable {
     var roleLabel: String? = nil
     // Environment run_script yang benar-benar menjalankan
     // kartu ini: nama server, "Local Native · /bin/sh",
-    // "Local Native · Safe", "Local Native · ROOT · …",
-    // atau "Local Alpine". Opsional supaya kartu sesi lama
+    // "Local Native · Safe", "Local Native · ROOT · …".
+    // Opsional supaya kartu sesi lama
     // tetap terbaca; Retry kembali ke environment asal ini.
     var environment: String? = nil
 }
 
-// Nama tampil target lokal AI ("native"/"alpine"), nil
-// untuk server/nilai tidak dikenal (sesi lama = server).
+// Nama tampil target lokal AI ("native"), nil untuk
+// server/nilai tidak dikenal. Nilai lokal lama yang sudah
+// tidak tersedia TIDAK dianggap server: pemanggil wajib
+// meminta user memilih target lagi (lihat
+// hasLegacyLocalTarget di engine).
 func aiLocalTargetName(_ localTarget: String?) -> String? {
     switch localTarget {
     case "native": return "Local Native"
-    case "alpine": return "Local Alpine"
     default: return nil
     }
 }
@@ -287,7 +289,9 @@ struct AISession: Identifiable, Codable, Equatable {
     var updatedAt: Double? = nil
     // Target run_script chat ini: nil = server (sesi lama /
     // belum pernah memilih lokal), "native" = Local Native,
-    // "alpine" = Local Alpine. Persisten per chat; memilih
+    // Nilai lokal lain dari versi lama = target sudah
+    // tidak tersedia, user wajib memilih target lagi.
+    // Persisten per chat; memilih
     // lokal mengabaikan serverId/serverName untuk
     // run_script (disimpan supaya kembali ke server
     // memulihkan pilihan lama), memilih server mengosongkan
@@ -1312,6 +1316,13 @@ final class AIChatEngine: ObservableObject {
         aiLocalTargetName(session.localTarget)
     }
     var isLocalTarget: Bool { localTargetName != nil }
+    // Target lokal tersimpan dari versi lama yang sudah
+    // dihapus: bukan server, bukan Local Native. Semua
+    // jalur wajib berhenti dan meminta user memilih lagi.
+    var hasLegacyLocalTarget: Bool {
+        session.localTarget != nil
+            && session.localTarget != "native"
+    }
 
     // Label environment run_script saat ini untuk kartu +
     // approval + checkpoint.
@@ -1320,14 +1331,15 @@ final class AIChatEngine: ObservableObject {
         case "native":
             return aiRootEnabled
                 ? "Local Native · ROOT" : "Local Native"
-        case "alpine":
-            return "Local Alpine"
         default:
+            if hasLegacyLocalTarget {
+                return "Target lokal lama (tidak tersedia)"
+            }
             return server?.name ?? session.serverName
         }
     }
 
-    // Pilih target lokal ("native"/"alpine") atau kembali
+    // Pilih target lokal ("native") atau kembali
     // server (nil). Ganti target selalu mematikan AI Root.
     func setLocalTarget(_ target: String?) {
         if session.localTarget != target {
@@ -1789,6 +1801,14 @@ final class AIChatEngine: ObservableObject {
     }
 
     private func systemPrompt(server: HostProfile?) -> String {
+        if hasLegacyLocalTarget {
+            return "Target lokal chat ini dari versi lama "
+                + "sudah tidak tersedia di build ini. "
+                + "Jangan menjalankan run_script dan jangan "
+                + "mengarang environment pengganti; minta "
+                + "user memilih Local Native atau server "
+                + "dari chip target di bawah composer."
+        }
         if isLocalTarget {
             return localSystemPrompt()
         }
@@ -1858,18 +1878,7 @@ final class AIChatEngine: ObservableObject {
     // adanya supaya model tidak mengarang kemampuan server.
     private func localSystemPrompt() -> String {
         let environment: String
-        if session.localTarget == "alpine" {
-            environment = "Local Alpine: Alpine Linux i386 "
-                + "diemulasi iSH di HP user. apk memasang paket "
-                + "Alpine i386 beneran; binary ARM/x86_64 tidak "
-                + "jalan. uid 0 di sini root EMULASI, bukan root "
-                + "iOS, dan tidak bisa menyentuh sistem iPhone. "
-                + "Folder bersama /mnt/mjr = Documents/MJR Files "
-                + "di HP; tiap run_script mulai di /mnt/mjr "
-                + "sebagai subshell sh (cd/env tidak persisten "
-                + "antar panggilan). Lampiran user ada di "
-                + "/mnt/mjr/AI/attachments/."
-        } else if aiRootEnabled {
+        if aiRootEnabled {
             environment = "Local Native dengan AI ROOT AKTIF: "
                 + "shell Darwin iOS di HP user jalan sebagai "
                 + "root (uid 0 terverifikasi persona-mgmt) "
@@ -1953,7 +1962,7 @@ final class AIChatEngine: ObservableObject {
         // Target lokal: server diabaikan untuk run_script,
         // pilihan server lama disimpan apa adanya supaya
         // kembali ke server memulihkannya.
-        if !isLocalTarget {
+        if !isLocalTarget && !hasLegacyLocalTarget {
             session.serverId = server?.id ?? ""
             session.serverName = server?.name ?? ""
         }
@@ -2743,6 +2752,11 @@ final class AIChatEngine: ObservableObject {
     private func plannerTargetText(server: HostProfile?)
         -> String {
         guard let name = localTargetName else {
+            if hasLegacyLocalTarget {
+                return "Target lokal lama sudah tidak "
+                    + "tersedia; user wajib memilih Local "
+                    + "Native atau server dulu. "
+            }
             return "Target server: \(server?.name ?? "-") "
                 + "(\(server?.detail ?? "-")). "
         }
@@ -2750,13 +2764,8 @@ final class AIChatEngine: ObservableObject {
         if session.localTarget == "native" && aiRootEnabled {
             text += " dengan AI ROOT AKTIF (uid 0)"
         }
-        if session.localTarget == "alpine" {
-            text += " (Alpine i386 emulasi, apk, /mnt/mjr "
-                + "bersama, root emulasi bukan root iOS)"
-        } else {
-            text += " (shell Darwin/Safe dikurung "
-                + "Documents/MJR Files bila sandbox)"
-        }
+        text += " (shell Darwin/Safe dikurung "
+            + "Documents/MJR Files bila sandbox)"
         return text + ", non-interaktif. "
     }
 
@@ -3430,13 +3439,16 @@ final class AIChatEngine: ObservableObject {
         script: String, server: HostProfile?,
         originEnvironment: String?) async throws -> ScriptCapture {
         if let origin = originEnvironment, !origin.isEmpty {
-            if origin.hasPrefix("Local Alpine") {
-                let result = try await AILocalRunner
-                    .runAlpine(script: script)
-                return ScriptCapture(
-                    displayText: result.displayText,
-                    exitCode: result.exitCode,
-                    environment: result.environment)
+            if origin.hasPrefix("Local ")
+                && !origin.hasPrefix("Local Native") {
+                throw RemoteError.message(
+                    "Kartu ini asalnya jalan di target "
+                    + "lokal lama yang sudah tidak "
+                    + "tersedia di build ini. Script tidak "
+                    + "dijalankan di environment lain; "
+                    + "pilih Local Native atau server "
+                    + "dari chip composer lalu jalankan "
+                    + "sebagai perintah baru.")
             }
             if origin.hasPrefix("Local Native") {
                 let wantsRoot = origin.contains("ROOT")
@@ -3481,18 +3493,19 @@ final class AIChatEngine: ObservableObject {
                 displayText: result.displayText,
                 exitCode: result.exitCode,
                 environment: result.environment)
-        case "alpine":
-            let result = try await AILocalRunner
-                .runAlpine(script: script)
-            return ScriptCapture(
-                displayText: result.displayText,
-                exitCode: result.exitCode,
-                environment: result.environment)
         default:
+            if hasLegacyLocalTarget {
+                throw RemoteError.message(
+                    "Target lokal chat ini dari versi "
+                    + "lama sudah tidak tersedia. Pilih "
+                    + "Local Native atau server dari chip "
+                    + "di bawah composer; script tidak "
+                    + "dijalankan di target lain diam-diam.")
+            }
             guard let server else {
                 throw RemoteError.message(
                     "Belum ada server target. Pilih server "
-                    + "atau Local Native/Local Alpine dari "
+                    + "atau Local Native dari "
                     + "chip di bawah composer.")
             }
             let captured = try await Remote(profile: server)
@@ -4485,13 +4498,15 @@ struct AIChatView: View {
     // Nama target efektif untuk header/chip/sidebar:
     // lokal menang atas server yang sedang diabaikan.
     private var targetName: String {
-        engine.localTargetName
+        if engine.hasLegacyLocalTarget {
+            return "Pilih target lagi"
+        }
+        return engine.localTargetName
             ?? server?.name ?? "Belum ada server"
     }
     private var targetIcon: String {
         switch engine.session.localTarget {
         case "native": return "iphone"
-        case "alpine": return "shippingbox"
         default: return "server.rack"
         }
     }
@@ -4520,7 +4535,7 @@ struct AIChatView: View {
     }
 
     // Isi menu picker target (chip composer + popup header):
-    // Local Native, Local Alpine, server-server, dan toggle
+    // Local Native, server-server, dan toggle
     // AI Root hanya saat target native. Diekstrak supaya
     // closure Menu tidak kompleks.
     @ViewBuilder
@@ -5101,16 +5116,17 @@ struct AIChatView: View {
     }
 
     private var emptyStateMessage: String {
+        if engine.hasLegacyLocalTarget {
+            return "Target lokal chat ini dari versi lama "
+                + "sudah tidak tersedia. Pilih Local "
+                + "Native atau server dari chip target "
+                + "di bawah composer."
+        }
         switch engine.session.localTarget {
         case "native":
             return "Tanya apa saja tentang HP ini — AI bisa "
                 + "menjalankan perintah Local Native (shell "
                 + "Darwin/Safe) dengan persetujuanmu."
-        case "alpine":
-            return "Tanya apa saja tentang Alpine di HP ini "
-                + "— AI bisa menjalankan perintah Alpine "
-                + "i386 (apk, /mnt/mjr) dengan "
-                + "persetujuanmu."
         default:
             return "Tanya apa saja tentang "
                 + "\(server?.name ?? "server") — AI bisa "
@@ -5722,6 +5738,13 @@ struct AIChatView: View {
             submitLocalAttachments(text: text)
             return
         }
+        if engine.hasLegacyLocalTarget {
+            attachError = "Target lokal chat ini dari versi "
+                + "lama sudah tidak tersedia. Pilih Local "
+                + "Native atau server dari chip di bawah "
+                + "composer dulu."
+            return
+        }
         guard let server else {
             attachError = "Pilih server target dulu dari chip di bawah "
                 + "composer, lampiran diupload ke AI workdir server itu."
@@ -5764,8 +5787,7 @@ struct AIChatView: View {
     // Lampiran target lokal disimpan di HP
     // (Documents/MJR Files/AI/attachments), bukan diupload
     // ke server yang sedang diabaikan. Path yang disebut ke
-    // model sesuai environment: Alpine /mnt/mjr/…,
-    // Native path relatif Documents/MJR Files.
+    // model: path relatif Documents/MJR Files.
     private func submitLocalAttachments(text: String) {
         let pending = attachments
         uploading = true
@@ -5783,12 +5805,8 @@ struct AIChatView: View {
                     let target = aiUniqueFileURL(
                         dir.appendingPathComponent(name))
                     try att.data.write(to: target, options: .atomic)
-                    let shownPath = engine.session.localTarget
-                            == "alpine"
-                        ? "/mnt/mjr/AI/attachments/"
-                            + target.lastPathComponent
-                        : "AI/attachments/"
-                            + target.lastPathComponent
+                    let shownPath = "AI/attachments/"
+                        + target.lastPathComponent
                     var dataURL: String? = nil
                     if att.kind == "photo" {
                         dataURL = "data:\(att.mime);base64,"
@@ -6869,7 +6887,7 @@ struct AIToolCard: View {
     }
     private var toolName: String { item.tool ?? "run_script" }
     // Chip environment run_script (server/Local Native/
-    // Safe/ROOT/Local Alpine), diekstrak dari header kartu.
+    // Safe/ROOT), diekstrak dari header kartu.
     @ViewBuilder
     private var environmentChip: some View {
         if toolName == "run_script",

@@ -2054,8 +2054,6 @@ struct OSLogoView: View {
                                     blue: 0.851)
         case "centos", "rhel", "rocky", "almalinux":
             return Color(red: 0.573, green: 0.133, blue: 0.475)
-        case "alpine": return Color(red: 0.051, green: 0.349,
-                                    blue: 0.498)
         case "opensuse", "sles": return Color(red: 0.451,
                                               green: 0.729,
                                               blue: 0.145)
@@ -2068,7 +2066,6 @@ struct OSLogoView: View {
         case "debian": return "swirl.circle.righthalf.filled"
         case "arch", "archlinux": return "triangle"
         case "fedora": return "f.circle"
-        case "alpine": return "mountain.2"
         default: return "internaldrive"
         }
     }
@@ -3474,19 +3471,6 @@ struct SettingsView: View {
                             .foregroundStyle(.secondary)
                         Text("Versi 0.3.71")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text("Mode Alpine memakai core emulator "
-                             + "iSH (GPLv3, sebagian kontribusi "
-                             + "juga GPLv2, + LICENSE.IOS) commit "
-                             + "35bf43d dan Alpine Linux 3.19.1 "
-                             + "i386. Source: "
-                             + "github.com/ish-app/ish/tree/"
-                             + "35bf43d137364ebbbc155be7d1d7aa980b"
-                             + "49333d — atribusi lengkap di "
-                             + "THIRD_PARTY_NOTICES.md repo MJR "
-                             + "Files.")
-                            .font(.caption2)
-                            .multilineTextAlignment(.center)
                             .foregroundStyle(.secondary)
                         Spacer()
                     }
