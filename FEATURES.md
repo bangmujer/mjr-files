@@ -91,3 +91,15 @@
 - UI gaya NeoServer: hitam, pil bawah Metrics/Terminal/SFTP/Container/More, ring metrik
 - Tema Sistem/Terang/Gelap + tab bar kaca Liquid Glass
 - Semua menu Setting bisa diklik
+
+
+## MJR Agent Desktop (v0.3.73)
+
+AI Chat bisa berkomunikasi dengan terminal Mac/Windows lewat agent
+outbound-only (`desktop/mjr_agent.py`, Python stdlib) + relay di VPS
+(`backend/agent_relay.py`). Desktop tidak membuka port masuk; agent
+menyambung keluar via WebSocket bertoken. Target per device muncul di
+picker AI Chat (shell zsh/bash di Mac; PowerShell/cmd/WSL di Windows),
+output streaming, Stop membunuh proses remote, approval tetap.
+Akses file dan shell penuh setingkat user desktop, tanpa batas folder
+dan tanpa elevasi root/admin otomatis. Panduan: `docs/agent-desktop.md`.
