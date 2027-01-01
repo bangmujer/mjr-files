@@ -527,18 +527,30 @@ struct TerminalListView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Local Terminal")
                                     .font(.headline)
+                                #if targetEnvironment(macCatalyst)
+                                Text("Shell asli Mac (/bin/zsh) — mode terdeteksi otomatis")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                                #else
                                 Text("TrollStore / jailbreak / Local Shell Aman — mode terdeteksi otomatis")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(2)
+                                #endif
                             }
                         }
                         .padding(.vertical, 4)
                     }
                 } header: {
                     HStack(spacing: 6) {
+                        #if targetEnvironment(macCatalyst)
+                        MJRPlainIcon(systemName: "desktopcomputer",
+                                     accent: MJRAccent.green, size: 16)
+                        #else
                         MJRPlainIcon(systemName: "iphone",
                                      accent: MJRAccent.green, size: 16)
+                        #endif
                         Text("Local")
                     }
                 }
@@ -3470,7 +3482,7 @@ struct SettingsView: View {
                              + "dan AI Chat dalam satu app.")
                             .multilineTextAlignment(.center)
                             .foregroundStyle(.secondary)
-                        Text("Versi 0.3.73")
+                        Text("Versi 0.3.74")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Spacer()

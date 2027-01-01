@@ -19,12 +19,22 @@ import SwiftTerm
 // persisten, wajib konfirmasi keras sekali per sesi, dan hanya
 // diklaim aktif sesudah uid 0 terverifikasi (persona-mgmt TrollStore
 // atau sudo jailbreak). Safe shell tidak pernah root.
+//
+// macOS (Catalyst): mode "macOS" — spawn shell asli Mac
+// /bin/zsh (fallback /bin/bash, /bin/sh) lewat PTY sebagai
+// user Mac sendiri, cwd home user. Probe jailbreak/
+// TrollStore/persona TIDAK dijalankan di Mac dan Root Shell
+// dimatikan (tidak ada persona, tidak ada sudo otomatis;
+// butuh root pakai Terminal.app + sudo sendiri). Spawn
+// gagal (mis. sandbox menolak exec) jatuh ke Safe shell
+// dengan label jujur, sama seperti iOS.
 
 enum LocalTerminalMode: String {
     case probing = "Mengecek mode…"
     case jailbreak = "Full Jailbreak"
     case trollStore = "TrollStore Unsandboxed"
     case safe = "Local Shell Aman"
+    case macOS = "macOS"
 
     var badgeColor: SwiftUI.Color {
         switch self {
@@ -32,6 +42,7 @@ enum LocalTerminalMode: String {
         case .jailbreak: return .purple
         case .trollStore: return .green
         case .safe: return .orange
+        case .macOS: return .blue
         }
     }
     var detail: String {
@@ -49,9 +60,20 @@ enum LocalTerminalMode: String {
                 + "diverifikasi). Bukan jailbreak: tidak ada apt "
                 + "Linux, daemon, atau tweak."
         case .safe:
+            #if targetEnvironment(macCatalyst)
+            return "Spawn shell Mac ditolak (kemungkinan sandbox "
+                + "app). Interpreter in-process terbatas di "
+                + "Documents/MJR Files."
+            #else
             return "Spawn shell ditolak sandbox (mis. hasil resign "
                 + "eSign/KSign membuang entitlement privat). Interpreter "
                 + "in-process terbatas di Documents/MJR Files."
+            #endif
+        case .macOS:
+            return "Shell asli Mac jalan lewat PTY sebagai user "
+                + "kamu sendiri, cwd home. Root Shell tidak "
+                + "tersedia di macOS (tidak ada persona/sudo "
+                + "otomatis dari app ini)."
         }
     }
 }
@@ -64,6 +86,13 @@ enum LocalTerminalPaths {
         try? FileManager.default.createDirectory(
             at: root, withIntermediateDirectories: true)
         return root
+    }
+
+    // Home user untuk terminal Mac. Bila app di-sandbox,
+    // ini home container app; bila tidak, home asli user —
+    // apa adanya dari sistem, tidak ditebak.
+    static var home: URL {
+        FileManager.default.homeDirectoryForCurrentUser
     }
 }
 
@@ -277,6 +306,13 @@ final class SafeShell {
         let fm = FileManager.default
         switch cmd {
         case "help":
+            #if targetEnvironment(macCatalyst)
+            let helpTail = "Perintah lain butuh shell Mac asli "
+                + "(spawn ditolak di sesi ini)."
+            #else
+            let helpTail = "Perintah lain butuh mode "
+                + "TrollStore/jailbreak."
+            #endif
             return Result(output: """
             Local Shell Aman — perintah yang didukung:
               help pwd cd ls [-la] cat echo [-n] mkdir [-p] touch
@@ -285,7 +321,7 @@ final class SafeShell {
               env clear exit
             Pipe | dan redirect > >> didukung dasar. Semua path
             dikurung di Documents/MJR Files (/ = folder itu).
-            Perintah lain butuh mode TrollStore/jailbreak.\n
+            \(helpTail)\n
             """, exitCode: 0)
         case "pwd":
             return Result(output: displayPath(cwd) + "\n", exitCode: 0)
@@ -596,20 +632,38 @@ final class SafeShell {
             return Result(output: formatter.string(from: Date()) + "\n",
                           exitCode: 0)
         case "whoami":
+            #if targetEnvironment(macCatalyst)
+            return Result(output: NSUserName() + "\n", exitCode: 0)
+            #else
             return Result(output: "mobile\n", exitCode: 0)
+            #endif
         case "id":
+            #if targetEnvironment(macCatalyst)
+            let safeUser = NSUserName()
+            #else
+            let safeUser = "mobile"
+            #endif
             return Result(
-                output: "uid=\(getuid())(mobile) gid=\(getgid())(mobile) "
+                output: "uid=\(getuid())(\(safeUser)) "
+                    + "gid=\(getgid())(\(safeUser)) "
                     + "mode=Local Shell Aman (sandbox)\n",
                 exitCode: 0)
         case "uname":
             let version = ProcessInfo.processInfo.operatingSystemVersion
             if rest.contains("-a") {
+                #if targetEnvironment(macCatalyst)
+                return Result(
+                    output: "Darwin \(ProcessInfo.processInfo.hostName) "
+                        + "macOS \(version.majorVersion).\(version.minorVersion)."
+                        + "\(version.patchVersion) (Local Shell Aman)\n",
+                    exitCode: 0)
+                #else
                 return Result(
                     output: "Darwin \(ProcessInfo.processInfo.hostName) "
                         + "iOS \(version.majorVersion).\(version.minorVersion)."
                         + "\(version.patchVersion) arm64 (Local Shell Aman)\n",
                     exitCode: 0)
+                #endif
             }
             return Result(output: "Darwin\n", exitCode: 0)
         case "env":
@@ -628,9 +682,15 @@ final class SafeShell {
                     + "keluar layar untuk menutup.\n",
                 exitCode: 0)
         default:
+            #if targetEnvironment(macCatalyst)
+            return fail("\(cmd): perintah tidak dikenal di Local Shell Aman. "
+                        + "Ketik help. Perintah sistem butuh shell "
+                        + "Mac asli (spawn ditolak di sesi ini).", 127)
+            #else
             return fail("\(cmd): perintah tidak dikenal di Local Shell Aman. "
                         + "Ketik help. Perintah sistem butuh mode "
                         + "TrollStore/jailbreak.", 127)
+            #endif
         }
     }
 }
@@ -659,6 +719,7 @@ final class LocalTerminalController: NSObject, ObservableObject,
     private let safeShell = SafeShell(root: LocalTerminalPaths.root)
     private var probed = false
     private var activeShell = ""
+    private var activeCwd: URL? = nil
     private var activePathEnv = "/usr/bin:/bin:/usr/sbin:/sbin"
     private var activeJailbreak = false
     private var rootVerifyBuffer = ""
@@ -747,6 +808,10 @@ final class LocalTerminalController: NSObject, ObservableObject,
     }
 
     private func probe() {
+        #if targetEnvironment(macCatalyst)
+        probeMac()
+        return
+        #else
         let root = LocalTerminalPaths.root
         log("uid=\(getuid()) gid=\(getgid()) cwd=\(root.path)")
         log("entitlement tidak bisa dibaca langsung dari app; "
@@ -781,6 +846,7 @@ final class LocalTerminalController: NSObject, ObservableObject,
                         + "terbatas; label TrollStore dari spawn OK")
                 }
                 self.activeShell = candidate.shell
+                self.activeCwd = root
                 self.activePathEnv = pathEnv
                 self.activeJailbreak = candidate.jailbreak
                 DispatchQueue.main.async {
@@ -809,7 +875,67 @@ final class LocalTerminalController: NSObject, ObservableObject,
         feed("MJR Local Terminal — Local Shell Aman\r\n"
              + "Interpreter in-process, dikurung di Documents/MJR Files. "
              + "Ketik help.\r\n" + safeShell.prompt)
+        #endif
     }
+
+    #if targetEnvironment(macCatalyst)
+    // Probe Mac: hanya spawn shell asli Mac. Tidak ada
+    // probe jailbreak/TrollStore/akses luar container/
+    // persona — semuanya konsep iOS.
+    private func probeMac() {
+        let home = LocalTerminalPaths.home
+        log("uid=\(getuid()) gid=\(getgid()) user=\(NSUserName()) "
+            + "cwd=\(home.path)")
+        log("mode macOS: spawn shell asli Mac lewat PTY, "
+            + "root tidak dicoba")
+        let pathEnv = "/opt/homebrew/bin:/usr/local/bin:"
+            + "/usr/bin:/bin:/usr/sbin:/sbin"
+        for shell in ["/bin/zsh", "/bin/bash", "/bin/sh"] {
+            guard access(shell, X_OK) == 0 else {
+                log("spawn \(shell): file tidak ada/tidak executable")
+                continue
+            }
+            let result = spawnPTY(shell: shell, cwd: home,
+                                  pathEnv: pathEnv,
+                                  homeURL: home,
+                                  userName: NSUserName())
+            switch result {
+            case .success:
+                log("spawn \(shell) via PTY: OK (pid \(childPID))")
+                self.activeShell = shell
+                self.activeCwd = home
+                self.activePathEnv = pathEnv
+                self.activeJailbreak = false
+                DispatchQueue.main.async {
+                    self.mode = .macOS
+                    self.shellPath = shell
+                    self.sessionAlive = true
+                    self.rootActive = false
+                    self.rootVerifying = false
+                    self.rootStatus = ""
+                }
+                feed("MJR Local Terminal — macOS\r\n"
+                     + "shell \(shell), cwd \(home.path). "
+                     + "Ketik id untuk verifikasi user.\r\n")
+                return
+            case .failure(let message):
+                log("spawn \(shell) via PTY: gagal — \(message)")
+            }
+        }
+        log("semua spawn shell Mac gagal -> Local Shell Aman "
+            + "(kemungkinan sandbox app menolak exec)")
+        DispatchQueue.main.async {
+            self.mode = .safe
+            self.shellPath = "interpreter in-process"
+            self.sessionAlive = true
+        }
+        feed("MJR Local Terminal — Local Shell Aman\r\n"
+             + "Spawn shell Mac ditolak (kemungkinan sandbox). "
+             + "Interpreter in-process, dikurung di "
+             + "Documents/MJR Files. Ketik help.\r\n"
+             + safeShell.prompt)
+    }
+    #endif
 
     private enum SpawnResult {
         case success
@@ -820,7 +946,9 @@ final class LocalTerminalController: NSObject, ObservableObject,
                           pathEnv: String,
                           rootPersona: Bool = false,
                           argvOverride: [String]? = nil,
-                          asRoot: Bool = false) -> SpawnResult {
+                          asRoot: Bool = false,
+                          homeURL: URL? = nil,
+                          userName: String? = nil) -> SpawnResult {
         let master = posix_openpt(O_RDWR | O_NOCTTY)
         guard master >= 0 else {
             return .failure("posix_openpt errno \(errno) "
@@ -865,18 +993,29 @@ final class LocalTerminalController: NSObject, ObservableObject,
         // ketersediaannya beda-beda antar versi iOS.
         let argvStrings = argvOverride ?? [shell, "-c",
                            "cd \"$HOME\" 2>/dev/null; exec \"$0\" -i", shell]
+        // Mac: HOME/cwd home user + USER nama Mac.
+        // iOS: HOME=cwd Documents/MJR Files, USER mobile,
+        // persis seperti sebelumnya (homeURL/userName nil).
+        let homePath = (homeURL ?? cwd).path
+        let envUser = asRoot ? "root" : (userName ?? "mobile")
+        #if targetEnvironment(macCatalyst)
+        let prompt = "PS1=\\u@\\h:\\w\\$ "
+        #else
+        let prompt = asRoot ? "PS1=\\u@iphone:\\w# "
+                            : "PS1=\\u@iphone:\\w\\$ "
+        #endif
         let envStrings = [
-            "HOME=\(cwd.path)",
+            "HOME=\(homePath)",
             "PWD=\(cwd.path)",
             "PATH=\(pathEnv)",
             "TERM=xterm-256color",
             "LANG=en_US.UTF-8",
-            "USER=\(asRoot ? "root" : "mobile")",
-            "LOGNAME=\(asRoot ? "root" : "mobile")",
+            "USER=\(envUser)",
+            "LOGNAME=\(envUser)",
             "SHELL=\(shell)",
             "COLUMNS=\(cols)",
             "LINES=\(rows)",
-            asRoot ? "PS1=\\u@iphone:\\w# " : "PS1=\\u@iphone:\\w\\$ ",
+            prompt,
         ]
         var argv: [UnsafeMutablePointer<CChar>?] =
             argvStrings.map { strdup($0) } + [nil]
@@ -989,6 +1128,11 @@ final class LocalTerminalController: NSObject, ObservableObject,
     private func applyPersonaRoot(
         _ attr: UnsafeMutablePointer<posix_spawnattr_t?>,
         logResult: Bool = false) -> String? {
+        #if targetEnvironment(macCatalyst)
+        // Persona khusus iOS/TrollStore; tidak pernah
+        // dicoba di Mac.
+        return "persona root tidak tersedia di macOS"
+        #else
         typealias SetPersona = @convention(c) (
             UnsafeMutablePointer<posix_spawnattr_t?>, uid_t, UInt32) -> Int32
         typealias SetPersonaID = @convention(c) (
@@ -1028,6 +1172,7 @@ final class LocalTerminalController: NSObject, ObservableObject,
                 + String(cString: strerror(rc))
         }
         return nil
+        #endif
     }
 
     // Probe internal: spawn `id -u` persona root lewat pipe (bukan
@@ -1135,15 +1280,29 @@ final class LocalTerminalController: NSObject, ObservableObject,
     private func respawnMobile(status: String) {
         rootVerifyDeadline = nil
         rootVerifyBuffer = ""
+        #if targetEnvironment(macCatalyst)
+        let cwd = activeCwd ?? LocalTerminalPaths.home
+        let result = spawnPTY(shell: activeShell,
+                              cwd: cwd,
+                              pathEnv: activePathEnv,
+                              homeURL: cwd,
+                              userName: NSUserName())
+        #else
         let result = spawnPTY(shell: activeShell,
                               cwd: LocalTerminalPaths.root,
                               pathEnv: activePathEnv)
+        #endif
         switch result {
         case .success:
             DispatchQueue.main.async { self.sessionAlive = true }
             setRootState(active: false, verifying: false, status: status)
+            #if targetEnvironment(macCatalyst)
+            feed("\r\n[shell Mac — ketik id untuk verifikasi "
+                 + "user]\r\n")
+            #else
             feed("\r\n[shell mobile — ketik id untuk verifikasi "
                  + "uid 501]\r\n")
+            #endif
         case .failure(let message):
             DispatchQueue.main.async { self.sessionAlive = false }
             setRootState(active: false, verifying: false,
@@ -1154,6 +1313,16 @@ final class LocalTerminalController: NSObject, ObservableObject,
     }
 
     func setRoot(_ enabled: Bool) {
+        #if targetEnvironment(macCatalyst)
+        // Root Shell dimatikan di Mac: tidak ada persona,
+        // tidak ada sudo otomatis dari app ini.
+        setRootState(
+            active: false, verifying: false,
+            status: "Root Shell tidak tersedia di macOS. "
+                + "Butuh root: pakai Terminal.app + sudo "
+                + "sendiri di luar app ini.")
+        return
+        #else
         guard mode == .trollStore || mode == .jailbreak,
               !activeShell.isEmpty else { return }
         DispatchQueue.global(qos: .userInitiated).async {
@@ -1213,6 +1382,7 @@ final class LocalTerminalController: NSObject, ObservableObject,
             self.rootFallback(
                 reason: "Gagal root via persona: \(probe.error).")
         }
+        #endif
     }
 
     // Persona gagal: jailbreak boleh coba sudo -s (konfirmasi yang
@@ -1573,7 +1743,8 @@ struct LocalTerminalView: View {
                     .font(.subheadline.bold())
                     .tint(.red)
                     .disabled(controller.mode == .safe
-                              || controller.mode == .probing)
+                              || controller.mode == .probing
+                              || controller.mode == .macOS)
                 if controller.rootActive {
                     Text("ROOT")
                         .font(.caption.bold())
@@ -1589,7 +1760,14 @@ struct LocalTerminalView: View {
                         .foregroundStyle(.orange)
                 }
             }
-            if controller.mode == .safe {
+            if controller.mode == .macOS {
+                Text("Root Shell tidak tersedia di macOS: "
+                     + "tidak ada persona-mgmt dan sudo otomatis "
+                     + "tidak dipakai app ini. Butuh root, pakai "
+                     + "Terminal.app + sudo sendiri.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else if controller.mode == .safe {
                 Text("Root tidak tersedia di Local Shell Aman: "
                      + "entitlement/root helper tidak ada, hasil "
                      + "resign eSign/KSign membuangnya. Install via "
@@ -1687,6 +1865,25 @@ struct LocalTerminalView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    #if targetEnvironment(macCatalyst)
+                    helpBlock(
+                        title: "macOS → shell asli Mac",
+                        body: "App spawn /bin/zsh (fallback "
+                            + "/bin/bash, /bin/sh) lewat PTY "
+                            + "sebagai user Mac kamu sendiri, cwd "
+                            + "home. Tidak ada probe TrollStore/"
+                            + "jailbreak/persona di Mac. Bila "
+                            + "spawn ditolak sandbox, app jatuh "
+                            + "ke Local Shell Aman in-process "
+                            + "dikurung di Documents/MJR Files.")
+                    helpBlock(
+                        title: "Root Shell: tidak tersedia di macOS",
+                        body: "Toggle Root Shell dimatikan di "
+                            + "Mac: persona-mgmt khusus iOS dan "
+                            + "sudo otomatis tidak dipakai. "
+                            + "Butuh root, pakai Terminal.app + "
+                            + "sudo sendiri di luar app ini.")
+                    #else
                     helpBlock(
                         title: "Install TrollStore → TrollStore Unsandboxed",
                         body: "Build ini menanam entitlement privat "
@@ -1733,6 +1930,7 @@ struct LocalTerminalView: View {
                             + "mode murni hasil probe runtime: spawn shell "
                             + "berhasil/gagal + errno, akses luar container, "
                             + "dan path shell. Lihat Log probe, bisa disalin.")
+                    #endif
                 }
                 .padding(16)
             }

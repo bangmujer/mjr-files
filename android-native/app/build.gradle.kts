@@ -10,8 +10,8 @@ android {
         applicationId = "com.bangmujer.mjr_files"
         minSdk = 26
         targetSdk = 35
-        versionCode = 108
-        versionName = "0.3.73"
+        versionCode = 109
+        versionName = "0.3.74"
     }
     buildFeatures { compose = true }
     packaging {

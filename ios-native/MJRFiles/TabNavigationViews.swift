@@ -335,6 +335,11 @@ final class TabBarMinimizeStore: ObservableObject {
     // tidak menyusutkan tab bar.
     func report(offset: CGFloat, distanceFromTop: CGFloat,
                 interacting: Bool) {
+        #if targetEnvironment(macCatalyst)
+        // Mac: tab bar tidak menyusut, tidak ada pill.
+        // minimized selalu false di macOS.
+        return
+        #else
         guard #available(iOS 26.0, *) else { return }
         defer { lastOffset = offset }
         guard interacting, let last = lastOffset else { return }
@@ -359,6 +364,7 @@ final class TabBarMinimizeStore: ObservableObject {
             }
         }
         scheduleIdleExpand()
+        #endif
     }
 
     // Fase scroll selesai/berhenti: jadwalkan membesar lagi.
@@ -406,6 +412,10 @@ struct TabBarScrollReporter: ViewModifier {
     @State private var interacting = false
 
     func body(content: Content) -> some View {
+        #if targetEnvironment(macCatalyst)
+        // Mac: reporter scroll tab bar tidak dipakai.
+        content
+        #else
         if #available(iOS 18.0, *) {
             content
                 .onScrollPhaseChange { _, phase in
@@ -431,6 +441,7 @@ struct TabBarScrollReporter: ViewModifier {
         } else {
             content
         }
+        #endif
     }
 }
 

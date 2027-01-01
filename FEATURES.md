@@ -1,5 +1,13 @@
 # Fitur MJR Files
 
+## Platform
+
+| Platform | OS minimum | Distribusi | Catatan |
+| --- | --- | --- | --- |
+| iOS / iPadOS | iOS 17.0 | IPA unsigned (TrollStore/sideload) | Root Shell persona + audio senyap khusus di sini |
+| Android | Android 8.0 (API 26) | APK release | Local Terminal Normal/Tertanam/F-Droid |
+| macOS (Mac Catalyst) | macOS 14.0 | `MJR-Files-macOS.dmg` unsigned/ad-hoc, drag ke Applications | Sejak v0.3.74; Local Terminal zsh native, lihat `docs/macos.md` |
+
 ## Jalur koneksi (dipilih saat masuk)
 
 - **Backend API**: pairing kode 6 digit dari halaman `/pair` yang
@@ -110,3 +118,39 @@ user desktop, tanpa batas folder dan tanpa elevasi root/admin
 otomatis. Mode Langsung hanya untuk LAN/Tailscale — jangan
 port-forward 8794 ke internet publik tanpa TLS. Panduan:
 `docs/agent-desktop.md`.
+
+
+## macOS (Mac Catalyst, v0.3.74)
+
+- Target Mac Catalyst dari codebase SwiftUI iOS yang sama (bukan
+  port terpisah): profil SFTP/SSH + Backend API, file manager,
+  panel hosting cPanel/DirectAdmin/Plesk/FTP/WebDAV/S3/Cloudflare,
+  Script/Group/Timpa, terminal SSH, Metrics/Container, Forward,
+  Private Key, AI Chat, Browser Lokal (WKWebView) + Remote VPS,
+  menu Agent (Relay/Langsung/Otomatis ke desktop lain), dan
+  Pembaruan dari GitHub — paritas fitur inti dengan iOS.
+- Distribusi `MJR-Files-macOS.dmg`: buka DMG, seret
+  **MJRFiles.app** ke **Applications**. Unsigned/ad-hoc, belum
+  dinotarisasi: peluncuran pertama klik kanan > **Open**, atau
+  hapus quarantine dengan
+  `xattr -dr com.apple.quarantine "/Applications/MJRFiles.app"`
+  bila Gatekeeper tetap memblokir. macOS 14.0+, universal Intel +
+  Apple Silicon mengikuti default Catalyst. Panduan:
+  `docs/macos.md`.
+- **Local Terminal zsh native** sebagai user Mac (shell login
+  bawaan macOS, PATH profil berlaku), bukan shell sandbox dan
+  bukan emulasi. `sudo` diketik manual oleh user bila perlu,
+  password tidak disimpan. AI Chat bisa menjalankan perintah di
+  terminal lokal Mac ini dengan approval per alat yang sama.
+- Batas jujur khusus Mac: **tidak ada Root Shell persona uid 0**
+  (itu khusus iOS TrollStore/jailbreak) dan **tidak ada Jaga
+  Background audio senyap** (khusus iOS; di Mac tidak dibutuhkan
+  karena macOS tidak men-suspend app, kerja latar jalan selama
+  app terbuka). Picker kamera/foto Catalyst terbatas dibanding
+  iOS — lampiran file dari Finder adalah jalur aman. App Mac ini
+  bukan MJR Agent Desktop; mengendalikan Mac ini dari HP tetap
+  lewat agent `desktop/`.
+- Update lewat menu **Pembaruan**: cek rilis GitHub, unduh DMG
+  versi baru, tutup app, buka DMG dan seret app menimpa yang di
+  Applications. Profil, Keychain, dan pengaturan tidak ikut
+  tertimpa karena tersimpan di luar bundle app.

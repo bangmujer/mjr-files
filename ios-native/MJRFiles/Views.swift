@@ -18,12 +18,18 @@ struct RootView: View {
         // dari Tab Menu Order (4 teratas + More) tetap jalan
         // lewat ForEach + tag, badge Pembaruan native.
         Group {
+            #if targetEnvironment(macCatalyst)
+            // Mac: tabBarMinimizeBehavior khusus iOS;
+            // tab bar Mac selalu tampil penuh.
+            nativeTabView
+            #else
             if #available(iOS 26.0, *) {
                 nativeTabView
                     .tabBarMinimizeBehavior(.onScrollDown)
             } else {
                 nativeTabView
             }
+            #endif
         }
         .onAppear {
             if selection != "more",
@@ -65,12 +71,16 @@ struct RootView: View {
             }
         }
         .overlay(alignment: .bottomLeading) {
+            #if !targetEnvironment(macCatalyst)
+            // Pill tab menyusut khusus iOS; di Mac tab bar
+            // tidak pernah menyusut (store juga no-op).
             if tabBarMinimize.minimized {
                 minimizedTabPill
                     .transition(.scale(scale: 0.8,
                                        anchor: .bottomLeading)
                         .combined(with: .opacity))
             }
+            #endif
         }
         .onChange(of: selection) { _, _ in
             tabBarMinimize.expand()

@@ -1847,6 +1847,15 @@ final class AIChatEngine: ObservableObject {
     }
 
     private func backgroundAssertionExpired() {
+        #if targetEnvironment(macCatalyst)
+        // Mac tidak men-suspend app seperti iOS; assertion
+        // habis bukan berarti generasi terputus. Cukup
+        // lepas assertion, jangan tandai checkpoint
+        // interrupted. (beginBackgroundTask sendiri
+        // tersedia di Catalyst, tidak perlu guard compile.)
+        endBackgroundAssertion()
+        return
+        #else
         // Audio senyap keep-alive aktif: app tidak di-suspend
         // walau assertion habis, generasi lanjut terus dan
         // checkpoint tetap ditulis tiap langkah. Cukup lepas
@@ -1869,6 +1878,7 @@ final class AIChatEngine: ObservableObject {
             persist()
         }
         endBackgroundAssertion()
+        #endif
     }
 
     private func endBackgroundAssertion() {
@@ -2155,6 +2165,25 @@ final class AIChatEngine: ObservableObject {
     // adanya supaya model tidak mengarang kemampuan server.
     private func localSystemPrompt() -> String {
         let environment: String
+        #if targetEnvironment(macCatalyst)
+        // Mac: shell asli macOS sebagai user sendiri.
+        // AI Root tidak ada di Mac (toggle dimatikan +
+        // runner menolak root), jadi tidak ada cabang root.
+        environment = "Local Native macOS: shell asli Mac "
+            + "user (kandidat /bin/zsh, /bin/bash, /bin/sh) "
+            + "sebagai user Mac sendiri, cwd awal "
+            + "Documents/MJR Files, tiap run_script "
+            + "one-shot (cd/env tidak persisten). Bila spawn "
+            + "shell ditolak sandbox, run_script jatuh ke "
+            + "Safe interpreter in-process yang dikurung di "
+            + "Documents/MJR Files (dilabeli Safe di output) "
+            + "— baca label environment hasil tool sebelum "
+            + "menyimpulkan kemampuan. Root TIDAK tersedia "
+            + "di macOS untuk AI: jangan klaim root, jangan "
+            + "sudo (password interaktif tidak dipakai "
+            + "untuk AI). Lampiran user ada di "
+            + "Documents/MJR Files/AI/attachments/."
+        #else
         if aiRootEnabled {
             environment = "Local Native dengan AI ROOT AKTIF: "
                 + "shell Darwin iOS di HP user jalan sebagai "
@@ -2185,6 +2214,7 @@ final class AIChatEngine: ObservableObject {
                 + "dipakai untuk AI). Lampiran user ada di "
                 + "Documents/MJR Files/AI/attachments/."
         }
+        #endif
         var text = "Kamu asisten di aplikasi MJR Files. "
             + "Target run_script: " + environment + " "
             + "Kamu punya alat run_script untuk menjalankan "
@@ -3094,6 +3124,13 @@ final class AIChatEngine: ObservableObject {
             return "Target server: \(server?.name ?? "-") "
                 + "(\(server?.detail ?? "-")). "
         }
+        #if targetEnvironment(macCatalyst)
+        var text = "Target run_script: " + name
+            + " di Mac user (shell macOS asli/Safe dikurung "
+            + "Documents/MJR Files bila sandbox; root tidak "
+            + "tersedia untuk AI di macOS)"
+        return text + ", non-interaktif. "
+        #else
         var text = "Target run_script: " + name + " di HP user"
         if session.localTarget == "native" && aiRootEnabled {
             text += " dengan AI ROOT AKTIF (uid 0)"
@@ -3101,6 +3138,7 @@ final class AIChatEngine: ObservableObject {
         text += " (shell Darwin/Safe dikurung "
             + "Documents/MJR Files bila sandbox)"
         return text + ", non-interaktif. "
+        #endif
     }
 
     private func plannerSystemPrompt(server: HostProfile?)
@@ -5032,9 +5070,28 @@ struct AIChatView: View {
         if engine.isAgentTarget { return "desktopcomputer" }
         switch engine.session.localTarget {
         case "none": return "text.bubble"
-        case "native": return "iphone"
+        case "native":
+            #if targetEnvironment(macCatalyst)
+            return "desktopcomputer"
+            #else
+            return "iphone"
+            #endif
         default: return "server.rack"
         }
+    }
+    private var localNativeLabel: String {
+        #if targetEnvironment(macCatalyst)
+        return "Local Native (di Mac)"
+        #else
+        return "Local Native (di HP)"
+        #endif
+    }
+    private var localNativeIcon: String {
+        #if targetEnvironment(macCatalyst)
+        return "desktopcomputer"
+        #else
+        return "iphone"
+        #endif
     }
     private var aiRootActive: Bool {
         engine.session.localTarget == "native"
@@ -5047,6 +5104,12 @@ struct AIChatView: View {
         Binding(
             get: { engine.aiRootEnabled },
             set: { on in
+                #if targetEnvironment(macCatalyst)
+                // AI Root dimatikan di Mac: menyalakan
+                // diabaikan (toggle juga disabled di menu,
+                // runner menolak root sebagai backstop).
+                if !on { engine.aiRootEnabled = false }
+                #else
                 if on {
                     if aiRootConfirmedSessionId
                         == engine.session.id {
@@ -5057,6 +5120,7 @@ struct AIChatView: View {
                 } else {
                     engine.aiRootEnabled = false
                 }
+                #endif
             })
     }
 
@@ -5076,11 +5140,22 @@ struct AIChatView: View {
         Button {
             engine.setLocalTarget("native")
         } label: {
-            Label("Local Native (di HP)",
+            Label(localNativeLabel,
                   systemImage: engine.session.localTarget
-                      == "native" ? "checkmark" : "iphone")
+                      == "native" ? "checkmark" : localNativeIcon)
         }
         if engine.session.localTarget == "native" {
+            #if targetEnvironment(macCatalyst)
+            Toggle(isOn: aiRootBinding) {
+                Label("AI Root (uid 0)",
+                      systemImage: "exclamationmark.shield")
+            }
+            .disabled(true)
+            Text("AI Root tidak tersedia di macOS: tidak ada "
+                 + "persona-mgmt dan sudo otomatis tidak "
+                 + "dipakai untuk AI. run_script jalan sebagai "
+                 + "user Mac kamu sendiri.")
+            #else
             Toggle(isOn: aiRootBinding) {
                 Label("AI Root (uid 0)",
                       systemImage: "exclamationmark.shield")
@@ -5088,6 +5163,7 @@ struct AIChatView: View {
             Text("AI Root default OFF, tidak persisten, "
                  + "reset ganti target/chat/restart app. "
                  + "Approval tool tetap berlaku.")
+            #endif
         }
         Divider()
         // MJR Agent Desktop: satu entri per device
@@ -6079,6 +6155,13 @@ struct AIChatView: View {
         if !engine.activeRoleLabel.isEmpty {
             text += engine.activeRoleLabel + " · "
         }
+        #if targetEnvironment(macCatalyst)
+        // Mac: tidak ada suspend/audio senyap; proses tetap
+        // jalan selama app tidak ditutup.
+        text += "Berjalan — aman pindah jendela/tab selama "
+            + "app tidak ditutup. Checkpoint tetap tersimpan "
+            + "tiap langkah."
+        #else
         if engine.backgroundExpired {
             text += "Waktu background iOS habis; checkpoint "
                 + "tersimpan, hasil tool tidak hilang."
@@ -6097,6 +6180,7 @@ struct AIChatView: View {
                 + "(±30 detik–3 menit); checkpoint "
                 + "tersimpan tiap langkah."
         }
+        #endif
         return text
     }
 

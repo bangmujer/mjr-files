@@ -2,15 +2,16 @@
 
 <img src="ios-native/MJRFiles/Assets.xcassets/AppIcon.appiconset/Icon-App-1024x1024@1x.png" alt="MJR Files icon" width="96">
 
-**File manager, terminal, panel hosting, dan AI agent untuk server kamu — native iOS dan Android, tanpa akun perantara.**
+**File manager, terminal, panel hosting, dan AI agent untuk server kamu — native iOS, macOS, dan Android, tanpa akun perantara.**
 
 [![Latest release](https://img.shields.io/github/v/release/bangmujer/mjr-files)](https://github.com/bangmujer/mjr-files/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![iOS 17.0 or later](https://img.shields.io/badge/iOS-17.0%2B-black?logo=apple&logoColor=white)
 ![Android 8.0 or later](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white)
+![macOS 14.0 or later](https://img.shields.io/badge/macOS-14.0%2B-black?logo=apple&logoColor=white)
 [![Build](https://github.com/bangmujer/mjr-files/actions/workflows/build.yml/badge.svg)](https://github.com/bangmujer/mjr-files/actions/workflows/build.yml)
 
-MJR Files adalah aplikasi native (SwiftUI di iOS, Kotlin/Compose di Android) untuk mengelola server dari HP: browse dan edit file lewat SFTP/SSH atau Backend API, terminal PTY, metrics dan container, panel hosting (cPanel, DirectAdmin, Plesk, FTP, WebDAV, S3, Cloudflare), perpustakaan script multi-server, dan AI Chat agent yang bisa menjalankan perintah di server pilihanmu dengan persetujuan per alat. Semua kredensial tersimpan di perangkat (Keychain iOS / EncryptedSharedPreferences Android) dan hanya dikirim ke server tujuanmu sendiri.
+MJR Files adalah aplikasi native (SwiftUI di iOS dan macOS lewat Mac Catalyst, Kotlin/Compose di Android) untuk mengelola server dari HP atau Mac: browse dan edit file lewat SFTP/SSH atau Backend API, terminal PTY, metrics dan container, panel hosting (cPanel, DirectAdmin, Plesk, FTP, WebDAV, S3, Cloudflare), perpustakaan script multi-server, dan AI Chat agent yang bisa menjalankan perintah di server pilihanmu dengan persetujuan per alat. Semua kredensial tersimpan di perangkat (Keychain iOS/macOS / EncryptedSharedPreferences Android) dan hanya dikirim ke server tujuanmu sendiri.
 
 ## Fitur Utama
 
@@ -54,6 +55,7 @@ MJR Files adalah aplikasi native (SwiftUI di iOS, Kotlin/Compose di Android) unt
 - Terminal PTY per server, sesi aktif bisa ditutup dari daftar, quick commands.
 - Metrics server (CPU, RAM, disk, uptime) dan container Docker.
 - Opening Shell bertahap jelas, bukan spinner membisu.
+- **Local Terminal**: di macOS shell lokalnya **zsh native** sebagai user Mac kamu (lihat [docs/macos.md](docs/macos.md)); di iOS mode Native/Alpine dan Root Shell persona tetap khusus iOS.
 
 ## Kompatibilitas Platform
 
@@ -61,6 +63,7 @@ MJR Files adalah aplikasi native (SwiftUI di iOS, Kotlin/Compose di Android) unt
 | --- | --- | --- | --- |
 | iOS / iPadOS | iOS 17.0 | IPA unsigned | Tersedia |
 | Android | Android 8.0 (API 26) | APK release | Tersedia |
+| macOS (Mac Catalyst) | macOS 14.0 | DMG unsigned/ad-hoc, drag ke Applications | Tersedia sejak v0.3.74 |
 | Backend (opsional) | Python 3, stdlib saja | `backend/server.py` | Tersedia |
 | Remote Browser (opsional) | Python 3 stdlib + Chromium di VPS | `backend/browser_server.py` | Tersedia, deploy sendiri |
 
@@ -73,16 +76,39 @@ Unduh dari [halaman releases](https://github.com/bangmujer/mjr-files/releases):
 - **iOS** — `MJR-Files.ipa` (unsigned), pasang dengan **TrollStore** bila mendukung, atau AltStore/Sideloadly/ESign. Bukan App Store, tanpa akun developer berbayar.
 
   ```bash
-  curl -L -o MJR-Files.ipa https://github.com/bangmujer/mjr-files/releases/download/v0.3.72/MJR-Files.ipa
+  curl -L -o MJR-Files.ipa https://github.com/bangmujer/mjr-files/releases/download/v0.3.74/MJR-Files.ipa
   ```
 
 - **Android** — `MJR-Files.apk`, pasang langsung.
 
   ```bash
-  curl -L -o MJR-Files.apk https://github.com/bangmujer/mjr-files/releases/download/v0.3.72/MJR-Files.apk
+  curl -L -o MJR-Files.apk https://github.com/bangmujer/mjr-files/releases/download/v0.3.74/MJR-Files.apk
+  ```
+
+- **macOS** — `MJR-Files-macOS.dmg` (unsigned/ad-hoc, belum dinotarisasi Apple), macOS 14.0 atau lebih baru, universal Intel + Apple Silicon mengikuti default Mac Catalyst. Buka DMG-nya, seret **MJRFiles.app** ke folder **Applications**, lalu keluarkan (eject) DMG. Peluncuran pertama: klik kanan app di Applications > **Open** > **Open** lagi — jangan dobel-klik dulu, karena Gatekeeper akan memblokir app unsigned yang diunduh dari internet. Kalau tetap diblokir, buka Terminal dan jalankan:
+
+  ```bash
+  xattr -dr com.apple.quarantine "/Applications/MJRFiles.app"
+  ```
+
+  Perintah itu hanya menghapus flag quarantine hasil unduhan pada app ini; jalankan hanya untuk DMG dari halaman releases resmi repo ini. Panduan lengkap: [docs/macos.md](docs/macos.md).
+
+  ```bash
+  curl -L -o MJR-Files-macOS.dmg https://github.com/bangmujer/mjr-files/releases/download/v0.3.74/MJR-Files-macOS.dmg
   ```
 
 Lalu tambah profil pertama: SFTP/SSH, Backend API, atau panel hosting yang kamu punya.
+
+### macOS: paritas fitur
+
+App Mac adalah target Mac Catalyst dari codebase SwiftUI iOS yang sama, jadi fitur intinya sama: profil SFTP/SSH dan Backend API, file manager, panel hosting (cPanel/DirectAdmin/Plesk/FTP/WebDAV/S3/Cloudflare), Script/Timpa, terminal SSH, Metrics/Container, Forward, AI Chat (termasuk Browser Lokal/Remote VPS dan menu Agent untuk mengendalikan desktop lain), dan Pembaruan dari GitHub. Yang beda jujur:
+
+- **Local Terminal = zsh native** sebagai user Mac kamu, bukan shell sandbox HP. `sudo` bisa kamu ketik sendiri di terminal itu (password diketik manual, tidak disimpan); tidak ada Root Shell persona uid 0 — itu khusus iOS TrollStore/jailbreak.
+- **Jaga Background audio senyap khusus iOS.** Di Mac tidak dibutuhkan: macOS tidak men-suspend app seperti iOS, kerja latar berjalan selama app terbuka (tidurnya Mac tetap memutus jaringan).
+- Lampiran kamera di AI Chat mengikuti picker kamera/foto Catalyst yang terbatas; memilih file dari Finder selalu jadi jalur aman.
+- App Mac ini **bukan** MJR Agent Desktop: untuk mengendalikan Mac ini dari HP tetap pasang agent di `desktop/`; dari app Mac kamu bisa mengendalikan desktop lain lewat menu Agent seperti dari HP.
+
+Detail install, peluncuran pertama, dan batasnya: [docs/macos.md](docs/macos.md).
 
 ### Menjalankan Backend (opsional)
 
@@ -98,7 +124,7 @@ Selain operasi file dan bind mount, backend menyediakan `POST /api/exec` untuk s
 
 ## Build dari Source
 
-Build resmi di GitHub Actions (`.github/workflows/build.yml` + `build-ipa.yml`): APK di Ubuntu (JDK 17, Gradle 8.9), IPA di runner macOS (XcodeGen + `xcodebuild` unsigned), release menerbitkan `MJR-Files.ipa` + `MJR-Files.apk`.
+Build resmi di GitHub Actions (`.github/workflows/build.yml` + `build-ipa.yml`): APK di Ubuntu (JDK 17, Gradle 8.9), IPA di runner macOS (XcodeGen + `xcodebuild` unsigned), release menerbitkan `MJR-Files.ipa` + `MJR-Files.apk` + `MJR-Files-macOS.dmg` (target Mac Catalyst dari proyek iOS yang sama, dikemas DMG berisi `MJRFiles.app` untuk drag ke Applications).
 
 ```bash
 # Android
@@ -113,7 +139,8 @@ xcodebuild -project MJRFiles.xcodeproj -scheme MJRFiles \
 
 ## Batasan
 
-- IPA unsigned butuh TrollStore/sideloading; APK manual di luar Play Store.
+- IPA unsigned butuh TrollStore/sideloading; APK manual di luar Play Store; DMG macOS unsigned/ad-hoc belum dinotarisasi, jadi Gatekeeper memblokir peluncuran pertama sampai dibuka lewat klik kanan > Open atau flag quarantine-nya dihapus (lihat [docs/macos.md](docs/macos.md)).
+- Root Shell persona dan Jaga Background audio senyap khusus iOS; di macOS Local Terminal adalah zsh user biasa (`sudo` manual) dan keepalive audio tidak dibutuhkan. Picker kamera/foto di Catalyst terbatas dibanding iOS.
 - Fitur panel bergantung API + izin token hosting: sebagian aksi (WordPress/Softaculous cPanel, File Manager DirectAdmin, file domain Plesk, sebagian Analytics/Registrar/R2/KV/Workers Cloudflare) bisa membalas error API/izin asli — app menampilkannya apa adanya.
 - FTP eksplisit AUTH TLS belum didukung (implicit FTPS 990 jalan). Biner besar cPanel File Manager lebih cocok FTP/SFTP; objek R2 lewat profil S3.
 - AI Chat sebaik provider/model yang dipasang: streaming/tool/vision mengikuti provider, token hanya bila server melaporkan. Browser agent tidak login otomatis, tidak menyelesaikan captcha/OTP.
@@ -123,7 +150,7 @@ xcodebuild -project MJRFiles.xcodeproj -scheme MJRFiles \
 
 ## Privasi & Keamanan
 
-- Kredensial + API key di Keychain (iOS) / EncryptedSharedPreferences (Android), tidak ditampilkan lagi, tidak masuk log.
+- Kredensial + API key di Keychain (iOS/macOS) / EncryptedSharedPreferences (Android), tidak ditampilkan lagi, tidak masuk log.
 - Host key SSH di-pin koneksi pertama (TOFU), ditolak bila berubah; pin bisa dihapus di Settings.
 - Token Backend API acak per perangkat, server hanya menyimpan hash, request tanpa token sah ditolak.
 - Tanpa akun MJR, tanpa telemetri, tanpa perantara: app bicara langsung ke server/provider konfigurasimu. Web tool AI tidak membawa Authorization/cookie akunmu.
@@ -136,10 +163,12 @@ xcodebuild -project MJRFiles.xcodeproj -scheme MJRFiles \
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — desain koneksi.
 - [backend/README.md](backend/README.md) — deployment backend.
 - [docs/browser-remote.md](docs/browser-remote.md) — browser Remote VPS (install, token, systemd, API).
+- [docs/macos.md](docs/macos.md) — app macOS Catalyst (install DMG, Gatekeeper, Local Terminal zsh, batas jujur).
+- [docs/agent-desktop.md](docs/agent-desktop.md) — MJR Agent Desktop Mac/Windows (Langsung + Relay).
 
 ## Struktur Repo
 
-- `ios-native/` — app iOS SwiftUI (XcodeGen `project.yml`).
+- `ios-native/` — app iOS SwiftUI + target macOS Mac Catalyst (XcodeGen `project.yml`).
 - `android-native/` — app Android Kotlin/Compose.
 - `backend/` — Backend API Python stdlib-only.
 - `.github/workflows/` — CI APK + IPA + rilis berversi.

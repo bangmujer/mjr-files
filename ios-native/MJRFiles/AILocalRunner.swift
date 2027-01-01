@@ -16,6 +16,13 @@ import Darwin
 // = error jujur; script TIDAK dijalankan sebagai mobile
 // atau Safe diam-diam. Sudo jailbreak interaktif (password)
 // tidak dipakai untuk AI.
+//
+// macOS (Catalyst): shell asli Mac /bin/zsh (fallback
+// /bin/bash, /bin/sh) sebagai user Mac sendiri, cwd tetap
+// Documents/MJR Files supaya lampiran/save_file konsisten.
+// Root TIDAK ada di Mac: tidak ada persona, tidak ada sudo
+// otomatis — runNative(root: true) error jujur, script
+// tidak dijalankan diam-diam sebagai user biasa.
 
 struct AILocalRunResult {
     var output: String
@@ -35,8 +42,13 @@ struct AILocalRunResult {
 }
 
 enum AILocalRunner {
+    #if targetEnvironment(macCatalyst)
+    static let shellCandidates = ["/bin/zsh", "/bin/bash",
+                                  "/bin/sh"]
+    #else
     static let shellCandidates = ["/var/jb/bin/sh", "/bin/sh",
                                   "/bin/zsh"]
+    #endif
     // Batas satu run_script lokal; perintah yang lewat batas
     // ini dibunuh.
     static let timeoutSeconds: TimeInterval = 300
@@ -58,9 +70,14 @@ enum AILocalRunner {
             switch await spawnCapture(shell: shell, script: script,
                                       cwd: cwd, rootPersona: false) {
             case .ran(let output, let exitCode):
+                #if targetEnvironment(macCatalyst)
+                let environment = "Local Native · macOS · \(shell)"
+                #else
+                let environment = "Local Native · \(shell)"
+                #endif
                 return AILocalRunResult(
                     output: output, exitCode: exitCode,
-                    environment: "Local Native · \(shell)")
+                    environment: environment)
             case .spawnFailed(let message):
                 failures.append("\(shell): \(message)")
             case .cancelled:
@@ -82,10 +99,18 @@ enum AILocalRunner {
             output += result.output
             exitCode = result.exitCode
         }
+        #if targetEnvironment(macCatalyst)
+        let note = "[Local Native · Safe — spawn shell Mac "
+            + "gagal (" + failures.joined(separator: "; ")
+            + "); interpreter aman dikurung di "
+            + "Documents/MJR Files. Kemungkinan sandbox app "
+            + "menolak exec shell sistem.]\n"
+        #else
         let note = "[Local Native · Safe — spawn shell gagal ("
             + failures.joined(separator: "; ")
             + "); interpreter aman dikurung di "
             + "Documents/MJR Files]\n"
+        #endif
         return AILocalRunResult(
             output: note + output, exitCode: exitCode,
             environment: "Local Native · Safe")
@@ -93,6 +118,16 @@ enum AILocalRunner {
 
     private static func runNativeRoot(script: String, cwd: URL)
         async throws -> AILocalRunResult {
+        #if targetEnvironment(macCatalyst)
+        // Backstop Mac: UI AI Root dimatikan, tapi kalau
+        // state lama/race tetap meminta root, tolak jujur.
+        // Persona/sudo tidak pernah dicoba di macOS.
+        throw RemoteError.message(
+            "AI Root tidak tersedia di macOS: tidak ada "
+            + "persona-mgmt dan sudo otomatis tidak dipakai. "
+            + "Script TIDAK dijalankan. Matikan AI Root untuk "
+            + "jalan sebagai user Mac sendiri.")
+        #else
         var failures: [String] = []
         for shell in shellCandidates {
             guard access(shell, X_OK) == 0 else {
@@ -145,6 +180,7 @@ enum AILocalRunner {
             + "jailbreak); sudo interaktif berpassword tidak "
             + "dipakai untuk AI. Matikan AI Root untuk jalan "
             + "sebagai mobile.")
+        #endif
     }
 
     // MARK: Spawn one-shot + pipe capture
@@ -224,10 +260,18 @@ enum AILocalRunner {
         // tanpa quoting ulang. Pola sama Local Terminal
         // (hindari addchdir_np yang beda antar versi iOS).
         let jailbreak = shell.hasPrefix("/var/jb/")
+        #if targetEnvironment(macCatalyst)
+        // PATH Mac: Homebrew ikut supaya tool user ketemu.
+        let pathEnv = "/opt/homebrew/bin:/usr/local/bin:"
+            + "/usr/bin:/bin:/usr/sbin:/sbin"
+        let user = NSUserName()
+        #else
         let pathEnv = jailbreak
             ? "/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin:/usr/sbin:/sbin"
             : "/usr/bin:/bin:/usr/sbin:/sbin"
         let user = rootPersona ? "root" : "mobile"
+        #endif
+        _ = jailbreak
         let argvStrings = [shell, "-c",
                            "cd \"$HOME\" 2>/dev/null || exit 126; "
                                + "exec \"$0\" -c \"$1\"",
@@ -372,6 +416,11 @@ enum AILocalRunner {
     // ada = error jujur, bukan crash.
     private static func applyPersonaRoot(
         _ attr: UnsafeMutablePointer<posix_spawnattr_t?>) -> String? {
+        #if targetEnvironment(macCatalyst)
+        // Persona root khusus iOS/TrollStore; di Mac tidak
+        // pernah dicoba (lihat runNativeRoot).
+        return "persona root tidak tersedia di macOS"
+        #else
         typealias SetPersona = @convention(c) (
             UnsafeMutablePointer<posix_spawnattr_t?>, uid_t,
             UInt32) -> Int32
@@ -410,5 +459,6 @@ enum AILocalRunner {
                 + String(cString: strerror(rc))
         }
         return nil
+        #endif
     }
 }

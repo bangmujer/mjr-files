@@ -282,6 +282,18 @@ func cpRowSubtitle(_ row: [String: Any]) -> String {
 struct CPGlassCard: ViewModifier {
     var radius: CGFloat = 20
     func body(content: Content) -> some View {
+        #if targetEnvironment(macCatalyst)
+        // Mac: jangan pakai glassEffect iOS 26 (availability
+        // macOS 26 berbeda dari iOS 26); material biasa
+        // yang sama dengan fallback iOS <26.
+        content
+            .background(.ultraThinMaterial,
+                        in: RoundedRectangle(cornerRadius: radius))
+            .overlay(
+                RoundedRectangle(cornerRadius: radius)
+                    .stroke(.white.opacity(0.35), lineWidth: 1))
+            .shadow(color: .black.opacity(0.08), radius: 12, y: 4)
+        #else
         if #available(iOS 26.0, *) {
             content.glassEffect(
                 .regular, in: RoundedRectangle(cornerRadius: radius))
@@ -294,6 +306,7 @@ struct CPGlassCard: ViewModifier {
                         .stroke(.white.opacity(0.35), lineWidth: 1))
                 .shadow(color: .black.opacity(0.08), radius: 12, y: 4)
         }
+        #endif
     }
 }
 

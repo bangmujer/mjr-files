@@ -10,6 +10,13 @@ import UIKit
 // batal, simpan ke Documents (kelihatan di Files), lalu bagikan ke
 // TrollStore — iOS tidak bisa memasang IPA sendiri dari dalam app,
 // jadi tidak ada tombol "Pasang" palsu di sini.
+//
+// macOS (Catalyst): asset yang diunduh MJR-Files-macOS.dmg,
+// bukan IPA. DMG disimpan ke Documents, lalu user membuka
+// DMG itu (Finder/DiskImageMounter) dan menyeret app ke
+// Applications sendiri — app tidak mengganti dirinya yang
+// sedang jalan, jadi tidak ada tombol "Pasang" palsu juga
+// di Mac.
 
 struct GitHubReleaseInfo: Codable, Equatable {
     var tag: String
@@ -21,6 +28,40 @@ struct GitHubReleaseInfo: Codable, Equatable {
     var ipaSize: Int64
     var apkURL: String
     var apkSize: Int64
+    // Asset macOS. Optional supaya cache rilis lama (tanpa
+    // field ini) tetap ter-decode apa adanya.
+    var macURL: String? = nil
+    var macSize: Int64? = nil
+
+    // Asset unduhan platform ini: DMG di Mac, IPA di iOS.
+    var downloadURL: String {
+        #if targetEnvironment(macCatalyst)
+        return macURL ?? ""
+        #else
+        return ipaURL
+        #endif
+    }
+    var downloadSize: Int64 {
+        #if targetEnvironment(macCatalyst)
+        return macSize ?? 0
+        #else
+        return ipaSize
+        #endif
+    }
+    static var assetName: String {
+        #if targetEnvironment(macCatalyst)
+        return "MJR-Files-macOS.dmg"
+        #else
+        return "MJR-Files.ipa"
+        #endif
+    }
+    static var assetKind: String {
+        #if targetEnvironment(macCatalyst)
+        return "DMG"
+        #else
+        return "IPA"
+        #endif
+    }
 
     var version: String {
         tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
@@ -45,7 +86,7 @@ final class UpdateManager: NSObject, ObservableObject {
             UserDefaults.standard.set(autoCheck, forKey: Self.autoKey)
         }
     }
-    // Unduhan IPA
+    // Unduhan asset platform ini (IPA iOS / DMG macOS)
     @Published var downloadProgress: Double?
     @Published var downloadedFile: URL?
     @Published var downloadError: String?
@@ -154,14 +195,18 @@ final class UpdateManager: NSObject, ObservableObject {
                 state = .failed("Data rilis GitHub tidak terbaca.")
                 return
             }
-            var ipaURL = "", apkURL = ""
+            var ipaURL = "", apkURL = "", macURL = ""
             var ipaSize: Int64 = 0, apkSize: Int64 = 0
+            var macSize: Int64 = 0
             for asset in json["assets"] as? [[String: Any]] ?? [] {
                 let name = asset["name"] as? String ?? ""
                 let url = asset["browser_download_url"] as? String ?? ""
                 let size = (asset["size"] as? NSNumber)?.int64Value ?? 0
                 if name == "MJR-Files.ipa" { ipaURL = url; ipaSize = size }
                 if name == "MJR-Files.apk" { apkURL = url; apkSize = size }
+                if name == "MJR-Files-macOS.dmg" {
+                    macURL = url; macSize = size
+                }
             }
             let info = GitHubReleaseInfo(
                 tag: tag,
@@ -170,7 +215,8 @@ final class UpdateManager: NSObject, ObservableObject {
                 publishedAt: json["published_at"] as? String ?? "",
                 htmlURL: json["html_url"] as? String ?? "",
                 ipaURL: ipaURL, ipaSize: ipaSize,
-                apkURL: apkURL, apkSize: apkSize)
+                apkURL: apkURL, apkSize: apkSize,
+                macURL: macURL, macSize: macSize)
             release = info
             lastChecked = Date()
             if let encoded = try? JSONEncoder().encode(info) {
@@ -187,12 +233,12 @@ final class UpdateManager: NSObject, ObservableObject {
         }
     }
 
-    // MARK: Unduh IPA
+    // MARK: Unduh asset (IPA iOS / DMG macOS)
 
-    func downloadIPA() {
+    func downloadUpdate() {
         guard downloadTask == nil,
-              let release, !release.ipaURL.isEmpty,
-              let url = URL(string: release.ipaURL) else { return }
+              let release, !release.downloadURL.isEmpty,
+              let url = URL(string: release.downloadURL) else { return }
         downloadError = nil
         downloadedFile = nil
         downloadProgress = 0
@@ -217,13 +263,19 @@ final class UpdateManager: NSObject, ObservableObject {
         let tag = release?.tag ?? "terbaru"
         let docs = FileManager.default.urls(
             for: .documentDirectory, in: .userDomainMask).first!
-        let dest = docs.appendingPathComponent("MJR-Files-\(tag).ipa")
+        #if targetEnvironment(macCatalyst)
+        let fileName = "MJR-Files-macOS-\(tag).dmg"
+        #else
+        let fileName = "MJR-Files-\(tag).ipa"
+        #endif
+        let dest = docs.appendingPathComponent(fileName)
         try? FileManager.default.removeItem(at: dest)
         do {
             try FileManager.default.moveItem(at: tempURL, to: dest)
             downloadedFile = dest
         } catch {
-            downloadError = "Gagal menyimpan IPA: "
+            downloadError = "Gagal menyimpan "
+                + GitHubReleaseInfo.assetKind + ": "
                 + error.localizedDescription
         }
         downloadProgress = nil
@@ -258,8 +310,13 @@ extension UpdateManager: URLSessionDownloadDelegate {
     ) {
         // File temp dihapus sesudah delegate ini kembali; pindahkan
         // dulu ke temp milik kita, baru serahkan ke main actor.
+        #if targetEnvironment(macCatalyst)
+        let stagingName = "mjr-update-\(UUID().uuidString).dmg"
+        #else
+        let stagingName = "mjr-update-\(UUID().uuidString).ipa"
+        #endif
         let staging = FileManager.default.temporaryDirectory
-            .appendingPathComponent("mjr-update-\(UUID().uuidString).ipa")
+            .appendingPathComponent(stagingName)
         do {
             try FileManager.default.moveItem(at: location, to: staging)
         } catch {
@@ -369,13 +426,13 @@ struct UpdateView: View {
                         Label("Tanggal rilis", systemImage: "calendar")
                     }
                 }
-                if release.ipaSize > 0 {
+                if release.downloadSize > 0 {
                     LabeledContent {
                         Text(ByteCountFormatter.string(
-                            fromByteCount: release.ipaSize,
+                            fromByteCount: release.downloadSize,
                             countStyle: .file))
                     } label: {
-                        Label("Ukuran IPA",
+                        Label("Ukuran " + GitHubReleaseInfo.assetKind,
                               systemImage: "shippingbox")
                     }
                 }
@@ -439,7 +496,7 @@ struct UpdateView: View {
                     icon: "arrow.down.circle", color: MJRAccent.blue,
                     title: "Pembaruan tersedia: \(release.tag)",
                     subtitle: "Kamu memakai v\(manager.currentVersion). "
-                        + "Unduh IPA-nya lalu pasang lewat TrollStore.")
+                        + Self.installHint)
             case 0:
                 banner(
                     icon: "checkmark.circle", color: MJRAccent.green,
@@ -482,16 +539,29 @@ struct UpdateView: View {
         .padding(.vertical, 4)
     }
 
+    // Petunjuk pasang per platform, apa adanya.
+    private static var installHint: String {
+        #if targetEnvironment(macCatalyst)
+        return "Unduh DMG-nya, buka di Finder, lalu seret "
+            + "app ke Applications (tutup app ini dulu "
+            + "sebelum mengganti)."
+        #else
+        return "Unduh IPA-nya lalu pasang lewat TrollStore."
+        #endif
+    }
+
     @ViewBuilder
     private func downloadControls(_ release: GitHubReleaseInfo) -> some View {
-        if release.ipaURL.isEmpty {
-            Label("Rilis ini tidak punya asset MJR-Files.ipa.",
+        if release.downloadURL.isEmpty {
+            Label("Rilis ini tidak punya asset "
+                  + GitHubReleaseInfo.assetName + ".",
                   systemImage: "exclamationmark.circle")
                 .foregroundStyle(.secondary)
         } else if let progress = manager.downloadProgress {
             VStack(alignment: .leading, spacing: 8) {
                 ProgressView(value: progress) {
-                    Text("Mengunduh IPA… \(Int(progress * 100))%")
+                    Text("Mengunduh " + GitHubReleaseInfo.assetKind
+                         + "… \(Int(progress * 100))%")
                 }
                 Button(role: .destructive) {
                     manager.cancelDownload()
@@ -502,9 +572,32 @@ struct UpdateView: View {
             }
         } else if let file = manager.downloadedFile {
             VStack(alignment: .leading, spacing: 8) {
-                Label("IPA tersimpan: \(file.lastPathComponent)",
+                Label(GitHubReleaseInfo.assetKind
+                      + " tersimpan: \(file.lastPathComponent)",
                       systemImage: "checkmark.circle")
                     .foregroundStyle(.green)
+                #if targetEnvironment(macCatalyst)
+                Text("App tidak mengganti dirinya yang sedang "
+                     + "jalan. Buka DMG ini, seret MJR Files ke "
+                     + "Applications, lalu buka ulang app-nya. "
+                     + "File DMG ada di Documents app ini; "
+                     + "bagikan/simpan ke Finder bila mau "
+                     + "menyimpannya di tempat lain.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                Button {
+                    openDownloadedFile(file)
+                } label: {
+                    Label("Buka DMG",
+                          systemImage: "opticaldiscdrive")
+                }
+                Button {
+                    showShare = true
+                } label: {
+                    Label("Bagikan / Simpan ke Finder",
+                          systemImage: "square.and.arrow.up")
+                }
+                #else
                 Text("iOS tidak bisa memasang IPA sendiri dari dalam "
                      + "app. Bagikan file ini ke TrollStore untuk "
                      + "memasangnya; file juga ada di Files > "
@@ -522,25 +615,27 @@ struct UpdateView: View {
                 } label: {
                     Label("Buka TrollStore", systemImage: "wrench.and.screwdriver")
                 }
-                Button { manager.downloadIPA() } label: {
+                #endif
+                Button { manager.downloadUpdate() } label: {
                     Label("Unduh ulang",
                           systemImage: "arrow.down.circle")
                 }
             }
         } else {
             Button {
-                manager.downloadIPA()
+                manager.downloadUpdate()
             } label: {
                 Label(manager.hasUpdate
                       ? "Unduh Pembaruan"
-                      : "Unduh IPA rilis ini",
+                      : "Unduh " + GitHubReleaseInfo.assetKind
+                          + " rilis ini",
                       systemImage: "arrow.down.circle")
             }
         }
         if let error = manager.downloadError {
             VStack(alignment: .leading, spacing: 6) {
                 Text(error).font(.callout).foregroundStyle(.red)
-                Button { manager.downloadIPA() } label: {
+                Button { manager.downloadUpdate() } label: {
                     Label("Coba unduh lagi",
                           systemImage: "arrow.down.circle")
                 }
@@ -548,7 +643,23 @@ struct UpdateView: View {
         }
     }
 
+    // Mac: buka DMG hasil unduhan dengan app bawaan sistem
+    // (DiskImageMounter/Finder). Gagal buka = share sheet
+    // tetap tersedia untuk simpan ke Finder manual.
+    private func openDownloadedFile(_ file: URL) {
+        UIApplication.shared.open(file) { success in
+            if !success {
+                Task { @MainActor in showShare = true }
+            }
+        }
+    }
+
     private func openTrollStore() {
+        #if targetEnvironment(macCatalyst)
+        // TrollStore khusus iOS; di Mac tidak pernah dipanggil
+        // dari UI (tombolnya tidak ditampilkan).
+        return
+        #else
         guard let url = URL(string: "trollstore://") else {
             trollStoreFailed = true
             return
@@ -558,6 +669,7 @@ struct UpdateView: View {
                 Task { @MainActor in trollStoreFailed = true }
             }
         }
+        #endif
     }
 
     private static func parseDate(_ text: String) -> Date? {

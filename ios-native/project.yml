@@ -53,8 +53,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.bangmujer.mjrFiles
-        MARKETING_VERSION: "0.3.73"
-        CURRENT_PROJECT_VERSION: "108"
+        MARKETING_VERSION: "0.3.74"
+        CURRENT_PROJECT_VERSION: "109"
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "1,2"
         GENERATE_INFOPLIST_FILE: YES
@@ -66,6 +66,29 @@ targets:
         INFOPLIST_KEY_NSCameraUsageDescription: "Ambil foto/video untuk dilampirkan ke AI Chat dan diupload ke AI workdir server target."
         INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "Simpan gambar dari AI Chat ke Foto."
         INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "Pilih foto/video untuk dilampirkan ke AI Chat dan diupload ke AI workdir server target."
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "Rekam suara untuk dilampirkan ke AI Chat."
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
         CODE_SIGNING_ALLOWED: NO
         CLANG_ENABLE_MODULES: YES
+        # Mac Catalyst (v0.3.74): target iOS yang sama dibuild
+        # untuk macOS, bukan app "Designed for iPad" di Apple
+        # Silicon. TARGETED_DEVICE_FAMILY tetap 1,2 di atas.
+        # Deployment macOS 14 pasangan iOS 17; ditulis sebagai
+        # build setting (bukan options.deploymentTarget) supaya
+        # tidak bergantung dukungan kunci macOS di XcodeGen.
+        # LSMinimumSystemVersion diturunkan Xcode dari setting ini.
+        SUPPORTS_MACCATALYST: YES
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        MACOSX_DEPLOYMENT_TARGET: "14.0"
+        # Bundle ID Catalyst sama persis dengan iOS (tanpa
+        # prefix maccatalyst. bawaan Xcode).
+        DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER: NO
+        # TANPA App Sandbox dan tanpa Hardened Runtime: build
+        # ad-hoc unsigned (codesign -s - di CI) yang harus bisa
+        # spawn /bin/zsh dan akses file bebas seperti di iOS
+        # TrollStore. Jangan tambah entitlements sandbox;
+        # konsekuensinya app tidak bisa masuk Mac App Store dan
+        # user membuka pertama kali lewat klik kanan > Open
+        # (Gatekeeper) karena tidak dinotarisasi.
+        ENABLE_APP_SANDBOX: NO
+        ENABLE_HARDENED_RUNTIME: NO

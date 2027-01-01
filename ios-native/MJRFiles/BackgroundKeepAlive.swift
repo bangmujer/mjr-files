@@ -1,5 +1,7 @@
 import SwiftUI
+#if !targetEnvironment(macCatalyst)
 import AVFoundation
+#endif
 
 // MARK: - Jaga Background (audio senyap) — khusus iOS
 //
@@ -17,6 +19,12 @@ import AVFoundation
 // jatuh ke assertion + checkpoint, status UI menyebut
 // keep-alive gagal. Checkpoint AI tetap ditulis seperti
 // sebelumnya sebagai pengaman bila app tetap dibunuh sistem.
+//
+// macOS (Catalyst): tidak ada AVAudioSession/suspend seperti
+// iOS — proses Mac tetap jalan saat app tidak fokus, jadi
+// seluruh audio senyap jadi no-op. Pemegang tetap dicatat
+// (acquire/release/settingChanged aman dipanggil), tapi
+// isActive selalu false dan failed tidak pernah menyala.
 @MainActor
 final class BackgroundKeepAlive: ObservableObject {
     static let shared = BackgroundKeepAlive()
@@ -33,9 +41,11 @@ final class BackgroundKeepAlive: ObservableObject {
     // dan toggle ON.
     private var holders: Set<String> = []
 
+    #if !targetEnvironment(macCatalyst)
     private var engine: AVAudioEngine?
     private var player: AVAudioPlayerNode?
     private var observers: [NSObjectProtocol] = []
+    #endif
 
     static var enabled: Bool {
         get {
@@ -56,6 +66,10 @@ final class BackgroundKeepAlive: ObservableObject {
     // Observer interruption/route-change didaftarkan sekali
     // saat kerja pertama masuk, bukan di init.
     private func ensureObservers() {
+        #if targetEnvironment(macCatalyst)
+        // Mac: tidak ada interruption/route-change session.
+        return
+        #else
         guard observers.isEmpty else { return }
         let center = NotificationCenter.default
         observers.append(center.addObserver(
@@ -98,6 +112,7 @@ final class BackgroundKeepAlive: ObservableObject {
                 }
             }
         })
+        #endif
     }
 
     // Daftarkan kerja aktif. Idempoten per id.
@@ -130,6 +145,12 @@ final class BackgroundKeepAlive: ObservableObject {
     }
 
     private func startAudioIfNeeded() {
+        #if targetEnvironment(macCatalyst)
+        // No-op di Mac: isActive tetap false, failed tetap
+        // false; kerja jalan terus karena macOS tidak
+        // men-suspend app seperti iOS.
+        return
+        #else
         guard Self.enabled, !holders.isEmpty, !isActive
         else { return }
         do {
@@ -180,9 +201,11 @@ final class BackgroundKeepAlive: ObservableObject {
             teardownAudio()
             failed = true
         }
+        #endif
     }
 
     private func teardownAudio() {
+        #if !targetEnvironment(macCatalyst)
         player?.stop()
         engine?.stop()
         player = nil
@@ -192,15 +215,27 @@ final class BackgroundKeepAlive: ObservableObject {
             try? AVAudioSession.sharedInstance().setActive(
                 false, options: .notifyOthersOnDeactivation)
         }
+        #endif
     }
 }
 
 // Toggle bersama untuk Chat Settings AI dan Setting umum.
-// Hanya tampil di iOS; Android tidak memakai audio senyap.
+// iOS: toggle audio senyap. macOS: teks jujur saja, tanpa
+// toggle palsu — keep-alive tidak diperlukan di Mac.
 struct BackgroundKeepAliveToggleView: View {
     @State private var enabled = BackgroundKeepAlive.enabled
 
     var body: some View {
+        #if targetEnvironment(macCatalyst)
+        Label("Jaga Background", systemImage: "speaker.slash")
+        Text("Tidak diperlukan di macOS: app tidak di-suspend "
+            + "seperti di iOS, jadi AI, tunnel Forward, dan "
+            + "unduh/upload tetap jalan saat jendela tidak "
+            + "fokus (selama app tidak ditutup). Audio senyap "
+            + "khusus iOS tidak dipakai di Mac.")
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+        #else
         Toggle("Jaga Background (audio senyap)", isOn: $enabled)
             .onChange(of: enabled) { value in
                 BackgroundKeepAlive.enabled = value
@@ -217,5 +252,6 @@ struct BackgroundKeepAliveToggleView: View {
             + "(±30 detik–3 menit) + checkpoint Lanjutkan.")
             .font(.footnote)
             .foregroundStyle(.secondary)
+        #endif
     }
 }

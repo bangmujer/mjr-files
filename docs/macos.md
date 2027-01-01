@@ -1,0 +1,182 @@
+# MJR Files di macOS (Mac Catalyst)
+
+Sejak v0.3.74 MJR Files juga jalan sebagai app Mac native, hasil
+target **Mac Catalyst** dari codebase SwiftUI iOS yang sama — bukan
+port terpisah dan bukan app Electron/web. Fitur intinya paritas
+dengan iOS: profil SFTP/SSH dan Backend API, file manager, panel
+hosting, Script/Timpa, terminal SSH, Metrics/Container, Forward,
+AI Chat, dan menu Agent. Yang beda disebut jujur di
+[Batas jujur](#batas-jujur) di bawah.
+
+> **Bukan MJR Agent Desktop.** App Mac ini adalah MJR Files itu
+> sendiri di Mac kamu. Untuk mengendalikan Mac ini dari HP tetap
+> pasang agent Python di `desktop/` (lihat
+> [agent-desktop.md](agent-desktop.md)). Sebaliknya, dari app Mac
+> ini menu **Agent** bisa mengendalikan desktop lain (Mac/Windows)
+> persis seperti dari HP.
+
+## Syarat
+
+- macOS **14.0** atau lebih baru.
+- Universal **Intel + Apple Silicon**, mengikuti default Mac
+  Catalyst — satu DMG yang sama untuk keduanya.
+- Tanpa akun MJR dan tanpa akun developer Apple: app-nya
+  **unsigned/ad-hoc, belum dinotarisasi**, sama seperti IPA iOS
+  yang unsigned. Konsekuensinya Gatekeeper, dijelaskan di bawah.
+
+## Install dari DMG
+
+1. Unduh **`MJR-Files-macOS.dmg`** dari
+   [halaman releases](https://github.com/bangmujer/mjr-files/releases)
+   (atau `curl`):
+
+   ```bash
+   curl -L -o MJR-Files-macOS.dmg https://github.com/bangmujer/mjr-files/releases/download/v0.3.74/MJR-Files-macOS.dmg
+   ```
+
+2. Buka file DMG-nya (dobel-klik di Finder).
+3. Seret **MJRFiles.app** ke folder **Applications** di jendela
+   DMG itu.
+4. Keluarkan (eject) DMG, lalu hapus file `.dmg`-nya bila mau —
+   app yang jalan adalah salinan di Applications, bukan yang di
+   dalam DMG. Jangan menjalankan app langsung dari dalam DMG.
+
+## Peluncuran pertama (Gatekeeper)
+
+Karena app belum dinotarisasi dan diunduh dari internet, macOS
+menandai file-nya dengan flag quarantine dan Gatekeeper akan
+memblokir dobel-klik pertama ("tidak bisa dibuka karena
+pengembangnya tidak terverifikasi" atau sejenisnya). Itu perilaku
+normal untuk app unsigned, bukan tanda file rusak. Dua cara resmi
+melewatinya, pilih satu:
+
+**Cara 1 — klik kanan Open (disarankan):**
+
+1. Di Finder buka folder **Applications**.
+2. **Klik kanan** (atau Control-klik) **MJRFiles.app** > **Open**.
+3. Di dialog peringatan klik **Open** lagi.
+
+Sesudah sekali dibuka dengan cara ini, peluncuran berikutnya
+dobel-klik biasa. Di sebagian versi macOS tombolnya muncul di
+**System Settings > Privacy & Security** sebagai **Open Anyway**
+sesudah percobaan buka pertama yang diblokir.
+
+**Cara 2 — hapus flag quarantine lewat Terminal:**
+
+Kalau cara 1 tetap diblokir, buka Terminal dan jalankan:
+
+```bash
+xattr -dr com.apple.quarantine "/Applications/MJRFiles.app"
+```
+
+Perintah itu hanya menghapus atribut quarantine hasil unduhan pada
+app ini, tidak mengubah izin apa pun yang lain. Jalankan hanya
+untuk DMG yang kamu unduh sendiri dari halaman releases resmi
+`bangmujer/mjr-files` — untuk file dari sumber lain, peringatan
+Gatekeeper memang seharusnya didengarkan.
+
+## Sesudah terbuka pertama kali
+
+- Tambah profil pertama seperti di HP: SFTP/SSH, Backend API, atau
+  panel hosting. Kredensial dan API key tersimpan di **Keychain
+  macOS**, tidak ditampilkan lagi, tidak masuk log.
+- macOS mungkin meminta izin saat fitur pertama kali dipakai,
+  misalnya akses folder (lampiran/simpan file), kamera/mikrofon
+  (lampiran AI Chat), atau jaringan lokal (profil/agent di LAN).
+  Izin yang ditolak bisa diubah belakangan di **System Settings >
+  Privacy & Security**.
+- Kalau memakai Forward atau agent mode Langsung yang membuka
+  port dengar, firewall macOS bisa bertanya apakah app boleh
+  menerima koneksi masuk — izinkan hanya di jaringan yang kamu
+  percaya, sama seperti peringatan mode Langsung di
+  [agent-desktop.md](agent-desktop.md).
+
+## Local Terminal: zsh native
+
+Di Mac, **Local Terminal** membuka shell login user kamu sendiri —
+default **zsh**, PATH dan profil shell kamu berlaku — sebagai user
+Mac biasa. Ini beda kelas dari Local Terminal iOS: bukan shell
+sandbox, bukan interpreter in-process, dan bukan emulasi Alpine.
+Perintahnya nyata di Mac ini, dengan hak persis user yang sedang
+login.
+
+- `sudo` boleh kamu ketik sendiri bila memang perlu; password
+  diketik manual di terminal dan tidak pernah disimpan app.
+- AI Chat bisa menjalankan perintah di terminal lokal Mac ini
+  dengan approval per alat yang sama seperti target server/agent
+  (perintah tampil sebelum jalan, Stop membatalkan). AI tidak
+  pernah menaikkan hak sendiri dan tidak menjalankan `sudo` atas
+  inisiatifnya.
+- **Tidak ada Root Shell persona uid 0 di Mac.** Fitur itu khusus
+  iOS (TrollStore Unsandboxed/Full Jailbreak, persona private
+  API); di macOS jalur root yang jujur ya `sudo` manual di atas.
+
+## Browser, AI, SFTP, dan Agent di Mac
+
+- **Browser Lokal** adalah WKWebView asli di Mac (tab, Open in new
+  tab), **Remote VPS** tetap Chromium headless di servermu sendiri
+  lewat `backend/browser_server.py` — sama persis seperti di HP,
+  termasuk tool browser AI dengan approval, penolakan mengisi
+  kolom password/kartu/OTP, dan rekaman HAR menjadi script.
+  Captcha/OTP/login tetap urusanmu, tidak ada login otomatis.
+- **AI Chat** provider/model/API key sama seperti iOS (ArxPays,
+  OpenAI, Gemini, Claude, Custom), key di Keychain. Target
+  `run_script` bisa server SFTP/Backend, device Agent, terminal
+  lokal Mac ini, atau Tanpa Target (Chat Saja).
+- **SFTP/SSH, Backend API, panel hosting, Script/Timpa, Metrics,
+  Container, Forward** berjalan seperti di iOS, termasuk bastion/
+  ProxyJump, proxy SOCKS5/HTTP CONNECT, dan pin host key TOFU.
+- **Menu Agent** (Relay | Langsung | Otomatis) mengendalikan
+  desktop lain dari Mac ini. Mengendalikan Mac ini dari HP adalah
+  tugas agent `desktop/` yang terpisah, bukan app ini.
+
+## Batas jujur
+
+- **Unsigned/ad-hoc, belum dinotarisasi.** Tidak ada akun
+  developer Apple berbayar di belakang rilis ini, jadi Gatekeeper
+  memblokir peluncuran pertama (solusinya di atas) dan tidak ada
+  update otomatis ala App Store. Unduh hanya dari releases resmi.
+- **Tidak ada Root Shell persona** — khusus iOS, lihat Local
+  Terminal di atas.
+- **Tidak ada Jaga Background audio senyap, dan memang tidak
+  dibutuhkan.** Itu trik khusus iOS supaya app tidak di-suspend;
+  macOS tidak men-suspend app seperti itu, jadi generasi AI,
+  tunnel Forward, dan transfer berjalan selama app terbuka. Mac
+  yang tidur (sleep) tetap memutus jaringan dan menghentikan
+  kerja itu sampai dibangunkan — itu batas mesinnya, bukan app.
+- **Picker kamera/foto Catalyst terbatas** dibanding iOS: lampiran
+  kamera di AI Chat mengikuti kemampuan picker macOS/Catalyst dan
+  izin kamera Mac kamu, dan bisa saja tidak selengkap di HP.
+  Memilih file/foto dari Finder selalu tersedia dan jadi jalur
+  aman untuk lampiran.
+- Tampilan mengikuti pola iPad (Catalyst): jendela bisa di-resize
+  dan dipakai mouse/trackpad + keyboard, tapi sebagian gestur
+  sentuh iOS diterjemahkan apa adanya oleh Catalyst, bukan UI
+  AppKit yang ditulis ulang khusus Mac.
+- Green build bukan bukti: app Mac terbukti sesudah tes di Mac
+  asli, Intel maupun Apple Silicon.
+
+## Update lewat menu Pembaruan
+
+1. Di app buka **More > Pembaruan** — app mengecek rilis terbaru
+   `bangmujer/mjr-files` di GitHub dan membandingkannya dengan
+   versi yang sedang jalan, sama seperti di HP.
+2. Bila ada versi baru, **Unduh Pembaruan** mengunduh asset
+   platform Mac, yaitu `MJR-Files-macOS.dmg` versi itu. macOS
+   tidak mengizinkan app unsigned mengganti dirinya sendiri,
+   jadi tidak ada tombol pasang palsu.
+3. Tutup MJR Files, buka DMG hasil unduhan, seret
+   **MJRFiles.app** ke **Applications** dan setujui **Replace**
+   menimpa versi lama.
+4. Buka lagi app-nya. Profil, Keychain, riwayat chat, dan
+   pengaturan tersimpan di luar bundle app (folder Library user
+   dan Keychain), jadi tidak ikut tertimpa. Kalau Gatekeeper
+   memblokir lagi sesudah update, ulangi klik kanan > **Open**
+   atau perintah `xattr` di atas.
+
+## Uninstall
+
+Tutup app, lalu seret **MJRFiles.app** dari Applications ke
+Trash. Data app (profil, pengaturan, file di Documents/MJR Files)
+dan entri Keychain tidak otomatis ikut terhapus; hapus manual
+bila memang mau bersih total.

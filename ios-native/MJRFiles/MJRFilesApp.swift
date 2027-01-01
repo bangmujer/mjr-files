@@ -2691,6 +2691,23 @@ struct MJRFilesApp: App {
         WindowGroup {
             RootView().environmentObject(store)
                 .preferredColorScheme(store.colorScheme)
+            #if targetEnvironment(macCatalyst)
+                // Ukuran minimum jendela Mac; iPhone/iPad
+                // tidak diubah sama sekali.
+                .frame(minWidth: 860, minHeight: 560)
+            #endif
         }
+        #if targetEnvironment(macCatalyst)
+        // Jendela Mac: ukuran awal wajar untuk tab + daftar,
+        // bisa di-resize bebas di atas ukuran minimum konten.
+        // Menu bar standar sistem (App/Edit/Window/Help)
+        // dipakai apa adanya; Cmd-N chat baru TIDAK dipasang
+        // di sini karena newChat butuh konteks server +
+        // selection milik AIChatView — menu palsu yang
+        // membuang target server lebih buruk daripada tidak
+        // ada. Shortcut standar sistem tetap jalan.
+        .defaultSize(width: 1100, height: 750)
+        .windowResizability(.contentMinSize)
+        #endif
     }
 }
