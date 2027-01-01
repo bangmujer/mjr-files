@@ -247,11 +247,114 @@ jobs:
       runner: macos-26-intel
       artifact-name: mjr-files-ipa-intel
 
-  # Release hanya bila APK sukses DAN salah satu IPA (utama/fallback)
-  # sukses, hanya dari main, dan workflow tidak sedang dibatalkan.
+  # Mac Catalyst (v0.3.74): target iOS yang sama dibuild untuk
+  # macOS (SUPPORTS_MACCATALYST di ios-native/project.yml),
+  # ad-hoc signed, dikemas DMG drag-ke-Applications. Tanpa
+  # fallback Intel seperti IPA: runner macos-26 arm64 meng-compile
+  # Release untuk ARCHS standar maccatalyst; arsitektur hasil
+  # dicetak (lipo) di log untuk diverifikasi run pertama.
+  build-mac:
+    runs-on: macos-26
+    timeout-minutes: 180
+    defaults:
+      run:
+        working-directory: ios-native
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          xcodebuild -version
+          uname -m
+      # Sama seperti build-ipa.yml: XcodeGen brew tidak ter-pin,
+      # versi terpasang dicetak ke log.
+      - name: Install XcodeGen
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+          xcodegen --version
+      - run: xcodegen generate
+      # Resolve eksplisit + cetak Package.resolved, alasan sama
+      # seperti build-ipa.yml (versi package masih float).
+      - name: Resolve Swift packages
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project MJRFiles.xcodeproj -scheme MJRFiles \
+            -derivedDataPath build
+          RESOLVED="MJRFiles.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+          if [ -f "$RESOLVED" ]; then
+            echo "== $RESOLVED"
+            cat "$RESOLVED"
+          else
+            echo "::warning::Package.resolved tidak ditemukan di $RESOLVED"
+          fi
+      - run: |
+          xcodebuild -project MJRFiles.xcodeproj -scheme MJRFiles \
+            -configuration Release \
+            -destination 'platform=macOS,variant=Mac Catalyst' \
+            -derivedDataPath build -skipPackagePluginValidation \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            OTHER_LDFLAGS='$(inherited) -lsqlite3' \
+            build
+      - name: Package DMG
+        run: |
+          APP="build/Build/Products/Release-maccatalyst/MJRFiles.app"
+          if [ ! -d "$APP" ]; then
+            echo "::error::MJRFiles.app tidak ada di $APP"
+            find build -name "*.app" -maxdepth 6 || true
+            exit 1
+          fi
+          # Bundle Catalyst berlayout macOS: Contents/Info.plist.
+          # Fallback path iOS jaga-jaga bila layout berubah.
+          PLIST="$APP/Contents/Info.plist"
+          [ -f "$PLIST" ] || PLIST="$APP/Info.plist"
+          VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$PLIST")
+          BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$PLIST")
+          BUNDLE_ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$PLIST")
+          EXPECTED_VERSION=$(grep -o 'MARKETING_VERSION: "[^"]*"' project.yml | head -1 | cut -d'"' -f2)
+          EXPECTED_BUILD=$(grep -o 'CURRENT_PROJECT_VERSION: "[^"]*"' project.yml | head -1 | cut -d'"' -f2)
+          echo "App $BUNDLE_ID versi $VERSION ($BUILD); project.yml $EXPECTED_VERSION ($EXPECTED_BUILD)"
+          if [ "$VERSION" != "$EXPECTED_VERSION" ] || [ "$BUILD" != "$EXPECTED_BUILD" ]; then
+            echo "::error::Versi di Info.plist tidak sama dengan project.yml."
+            exit 1
+          fi
+          lipo -archs "$APP/Contents/MacOS/MJRFiles" || true
+          # Ad-hoc sign seluruh bundle (tanpa sandbox/hardened
+          # runtime, lihat project.yml): app harus bisa spawn
+          # /bin/zsh dan akses file bebas. Tidak dinotarisasi,
+          # jadi buka pertama lewat klik kanan > Open.
+          codesign --force --deep -s - "$APP"
+          codesign --verify --deep --verbose=2 "$APP"
+          codesign -dv "$APP" 2>&1 | head -5 || true
+          echo "Ukuran app di bundle:"
+          du -sh "$APP"
+          # DMG drag-ke-Applications: app + symlink /Applications.
+          rm -rf dmg-staging ../MJR-Files-macOS.dmg
+          mkdir -p dmg-staging
+          cp -R "$APP" dmg-staging/
+          ln -s /Applications dmg-staging/Applications
+          hdiutil create -volname "MJR Files" \
+            -srcfolder dmg-staging -ov -format UDZO \
+            ../MJR-Files-macOS.dmg
+          test -s ../MJR-Files-macOS.dmg
+          hdiutil verify ../MJR-Files-macOS.dmg
+          ls -lh ../MJR-Files-macOS.dmg
+      # path relatif terhadap root workspace (bukan
+      # working-directory step run), sama seperti IPA.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mjr-files-macos
+          path: MJR-Files-macOS.dmg
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+  # Release hanya bila APK sukses, salah satu IPA (utama/fallback)
+  # sukses, DAN DMG macOS sukses, hanya dari main, dan workflow
+  # tidak sedang dibatalkan.
   release:
-    needs: [build-apk, build-ipa, build-ipa-fallback]
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.build-apk.result == 'success' && (needs.build-ipa.result == 'success' || needs.build-ipa-fallback.result == 'success') }}
+    needs: [build-apk, build-ipa, build-ipa-fallback, build-mac]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.build-apk.result == 'success' && (needs.build-ipa.result == 'success' || needs.build-ipa-fallback.result == 'success') && needs.build-mac.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -281,10 +384,12 @@ jobs:
             find artifacts -type f || true
             exit 1
           fi
+          cp artifacts/mjr-files-macos/MJR-Files-macOS.dmg ./MJR-Files-macOS.dmg
           test -s MJR-Files.apk
           test -s MJR-Files.ipa
-          ls -lh MJR-Files.apk MJR-Files.ipa
-          sha256sum MJR-Files.apk MJR-Files.ipa
+          test -s MJR-Files-macOS.dmg
+          ls -lh MJR-Files.apk MJR-Files.ipa MJR-Files-macOS.dmg
+          sha256sum MJR-Files.apk MJR-Files.ipa MJR-Files-macOS.dmg
       - name: Read and verify version
         id: version
         run: |
@@ -357,6 +462,7 @@ jobs:
           files: |
             MJR-Files.apk
             MJR-Files.ipa
+            MJR-Files-macOS.dmg
       - name: Versioned release
         if: steps.guard.outputs.publish == 'true'
         uses: softprops/action-gh-release@v2
@@ -369,3 +475,4 @@ jobs:
           files: |
             MJR-Files.apk
             MJR-Files.ipa
+            MJR-Files-macOS.dmg
