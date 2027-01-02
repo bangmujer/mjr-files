@@ -247,12 +247,13 @@ jobs:
       runner: macos-26-intel
       artifact-name: mjr-files-ipa-intel
 
-  # Mac Catalyst (v0.3.74): target iOS yang sama dibuild untuk
-  # macOS (SUPPORTS_MACCATALYST di ios-native/project.yml),
-  # ad-hoc signed, dikemas DMG drag-ke-Applications. Tanpa
-  # fallback Intel seperti IPA: runner macos-26 arm64 meng-compile
-  # Release untuk ARCHS standar maccatalyst; arsitektur hasil
-  # dicetak (lipo) di log untuk diverifikasi run pertama.
+  # macOS NATIVE (v0.3.75, konsep A): target macOS terpisah
+  # MJRFilesMac di ios-native/project.yml (bukan Mac Catalyst;
+  # SUPPORTS_MACCATALYST target iOS mati), ad-hoc signed,
+  # dikemas DMG drag-ke-Applications. Tanpa fallback Intel
+  # seperti IPA: runner macos-26 arm64 meng-compile Release
+  # universal ARCHS arm64+x86_64; arsitektur hasil diverifikasi
+  # (lipo) di step Package DMG, bukan cuma dicetak.
   build-mac:
     runs-on: macos-26
     timeout-minutes: 180
@@ -278,7 +279,7 @@ jobs:
       - name: Resolve Swift packages
         run: |
           xcodebuild -resolvePackageDependencies \
-            -project MJRFiles.xcodeproj -scheme MJRFiles \
+            -project MJRFiles.xcodeproj -scheme MJRFilesMac \
             -derivedDataPath build
           RESOLVED="MJRFiles.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
           if [ -f "$RESOLVED" ]; then
@@ -288,9 +289,9 @@ jobs:
             echo "::warning::Package.resolved tidak ditemukan di $RESOLVED"
           fi
       - run: |
-          xcodebuild -project MJRFiles.xcodeproj -scheme MJRFiles \
+          xcodebuild -project MJRFiles.xcodeproj -scheme MJRFilesMac \
             -configuration Release \
-            -destination 'platform=macOS,variant=Mac Catalyst' \
+            -destination 'platform=macOS' \
             -derivedDataPath build -skipPackagePluginValidation \
             COMPILER_INDEX_STORE_ENABLE=NO \
             CODE_SIGNING_ALLOWED=NO \
@@ -299,14 +300,17 @@ jobs:
             build
       - name: Package DMG
         run: |
-          APP="build/Build/Products/Release-maccatalyst/MJRFiles.app"
+          # Target native: produk di Release/ (BUKAN
+          # Release-maccatalyst/), nama MJRFiles.app dari
+          # PRODUCT_NAME walau scheme-nya MJRFilesMac.
+          APP="build/Build/Products/Release/MJRFiles.app"
           if [ ! -d "$APP" ]; then
             echo "::error::MJRFiles.app tidak ada di $APP"
             find build -name "*.app" -maxdepth 6 || true
             exit 1
           fi
-          # Bundle Catalyst berlayout macOS: Contents/Info.plist.
-          # Fallback path iOS jaga-jaga bila layout berubah.
+          # Bundle macOS native berlayout Contents/Info.plist.
+          # Fallback path datar jaga-jaga bila layout berubah.
           PLIST="$APP/Contents/Info.plist"
           [ -f "$PLIST" ] || PLIST="$APP/Info.plist"
           VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$PLIST")
@@ -319,7 +323,35 @@ jobs:
             echo "::error::Versi di Info.plist tidak sama dengan project.yml."
             exit 1
           fi
-          lipo -archs "$APP/Contents/MacOS/MJRFiles" || true
+          # project.yml punya DUA target (iOS + MJRFilesMac):
+          # grep head -1 di atas hanya membaca yang pertama,
+          # jadi pastikan semua MARKETING_VERSION /
+          # CURRENT_PROJECT_VERSION di file itu identik.
+          VERSIONS=$(grep -o 'MARKETING_VERSION: "[^"]*"' project.yml | sort -u | wc -l | tr -d ' ')
+          BUILDS=$(grep -o 'CURRENT_PROJECT_VERSION: "[^"]*"' project.yml | sort -u | wc -l | tr -d ' ')
+          if [ "$VERSIONS" != "1" ] || [ "$BUILDS" != "1" ]; then
+            echo "::error::MARKETING_VERSION/CURRENT_PROJECT_VERSION target iOS dan Mac tidak sama di project.yml."
+            grep -n 'MARKETING_VERSION\|CURRENT_PROJECT_VERSION' project.yml || true
+            exit 1
+          fi
+          # Bundle ID wajib sama dengan iOS/build Catalyst lama
+          # supaya profil/Keychain tersimpan di Mac terbawa.
+          if [ "$BUNDLE_ID" != "com.bangmujer.mjrFiles" ]; then
+            echo "::error::Bundle ID Mac $BUNDLE_ID != com.bangmujer.mjrFiles."
+            exit 1
+          fi
+          MIN_OS=$(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" "$PLIST" 2>/dev/null || echo "tidak ada")
+          echo "LSMinimumSystemVersion: $MIN_OS"
+          ARCHS=$(lipo -archs "$APP/Contents/MacOS/MJRFiles")
+          echo "Arsitektur binary: $ARCHS"
+          case " $ARCHS " in
+            *" arm64 "*) ;;
+            *) echo "::error::Binary Mac tidak punya slice arm64: $ARCHS"; exit 1 ;;
+          esac
+          case " $ARCHS " in
+            *" x86_64 "*) ;;
+            *) echo "::error::Binary Mac tidak punya slice x86_64 (Intel): $ARCHS"; exit 1 ;;
+          esac
           # Ad-hoc sign seluruh bundle (tanpa sandbox/hardened
           # runtime, lihat project.yml): app harus bisa spawn
           # /bin/zsh dan akses file bebas. Tidak dinotarisasi,
@@ -406,14 +438,14 @@ jobs:
           # About masih hardcoded "Versi X.Y.Z" di Swift/Kotlin: bila
           # pola itu ada, angkanya wajib sama. Bila nanti diganti
           # dinamis (Bundle/PackageInfo), cek ini otomatis lewat.
-          ABOUT=$(grep -rhoE 'Versi [0-9]+\.[0-9]+\.[0-9]+' ios-native/MJRFiles android-native/app/src/main/java | awk '{print $2}' | sort -u || true)
+          ABOUT=$(grep -rhoE 'Versi [0-9]+\.[0-9]+\.[0-9]+' ios-native/MJRFiles ios-native/MJRFilesMac android-native/app/src/main/java 2>/dev/null | awk '{print $2}' | sort -u || true)
           for v in $ABOUT; do
             if [ "$v" != "$VERSION" ]; then
               echo "::error::Versi About hardcoded $v != versi rilis $VERSION."
               exit 1
             fi
           done
-          grep -q "^## v${VERSION}$" CHANGELOG.md || echo "::warning::CHANGELOG.md tidak punya heading ## v${VERSION}."
+          grep -qE "^## v${VERSION}( |$)" CHANGELOG.md || echo "::warning::CHANGELOG.md tidak punya heading ## v${VERSION}."
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "build=$BUILD" >> "$GITHUB_OUTPUT"
       # Cegah run lama / re-run versi lama menimpa rilis yang lebih
