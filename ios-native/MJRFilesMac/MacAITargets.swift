@@ -554,7 +554,7 @@ final class MacChunkCollector: @unchecked Sendable {
     private var output = ""
     private var truncated = false
     private var decoder = MacUTF8StreamDecoder()
-    private let onChunk: @escaping @MainActor (String) -> Void
+    private let onChunk: @MainActor (String) -> Void
 
     init(onChunk: @escaping @MainActor (String) -> Void) {
         self.onChunk = onChunk
