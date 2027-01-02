@@ -277,7 +277,7 @@ final class MacRunControl: @unchecked Sendable {
 enum MacSSHStreamRunner {
     static func run(profile: HostProfile, script: String,
                     timeout: TimeInterval = 300,
-                    onChunk: @MainActor (String) -> Void)
+                    onChunk: @escaping @MainActor (String) -> Void)
         async throws -> MacRunResult {
         let remote = Remote(profile: profile)
         if profile.isApi {
@@ -407,7 +407,7 @@ enum MacSSHStreamRunner {
 enum MacLocalRunner {
     static func run(script: String,
                     timeout: TimeInterval = 300,
-                    onChunk: @MainActor (String) -> Void)
+                    onChunk: @escaping @MainActor (String) -> Void)
         async throws -> MacRunResult {
         if containsSudo(script) {
             throw RemoteError.message(
@@ -554,7 +554,7 @@ final class MacChunkCollector: @unchecked Sendable {
     private var output = ""
     private var truncated = false
     private var decoder = MacUTF8StreamDecoder()
-    private let onChunk: @MainActor (String) -> Void
+    private let onChunk: @escaping @MainActor (String) -> Void
 
     init(onChunk: @escaping @MainActor (String) -> Void) {
         self.onChunk = onChunk
@@ -601,7 +601,7 @@ final class MacChunkCollector: @unchecked Sendable {
 enum MacAgentRunner {
     static func run(deviceId: String, shell: String,
                     script: String,
-                    onChunk: @MainActor (String) -> Void)
+                    onChunk: @escaping @MainActor (String) -> Void)
         async throws -> MacRunResult {
         let store = AgentDesktopStore.shared
         guard store.configured else {
