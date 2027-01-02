@@ -56,8 +56,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.bangmujer.mjrFiles
-        MARKETING_VERSION: "0.3.75"
-        CURRENT_PROJECT_VERSION: "110"
+        MARKETING_VERSION: "0.3.76"
+        CURRENT_PROJECT_VERSION: "111"
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "1,2"
         GENERATE_INFOPLIST_FILE: YES
@@ -73,13 +73,13 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
         CODE_SIGNING_ALLOWED: NO
         CLANG_ENABLE_MODULES: YES
-        # v0.3.75: Mac Catalyst DIMATIKAN. App Mac sekarang
+        # v0.3.76: Mac Catalyst DIMATIKAN. App Mac sekarang
         # target macOS native terpisah (MJRFilesMac di bawah),
         # bukan lagi target iOS ini yang dibuild untuk Mac dan
         # bukan app "Designed for iPad" di Apple Silicon.
         SUPPORTS_MACCATALYST: NO
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
-  # App macOS NATIVE (konsep A, v0.3.75): target AppKit/SwiftUI
+  # App macOS NATIVE (konsep A, v0.3.76): target AppKit/SwiftUI
   # macOS sungguhan, bukan Mac Catalyst. UI khusus Mac (sidebar)
   # tinggal di folder MJRFilesMac/; file bersama dari folder
   # MJRFiles/ didaftarkan EKSPLISIT satu per satu di sources
@@ -133,8 +133,8 @@ targets:
         # Nama produk tetap MJRFiles (MJRFiles.app) walau nama
         # target/scheme MJRFilesMac.
         PRODUCT_NAME: MJRFiles
-        MARKETING_VERSION: "0.3.75"
-        CURRENT_PROJECT_VERSION: "110"
+        MARKETING_VERSION: "0.3.76"
+        CURRENT_PROJECT_VERSION: "111"
         SWIFT_VERSION: "5.9"
         MACOSX_DEPLOYMENT_TARGET: "14.0"
         GENERATE_INFOPLIST_FILE: YES

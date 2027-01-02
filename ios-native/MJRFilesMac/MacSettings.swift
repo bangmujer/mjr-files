@@ -35,6 +35,10 @@ struct MacSettingsView: View {
             groupSection
             aiSection
             aiApprovalSection
+            // Default Multi Agent chat baru (enable,
+            // batas putaran, provider/model per peran);
+            // section mandiri di MacAIMulti.swift.
+            MacMultiAgentSettingsSection()
             agentSection
             aboutSection
         }

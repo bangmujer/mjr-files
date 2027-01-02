@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.3.76 (build 111)
+
+- macOS native: streaming output run_script (SSH/Local Mac/Agent), target AI Local Mac + Agent Desktop, Multi Agent Planner/Executor/Reviewer, lampiran AI Chat (gambar/teks/PDF, picker + drag-drop).
+
+
 ## v0.3.75 (build 110)
 
 - **macOS native (konsep A), menggantikan Mac Catalyst** (macOS; iOS/Android ikut nomor versi): app Mac sekarang target **macOS native terpisah** (`MJRFilesMac`) dengan UI sidebar khusus Mac, bukan lagi build Mac Catalyst dari target iOS — Catalyst dimatikan di target iOS. Tetap macOS **14.0+**, universal Intel + Apple Silicon, asset yang sama **`MJR-Files-macOS.dmg`** berisi `MJRFiles.app`: buka DMG, seret app ke **Applications**. Bundle ID sama persis dengan build Catalyst v0.3.74 (`com.bangmujer.mjrFiles`), jadi profil, Keychain, dan pengaturan yang sudah tersimpan di Mac terbawa — tidak perlu pairing/isi ulang. Paritas fitur inti dengan iOS: profil SFTP/SSH + Backend API, file manager, panel hosting (cPanel/DirectAdmin/Plesk/FTP/WebDAV/S3/Cloudflare), Script/Group/Timpa, terminal SSH, Metrics/Container, Forward, Private Key, AI Chat dengan Browser Lokal (WKWebView)/Remote VPS dan menu Agent ke desktop lain, Local Terminal **zsh native** sebagai user Mac kamu (`sudo` diketik manual, password tidak disimpan, AI tidak menaikkan hak sendiri). Menu **Pembaruan** di Mac mengecek rilis GitHub dan mengunduh DMG platform Mac; memasangnya tetap manual (tutup app, buka DMG, seret menimpa app di Applications). Panduan lengkap di `docs/macos.md`.

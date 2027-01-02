@@ -207,3 +207,10 @@ Tutup app, lalu seret **MJRFiles.app** dari Applications ke
 Trash. Data app (profil, pengaturan, file di Documents/MJR Files)
 dan entri Keychain tidak otomatis ikut terhapus; hapus manual
 bila memang mau bersih total.
+
+## v0.3.76 — AI lengkap di Mac
+
+- Streaming output `run_script` per chunk untuk SSH, Local Mac, dan Agent Desktop (profil API tetap sekali di akhir).
+- Target AI: Server, Tanpa Target, Local Mac (zsh, approval, tanpa sudo otomatis), Agent Desktop Relay/Langsung/Otomatis + pilihan shell.
+- Multi Agent Planner/Executor/Reviewer per chat, hanya Executor menjalankan tool.
+- Lampiran AI Chat: picker + drag-drop gambar/teks/PDF; lampiran tetap di Mac ini, tidak diupload ke server/agent target.

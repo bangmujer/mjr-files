@@ -145,6 +145,86 @@ enum AIStore {
         }
         set { defaults.set(newValue, forKey: "ai_tool_step_limit") }
     }
+    // Pilihan target terakhir untuk chat baru, kunci +
+    // nilai sama iOS: "none" | "native" | "server" |
+    // "agent:<deviceId>"; Mac menambah "local-mac"
+    // (Local Mac, lihat MacAITargets). Kosong = belum
+    // pernah memilih.
+    static var lastTargetChoice: String {
+        get {
+            defaults.string(forKey: "ai_last_target_choice_v1")
+                ?? ""
+        }
+        set {
+            defaults.set(newValue,
+                         forKey: "ai_last_target_choice_v1")
+        }
+    }
+    // Cap salinan output tool ke model (head+tail),
+    // kunci + pilihan + default sama iOS: kartu di layar
+    // tetap utuh (cap tampilan 512.000, MacOutputCap).
+    static var toolOutputLimit: Int {
+        get {
+            let v = defaults.integer(
+                forKey: "ai_tool_output_limit")
+            return [2000, 4000, 12000, 30000].contains(v)
+                ? v : 4000
+        }
+        set {
+            defaults.set(newValue,
+                         forKey: "ai_tool_output_limit")
+        }
+    }
+
+    // Multi Agent: konfigurasi request satu peran.
+    // provider kosong = ikut provider+model chat saat
+    // ini; model kosong = model tersimpan provider
+    // peran itu. Tanpa mengubah provider aktif chat
+    // (sama seperti AIStore.providerConfig iOS).
+    static func providerConfig(for role: MacAIRoleConfig)
+        -> AIProviderConfig {
+        if role.provider.isEmpty {
+            return AIProviderConfig(
+                providerId: provider,
+                providerName: preset.name,
+                baseURL: baseURL, model: model,
+                apiKey: apiKey)
+        }
+        let p = preset(for: role.provider)
+        return AIProviderConfig(
+            providerId: p.id, providerName: p.name,
+            baseURL: baseURL(for: p.id),
+            model: role.model.isEmpty ? model(for: p.id)
+                : role.model,
+            apiKey: apiKey(for: p.id))
+    }
+    // Template Multi Agent terakhir yang diatur user
+    // (Settings / toggle per chat): chat baru mengikuti
+    // ini (enable default + peran + batas putaran).
+    // Kunci sama dengan iOS; nil = belum pernah diatur
+    // = OFF, peran ikut chat saat ini.
+    static var multiAgentTemplate: MacAIMultiConfig? {
+        get {
+            guard let data = defaults.data(
+                    forKey: "ai_multi_agent_template_v1"),
+                  let decoded = try? JSONDecoder().decode(
+                    MacAIMultiConfig.self, from: data)
+            else { return nil }
+            return decoded
+        }
+        set {
+            if let newValue,
+               let data = try? JSONEncoder()
+                    .encode(newValue) {
+                defaults.set(
+                    data,
+                    forKey: "ai_multi_agent_template_v1")
+            } else if newValue == nil {
+                defaults.removeObject(
+                    forKey: "ai_multi_agent_template_v1")
+            }
+        }
+    }
 
     static var apiKey: String {
         get { apiKey(for: provider) }

@@ -164,3 +164,5 @@ port-forward 8794 ke internet publik tanpa TLS. Panduan:
   versi baru, tutup app, buka DMG dan seret app menimpa yang di
   Applications. Profil, Keychain, dan pengaturan tidak ikut
   tertimpa karena tersimpan di luar bundle app.
+
+- macOS v0.3.76: streaming run_script, target AI Local Mac/Agent, Multi Agent, lampiran gambar/teks/PDF.

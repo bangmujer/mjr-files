@@ -12,6 +12,8 @@ import Foundation
 // - Profil panel (cPanel/DirectAdmin/Plesk/Cloudflare):
 //   hanya tool panel yang cocok + web/browser/save.
 //   run_script disembunyikan (profil panel bukan SSH).
+// - Local Mac / MJR Agent Desktop: run_script (shell
+//   target itu) + web/browser/save; panel disembunyikan.
 // - Tanpa Target: web/browser/save tetap jalan;
 //   run_script + panel disembunyikan dan ditolak jujur
 //   bila model tetap memanggilnya.
@@ -25,11 +27,21 @@ import Foundation
 // mutasi yang hasilnya tidak diketahui wajib konfirmasi
 // sebelum diulang. Riwayat disimpan JSON di
 // Application Support/MJRFilesMac.
-// Batas jujur: output run_script tampil setelah perintah
-// selesai (Remote/Citadel tidak streaming per baris;
-// streaming chunk hanya jalur MJR Agent Desktop di iOS,
-// target Agent belum ada di chat Mac). Multi Agent,
-// lampiran, dan target lokal/Agent belum diport ke Mac.
+// run_script streaming per chunk di semua target shell:
+// server SSH (Citadel executeCommandStream, lihat
+// MacAITargets), Local Mac (/bin/zsh -lc), dan MJR Agent
+// Desktop (Relay/Langsung/Otomatis + shell per chat).
+// Profil API tetap output-di-akhir (/api/exec backend
+// tidak streaming) dan labelnya bilang begitu. Target
+// dipilih dari picker header, persisten per chat
+// (UserDefaults mac_ai_target_v1 + riwayat chat).
+// Multi Agent (Perencana/Eksekutor/Reviewer,
+// MacAIMulti.swift): toggle per chat, hanya Eksekutor
+// memakai loop tool + target/environmentLabel/
+// dispatch() yang sama. Lampiran ada
+// (MacAIAttachments.swift): gambar sebagai part
+// image_url, teks/PDF inline; lampiran tetap di Mac
+// ini dan tidak diupload ke server/agent target.
 
 struct MacChatMessage: Identifiable, Codable, Equatable {
     var id = UUID().uuidString
@@ -41,6 +53,21 @@ struct MacChatMessage: Identifiable, Codable, Equatable {
     var argsJSON: String? = nil
     var profileId: String? = nil
     var withoutTarget: Bool? = nil
+    // Target asal kartu ini (MacAITarget.storageValue +
+    // shell Agent + label environment): Retry kembali ke
+    // environment asal persis, bukan target sekarang.
+    // Optional supaya riwayat lama tetap ter-decode.
+    var targetRaw: String? = nil
+    var agentShell: String? = nil
+    var environment: String? = nil
+    // Lampiran pesan user (chip/gambar transkrip);
+    // opsional supaya riwayat lama tetap terbaca.
+    var attachments: [MacAIAttachmentMeta]? = nil
+    // Multi Agent: label segmen "Perencana · model" /
+    // "Eksekutor · model" / "Reviewer · model".
+    // Opsional supaya riwayat lama tetap terbaca;
+    // nil = chat satu model.
+    var roleLabel: String? = nil
 }
 
 struct MacPendingTool: Identifiable {
@@ -48,6 +75,18 @@ struct MacPendingTool: Identifiable {
     var tool: String
     var detail: String
     var targetLabel: String
+    // Multi Agent: badge peran Eksekutor di sheet
+    // persetujuan; nil di mode satu model.
+    var roleLabel: String? = nil
+}
+
+// Hasil satu putaran loop Eksekutor/satu model untuk
+// dispatcher Multi Agent (MacAIMulti.swift).
+enum MacExecutorOutcome {
+    case final(String)
+    case failed
+    case cancelled
+    case stepLimit
 }
 
 // Tool terputus (checkpoint): cukup untuk mengulang
@@ -61,6 +100,13 @@ struct MacToolCheckpoint: Codable, Equatable {
     var mutating: Bool
     var profileId: String?
     var withoutTarget: Bool
+    var targetRaw: String? = nil
+    var agentShell: String? = nil
+    var environment: String? = nil
+    // Multi Agent: peran+putaran review saat tool ini
+    // diminta Eksekutor. Opsional: checkpoint lama nil.
+    var multiRole: String? = nil
+    var reviewRound: Int? = nil
 }
 
 @MainActor
@@ -70,42 +116,157 @@ final class MacAIChatModel: ObservableObject {
     @Published var busy: Bool = false
     @Published var error: String?
     @Published var pendingTool: MacPendingTool?
-    @Published var withoutTarget: Bool = false
+    // Target run_script chat ini (picker header).
+    // Hook lane lain (Multi Agent/lampiran): baca target
+    // + environmentLabel(profile:) dari sini, jangan
+    // menebak target dari profil server saja.
+    @Published var target: MacAITarget =
+        MacAITargetStore.target
+    @Published var agentShell: String? =
+        MacAITargetStore.agentShell
+    // Turunan target picker. Setter hanya untuk
+    // MacAIMulti.resumeMulti (checkpoint lama hanya
+    // menyimpan Bool ini): true -> Tanpa Target; false
+    // hanya mengangkat Tanpa Target jadi server, target
+    // Local Mac/Agent yang sedang terpilih TIDAK ditimpa
+    // jadi server.
+    var withoutTarget: Bool {
+        get { target.isNoTarget }
+        set {
+            if newValue {
+                target = .none
+            } else if target.isNoTarget {
+                target = .server
+            }
+        }
+    }
     @Published var planMode: Bool = false
     @Published var usageText: String?
     @Published var interruptedTool: MacToolCheckpoint?
     @Published var liveToolText: String = ""
+    // Output run_script yang sedang jalan, di-append per
+    // chunk (cap MacOutputCap.liveLimit).
+    @Published var liveToolOutput: String = ""
+    private var liveOutputTruncated = false
+    // Multi Agent per chat ini (MacAIMulti.swift):
+    // chat baru mengikuti template Settings, chat lama
+    // tanpa field ini = OFF. activeRoleLabel = badge
+    // peran yang sedang jalan; kosong satu model.
+    @Published var multiConfig: MacAIMultiConfig =
+        AIStore.multiAgentTemplate ?? MacAIMultiConfig()
+    @Published var activeRoleLabel: String = ""
+    @Published var interruptedMulti: MacMultiCheckpoint?
 
-    private var history: [[String: Any]] = []
+    // Internal (bukan private) supaya ekstensi Multi
+    // Agent di MacAIMulti.swift bisa memakai loop,
+    // history, dan checkpoint yang sama.
+    var history: [[String: Any]] = []
     private var approvalContinuation:
         CheckedContinuation<Bool, Never>?
-    private var task: Task<Void, Never>?
-    private var checkpoint: MacToolCheckpoint?
+    var task: Task<Void, Never>?
+    var checkpoint: MacToolCheckpoint?
+    var multiCheckpoint: MacMultiCheckpoint?
+    var activeMultiRole: String = ""
+    var usageTotal: Int = 0
+    var usageByRole: [MacRoleUsage] = []
 
     private struct Persisted: Codable {
         var messages: [MacChatMessage]
         var historyJSON: [String]
         var withoutTarget: Bool
         var checkpoint: MacToolCheckpoint?
+        var targetRaw: String? = nil
+        var agentShell: String? = nil
+        var multiConfig: MacAIMultiConfig?
+        var multiCheckpoint: MacMultiCheckpoint?
+        var usageTotal: Int?
+        var usageByRole: [MacRoleUsage]?
     }
 
     init() { loadPersisted() }
+
+    // Ganti target dari picker: persisten per chat +
+    // pilihan terakhir. Tidak mengubah kartu/checkpoint
+    // lama (target asalnya tersimpan di kartu itu).
+    func setTarget(_ newTarget: MacAITarget) {
+        target = newTarget
+        MacAITargetStore.target = newTarget
+        if let deviceId = newTarget.agentDeviceId {
+            let shell = MacAgentRunner.effectiveShell(
+                deviceId: deviceId, chosen: agentShell)
+            if !shell.isEmpty { setAgentShell(shell) }
+        }
+        persist()
+    }
+
+    func setAgentShell(_ shell: String) {
+        agentShell = shell
+        MacAITargetStore.agentShell = shell
+        persist()
+    }
+
+    // Label environment target saat ini untuk approval/
+    // kartu/header.
+    func environmentLabel(profile: HostProfile?) -> String {
+        switch target {
+        case .server:
+            return profile?.name ?? "Belum ada server"
+        case .none:
+            return "Tanpa Target"
+        case .localMac:
+            return "Local Mac · /bin/zsh -lc · ~"
+        case .agent(let deviceId):
+            return MacAgentRunner.environmentLabel(
+                deviceId: deviceId,
+                shell: MacAgentRunner.effectiveShell(
+                    deviceId: deviceId, chosen: agentShell))
+        }
+    }
 
     func clear() {
         messages = []
         history = []
         streamingText = ""
         liveToolText = ""
+        liveToolOutput = ""
         error = nil
         usageText = nil
         checkpoint = nil
         interruptedTool = nil
+        // Chat baru: Multi Agent mengikuti default
+        // Settings lagi, checkpoint/usage lama dibuang.
+        multiConfig = AIStore.multiAgentTemplate
+            ?? MacAIMultiConfig()
+        multiCheckpoint = nil
+        interruptedMulti = nil
+        activeRoleLabel = ""
+        activeMultiRole = ""
+        usageTotal = 0
+        usageByRole = []
+        persist()
+    }
+
+    // Penutup bersama send/resume/retry: checkpoint
+    // tool yang tersisa = terputus (banner tool),
+    // checkpoint Multi ditangani banner Multi.
+    func finishBusy() {
+        if let pending = checkpoint {
+            interruptedTool = pending
+        }
+        busy = false
+        streamingText = ""
+        liveToolText = ""
+        liveToolOutput = ""
         persist()
     }
 
     func stop() {
         task?.cancel()
         BrowserStore.shared.requestAIStop()
+        // Job Agent Desktop di-kill remote lewat jalur
+        // pembuat job; SSH ditutup + proses Local Mac
+        // di-terminate oleh cancellation handler runner.
+        AgentDesktopStore.shared.killActiveJob()
         resolveApproval(false)
     }
 
@@ -115,24 +276,31 @@ final class MacAIChatModel: ObservableObject {
         approvalContinuation = nil
     }
 
-    func send(_ rawText: String, profile: HostProfile?) {
+    func send(_ rawText: String,
+              attachments: [MacAIAttachment] = [],
+              profile: HostProfile?) {
         let text = rawText.trimmingCharacters(
             in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !busy else { return }
+        guard !text.isEmpty || !attachments.isEmpty,
+              !busy else { return }
         error = nil
-        messages.append(MacChatMessage(role: "user", text: text))
-        history.append(["role": "user", "content": text])
+        let display = MacAIAttachmentPayload.displayText(
+            text, attachments: attachments)
+        let metas = MacAIAttachmentPayload.metas(attachments)
+        messages.append(MacChatMessage(
+            role: "user", text: display,
+            attachments: metas.isEmpty ? nil : metas))
+        history.append([
+            "role": "user",
+            "content": MacAIAttachmentPayload.historyContent(
+                text, attachments: attachments),
+        ])
         persist()
         busy = true
         task = Task { [weak self] in
-            await self?.runLoop(profile: profile)
-            if let pending = self?.checkpoint {
-                self?.interruptedTool = pending
-            }
-            self?.busy = false
-            self?.streamingText = ""
-            self?.liveToolText = ""
-            self?.persist()
+            await self?.runLoop(profile: profile,
+                                freshTask: true)
+            self?.finishBusy()
         }
     }
 
@@ -147,8 +315,11 @@ final class MacAIChatModel: ObservableObject {
         task = Task { [weak self] in
             guard let self else { return }
             let args = Self.parseArgs(pending.argsJSON)
-            let target = pending.withoutTarget ? nil : profile
-            if !pending.withoutTarget,
+            let origin = Self.originTarget(
+                targetRaw: pending.targetRaw,
+                withoutTarget: pending.withoutTarget)
+            let target = origin == .server ? profile : nil
+            if origin == .server,
                pending.profileId != nil,
                profile?.id != pending.profileId {
                 self.appendToolResult(
@@ -157,8 +328,7 @@ final class MacAIChatModel: ObservableObject {
                         + "ditemukan/berbeda; tool tidak "
                         + "dijalankan ulang di target lain.")
                 self.checkpoint = nil
-                self.busy = false
-                self.persist()
+                self.finishBusy()
                 return
             }
             // Hasil tidak diketahui + mutasi: persetujuan
@@ -169,20 +339,20 @@ final class MacAIChatModel: ObservableObject {
                 name: pending.tool, args: args,
                 callId: pending.callId,
                 argsJSON: pending.argsJSON,
-                profile: target,
-                withoutTarget: pending.withoutTarget,
+                profile: target, target: origin,
+                agentShell: pending.agentShell,
                 forceApproval: forceApproval)
             self.appendToolResult(
                 callId: pending.callId, tool: pending.tool,
                 result: result, argsJSON: pending.argsJSON,
                 profileId: pending.profileId,
-                withoutTarget: pending.withoutTarget)
+                withoutTarget: pending.withoutTarget,
+                targetRaw: pending.targetRaw,
+                agentShell: pending.agentShell,
+                environment: pending.environment)
             self.checkpoint = nil
             await self.runLoop(profile: profile)
-            self.busy = false
-            self.streamingText = ""
-            self.liveToolText = ""
-            self.persist()
+            self.finishBusy()
         }
     }
 
@@ -193,8 +363,19 @@ final class MacAIChatModel: ObservableObject {
             callId: pending.callId, tool: pending.tool,
             result: "Tool terputus di tengah dan user memilih "
                 + "tidak menjalankan ulang. Hasilnya tidak "
-                + "diketahui; jangan anggap berhasil.")
+                + "diketahui; jangan anggap berhasil.",
+            profileId: pending.profileId,
+            withoutTarget: pending.withoutTarget,
+            targetRaw: pending.targetRaw,
+            agentShell: pending.agentShell,
+            environment: pending.environment)
         checkpoint = nil
+        // Multi Agent: Eksekutor tetap bisa dilanjutkan
+        // lewat banner Multi (hasil "tidak dijalankan
+        // ulang" sudah masuk history di atas).
+        if multiCheckpoint != nil {
+            interruptedMulti = multiCheckpoint
+        }
         persist()
     }
 
@@ -207,11 +388,14 @@ final class MacAIChatModel: ObservableObject {
               let tool = message.tool,
               let argsJSON = message.argsJSON else { return }
         let without = message.withoutTarget ?? false
+        let origin = Self.originTarget(
+            targetRaw: message.targetRaw,
+            withoutTarget: without)
         error = nil
         busy = true
         task = Task { [weak self] in
             guard let self else { return }
-            if !without, message.profileId != nil,
+            if origin == .server, message.profileId != nil,
                profile?.id != message.profileId {
                 self.messages.append(MacChatMessage(
                     role: "tool",
@@ -220,7 +404,11 @@ final class MacAIChatModel: ObservableObject {
                         + "target lain.",
                     tool: tool, argsJSON: argsJSON,
                     profileId: message.profileId,
-                    withoutTarget: without))
+                    withoutTarget: without,
+                    targetRaw: message.targetRaw,
+                    agentShell: message.agentShell,
+                    environment: message.environment,
+                    roleLabel: message.roleLabel))
                 self.busy = false
                 self.persist()
                 return
@@ -229,8 +417,9 @@ final class MacAIChatModel: ObservableObject {
             let result = await self.executeTool(
                 name: tool, args: Self.parseArgs(argsJSON),
                 callId: callId, argsJSON: argsJSON,
-                profile: without ? nil : profile,
-                withoutTarget: without,
+                profile: origin == .server ? profile : nil,
+                target: origin,
+                agentShell: message.agentShell,
                 forceApproval: false,
                 bypassApproval: true)
             if !Task.isCancelled {
@@ -238,32 +427,57 @@ final class MacAIChatModel: ObservableObject {
                     callId: callId, tool: tool, result: result,
                     argsJSON: argsJSON,
                     profileId: message.profileId,
-                    withoutTarget: without)
+                    withoutTarget: without,
+                    targetRaw: message.targetRaw,
+                    agentShell: message.agentShell,
+                    environment: message.environment,
+                    roleLabel: message.roleLabel)
                 self.checkpoint = nil
                 await self.runLoop(profile: profile)
             } else if let pending = self.checkpoint {
                 self.interruptedTool = pending
             }
-            self.busy = false
-            self.streamingText = ""
-            self.liveToolText = ""
-            self.persist()
+            self.finishBusy()
         }
     }
 
-    private func appendToolResult(callId: String, tool: String,
-                                  result: String,
-                                  argsJSON: String? = nil,
-                                  profileId: String? = nil,
-                                  withoutTarget: Bool? = nil) {
+    // Target asal kartu/checkpoint lama: targetRaw baru
+    // menang; kartu lama hanya punya withoutTarget
+    // (true = Tanpa Target, false = server).
+    static func originTarget(targetRaw: String?,
+                             withoutTarget: Bool)
+        -> MacAITarget {
+        if let parsed = MacAITarget(storageValue: targetRaw),
+           targetRaw != nil {
+            return parsed
+        }
+        return withoutTarget ? .none : .server
+    }
+
+    // Internal (bukan private): ekstensi Multi Agent
+    // memakai append yang sama dengan roleLabel peran.
+    func appendToolResult(callId: String, tool: String,
+                          result: String,
+                          argsJSON: String? = nil,
+                          profileId: String? = nil,
+                          withoutTarget: Bool? = nil,
+                          targetRaw: String? = nil,
+                          agentShell: String? = nil,
+                          environment: String? = nil,
+                          roleLabel: String? = nil) {
         messages.append(MacChatMessage(
             role: "tool", text: result, tool: tool,
             argsJSON: argsJSON, profileId: profileId,
-            withoutTarget: withoutTarget))
+            withoutTarget: withoutTarget,
+            targetRaw: targetRaw, agentShell: agentShell,
+            environment: environment, roleLabel: roleLabel))
         history.append([
             "role": "tool",
             "tool_call_id": callId,
-            "content": String(result.prefix(12000)),
+            // Kartu di layar utuh; salinan ke model
+            // head+tail sebesar toolOutputLimit (iOS).
+            "content": MacOutputCap.headTail(
+                result, limit: AIStore.toolOutputLimit),
         ])
         persist()
     }
@@ -272,6 +486,12 @@ final class MacAIChatModel: ObservableObject {
 
     static func toolNames(profile: HostProfile?,
                           withoutTarget: Bool) -> Set<String> {
+        toolNames(profile: profile,
+                  target: withoutTarget ? .none : .server)
+    }
+
+    static func toolNames(profile: HostProfile?,
+                          target: MacAITarget) -> Set<String> {
         var names: Set<String> = [
             "web_search", "web_fetch", "browser_action",
             "browser_open", "browser_list_tabs",
@@ -284,7 +504,15 @@ final class MacAIChatModel: ObservableObject {
             "browser_make_php_script",
             "save_file", "save_script",
         ]
-        if withoutTarget { return names }
+        switch target {
+        case .none:
+            return names
+        case .localMac, .agent:
+            names.insert("run_script")
+            return names
+        case .server:
+            break
+        }
         guard let profile else { return names }
         switch profile.type {
         case .cpanel: names.insert("cpanel_action")
@@ -302,7 +530,7 @@ final class MacAIChatModel: ObservableObject {
         -> [[String: Any]]? {
         if planMode { return nil }
         let allowed = Self.toolNames(
-            profile: profile, withoutTarget: withoutTarget)
+            profile: profile, target: target)
         return aiToolDefinitions().filter { definition in
             let fn = definition["function"] as? [String: Any]
             return allowed.contains(
@@ -310,83 +538,175 @@ final class MacAIChatModel: ObservableObject {
         }
     }
 
-    private func runLoop(profile: HostProfile?) async {
-        let target = withoutTarget ? nil : profile
-        let system = Self.systemPrompt(
-            profile: target, withoutTarget: withoutTarget,
-            planMode: planMode)
+    // Dispatcher loop: Multi Agent ON untuk pesan baru,
+    // atau checkpoint Multi yang terputus (diselesaikan
+    // sebagai Multi Agent walau toggle baru dimatikan,
+    // semantik iOS) -> alur peran di MacAIMulti.swift.
+    // Plan mode selalu jalur satu model tanpa eksekusi.
+    // Selain itu jalur satu model lama persis seperti
+    // dulu (config/roleCtx nil, tanpa ephemeral).
+    // Target run_script selalu snapshot picker chat ini
+    // (target/agentShell), di kedua jalur.
+    func runLoop(profile: HostProfile?,
+                 freshTask: Bool = false) async {
+        if !planMode,
+           multiCheckpoint != nil
+               || (freshTask && multiActiveForNextTask) {
+            await runMultiLoop(profile: profile,
+                               freshTask: freshTask)
+        } else {
+            _ = await runExecutorLoop(
+                profile: profile, config: nil,
+                roleCtx: nil, ephemeral: "")
+        }
+    }
+
+    // Loop model+tool yang sudah ada. roleCtx nil =
+    // satu model (perilaku lama persis). roleCtx
+    // terisi = Eksekutor Multi Agent: provider/model
+    // peran itu, segmen berlabel, konteks ephemeral
+    // rencana/catatan Reviewer sebagai pesan user
+    // tambahan yang TIDAK masuk history persisten.
+    // Persetujuan tool, Plan, Stop, dan checkpoint
+    // tool sama persis di kedua jalur. Mengembalikan
+    // jawaban akhir / gagal / dibatalkan / batas
+    // langkah untuk dispatcher Multi Agent.
+    func runExecutorLoop(profile: HostProfile?,
+                         config: AIProviderConfig?,
+                         roleCtx: MacAIRoleContext?,
+                         ephemeral: String) async
+        -> MacExecutorOutcome {
+        // Snapshot target saat loop mulai; picker
+        // dimatikan selama busy, jadi tidak berubah di
+        // tengah loop (termasuk putaran Eksekutor).
+        let runTarget = target
+        let runShell = agentShell
+        let serverProfile = runTarget == .server
+            ? profile : nil
+        let system = systemPrompt(
+            profile: serverProfile, target: runTarget,
+            agentShell: runShell, planMode: planMode)
         let tools = toolDefinitions(profile: profile)
         let limit = AIStore.toolStepLimit
         var step = 0
         while limit == 0 || step < limit {
             step += 1
-            if Task.isCancelled { return }
+            if Task.isCancelled { return .cancelled }
             streamingText = ""
+            let requestHistory = ephemeral.isEmpty
+                ? history
+                : history + [["role": "user",
+                              "content": ephemeral]]
             let reply: AIReply
             do {
                 reply = try await aiCallProvider(
                     system: system,
-                    history: history,
+                    history: requestHistory,
                     tools: tools,
-                    key: AIStore.apiKey,
-                    onText: { [weak self] chunk in
+                    key: config?.apiKey ?? AIStore.apiKey,
+                    config: config,
+                    // onText provider bersama mengirim
+                    // teks KUMULATIF (AIProviders:
+                    // content += piece; onText(content)),
+                    // jadi assignment, bukan += — sama
+                    // seperti callRoleText MacAIMulti.
+                    onText: { [weak self] text in
                         Task { @MainActor in
-                            self?.streamingText += chunk
+                            self?.streamingText = text
                         }
                     },
                     onReasoning: { _ in })
             } catch {
-                if !Task.isCancelled {
-                    self.error = error.localizedDescription
+                if Task.isCancelled
+                    || error is CancellationError {
+                    return .cancelled
                 }
-                return
+                self.error = error.localizedDescription
+                if let roleCtx {
+                    recordMultiUnreported(roleCtx: roleCtx)
+                }
+                return .failed
             }
-            if let usage = reply.usage,
-               let total = usage["total_tokens"] as? Int {
+            // Usage dicatat sekali per respons provider:
+            // Multi Agent total+rincian peran, satu
+            // model teks request terakhir seperti dulu.
+            if let roleCtx {
+                recordMultiUsage(reply.usage,
+                                 roleCtx: roleCtx)
+            } else if let usage = reply.usage,
+                      let total = usage["total_tokens"]
+                          as? Int {
                 usageText = "Token request terakhir: \(total)"
             }
             history.append(reply.message)
-            let content = reply.message["content"] as? String ?? ""
+            let content = reply.message["content"]
+                as? String ?? ""
             let toolCalls = reply.message["tool_calls"]
                 as? [[String: Any]] ?? []
             if !content.isEmpty {
                 messages.append(MacChatMessage(
-                    role: "assistant", text: content))
+                    role: "assistant", text: content,
+                    roleLabel: roleCtx?.label))
             }
             streamingText = ""
             persist()
-            guard !toolCalls.isEmpty, !planMode else { return }
+            guard !toolCalls.isEmpty, !planMode else {
+                if let roleCtx,
+                   content.trimmingCharacters(
+                       in: .whitespacesAndNewlines)
+                       .isEmpty {
+                    error = "\(roleCtx.display) "
+                        + "(\(roleCtx.config.label)) "
+                        + "menjawab kosong tanpa tool. "
+                        + "Checkpoint tersimpan; Lanjutkan "
+                        + "mengulang Eksekutor saja."
+                    return .failed
+                }
+                return .final(content)
+            }
 
             for call in toolCalls {
-                if Task.isCancelled { return }
+                if Task.isCancelled { return .cancelled }
                 let callId = call["id"] as? String
                     ?? UUID().uuidString
-                let function = call["function"] as? [String: Any]
+                let function = call["function"]
+                    as? [String: Any]
                 let name = function?["name"] as? String ?? ""
-                let arguments = function?["arguments"] as? String
-                    ?? "{}"
+                let arguments = function?["arguments"]
+                    as? String ?? "{}"
                 let args = Self.parseArgs(arguments)
                 let result = await executeTool(
                     name: name, args: args, callId: callId,
-                    argsJSON: arguments, profile: target,
-                    withoutTarget: withoutTarget,
+                    argsJSON: arguments,
+                    profile: serverProfile, target: runTarget,
+                    agentShell: runShell,
                     forceApproval: false)
                 if Task.isCancelled {
                     // Checkpoint tetap tersimpan (state
                     // running) supaya bisa dilanjutkan.
-                    return
+                    return .cancelled
                 }
                 appendToolResult(
-                    callId: callId, tool: name, result: result,
+                    callId: callId, tool: name,
+                    result: result,
                     argsJSON: arguments,
-                    profileId: target?.id,
-                    withoutTarget: withoutTarget)
+                    profileId: serverProfile?.id,
+                    withoutTarget: runTarget.isNoTarget,
+                    targetRaw: runTarget.storageValue,
+                    agentShell: runTarget.agentDeviceId != nil
+                        ? runShell : nil,
+                    environment: name == "run_script"
+                        ? environmentLabel(
+                            profile: serverProfile)
+                        : nil,
+                    roleLabel: roleCtx?.label)
                 checkpoint = nil
                 persist()
             }
         }
         error = "Batas \(limit) langkah tool tercapai; "
             + "loop dihentikan. Naikkan di Settings > AI."
+        return .stepLimit
     }
 
     static func parseArgs(_ argsJSON: String) -> [String: Any] {
@@ -484,13 +804,29 @@ final class MacAIChatModel: ObservableObject {
     }
 
     private func targetLabel(tool: String,
-                             profile: HostProfile?) -> String {
+                             profile: HostProfile?,
+                             target: MacAITarget,
+                             agentShell: String?) -> String {
         if tool.hasPrefix("web_") || tool.hasPrefix("browser_") {
             return "Browser (Lokal/Remote VPS)"
         }
         switch tool {
         case "save_file": return "Documents/MJR Files/AI"
         case "save_script": return "Menu Script"
+        case "run_script":
+            switch target {
+            case .server:
+                return profile?.name ?? "Belum ada server"
+            case .none:
+                return "Tanpa Target"
+            case .localMac:
+                return "Local Mac · /bin/zsh -lc · ~"
+            case .agent(let deviceId):
+                return MacAgentRunner.environmentLabel(
+                    deviceId: deviceId,
+                    shell: MacAgentRunner.effectiveShell(
+                        deviceId: deviceId, chosen: agentShell))
+            }
         default: return profile?.name ?? "Tanpa Target"
         }
     }
@@ -500,19 +836,21 @@ final class MacAIChatModel: ObservableObject {
                              callId: String,
                              argsJSON: String,
                              profile: HostProfile?,
-                             withoutTarget: Bool,
+                             target: MacAITarget,
+                             agentShell: String?,
                              forceApproval: Bool,
                              bypassApproval: Bool = false)
         async -> String {
         let allowed = Self.toolNames(
-            profile: profile, withoutTarget: withoutTarget)
+            profile: profile, target: target)
         guard allowed.contains(name) else {
             let reason: String
-            if name == "run_script" && withoutTarget {
+            if name == "run_script" && target.isNoTarget {
                 reason = "run_script tidak tersedia di mode "
-                    + "Tanpa Target: tidak ada server target. "
-                    + "Minta user memilih server, atau pakai "
-                    + "web/browser/save tool."
+                    + "Tanpa Target: tidak ada shell target. "
+                    + "Minta user memilih server, Local Mac, "
+                    + "atau Agent Desktop dari picker target, "
+                    + "atau pakai web/browser/save tool."
             } else if name.hasSuffix("_action")
                         && name != "browser_action" {
                 reason = "Tool \(name) butuh profil panel "
@@ -530,7 +868,18 @@ final class MacAIChatModel: ObservableObject {
             detail: detail, state: "pending",
             mutating: Self.toolIsMutating(name, args: args),
             profileId: profile?.id,
-            withoutTarget: withoutTarget)
+            withoutTarget: target.isNoTarget,
+            targetRaw: target.storageValue,
+            agentShell: target.agentDeviceId != nil
+                ? agentShell : nil,
+            environment: name == "run_script"
+                ? targetLabel(tool: name, profile: profile,
+                              target: target,
+                              agentShell: agentShell)
+                : nil,
+            multiRole: activeMultiRole.isEmpty
+                ? nil : activeMultiRole,
+            reviewRound: multiCheckpoint?.reviewRound)
         persist()
 
         let needsApproval = !bypassApproval
@@ -541,7 +890,10 @@ final class MacAIChatModel: ObservableObject {
             let approved = await requestApproval(MacPendingTool(
                 id: callId, tool: name, detail: detail,
                 targetLabel: targetLabel(
-                    tool: name, profile: profile)))
+                    tool: name, profile: profile,
+                    target: target, agentShell: agentShell),
+                roleLabel: activeRoleLabel.isEmpty
+                    ? nil : activeRoleLabel))
             if !approved {
                 checkpoint = nil
                 persist()
@@ -552,11 +904,21 @@ final class MacAIChatModel: ObservableObject {
         }
         checkpoint?.state = "running"
         persist()
-        liveToolText = "▶ \(name): \(detail)"
-        defer { liveToolText = "" }
+        liveToolText = "▶ \(name) · "
+            + targetLabel(tool: name, profile: profile,
+                          target: target,
+                          agentShell: agentShell)
+            + ": \(detail)"
+        liveToolOutput = ""
+        liveOutputTruncated = false
+        defer {
+            liveToolText = ""
+            liveToolOutput = ""
+        }
         do {
             return try await dispatch(
-                name: name, args: args, profile: profile)
+                name: name, args: args, profile: profile,
+                target: target, agentShell: agentShell)
         } catch {
             if Task.isCancelled {
                 return "Dihentikan user di tengah jalan. "
@@ -566,8 +928,13 @@ final class MacAIChatModel: ObservableObject {
         }
     }
 
+    // Hook lane lain: tool baru masuk switch ini;
+    // target + agentShell adalah snapshot loop/retry,
+    // bukan dibaca ulang dari picker di tengah jalan.
     private func dispatch(name: String, args: [String: Any],
-                          profile: HostProfile?)
+                          profile: HostProfile?,
+                          target: MacAITarget,
+                          agentShell: String?)
         async throws -> String {
         switch name {
         case "web_search":
@@ -622,28 +989,64 @@ final class MacAIChatModel: ObservableObject {
             }
             return text
         case "run_script":
-            guard let profile else {
-                throw RemoteError.message(
-                    "Belum ada server target untuk run_script.")
-            }
             let script = (args["script"] as? String) ?? ""
             guard !script.isEmpty else {
                 throw RemoteError.message(
                     "run_script butuh script.")
             }
-            let remote = Remote(profile: profile)
-            let captured = try await remote
-                .execRemoteCaptured(script, timeout: 300)
-            await remote.close()
-            let exit = captured.exitCode
-                .map { "[exit \($0)]" }
-                ?? "[exit tidak diketahui]"
-            return captured.output.isEmpty
-                ? exit
-                : captured.output + "\n" + exit
+            let result = try await runScriptStreaming(
+                script: script, profile: profile,
+                target: target, agentShell: agentShell)
+            return result.displayText
         default:
             throw RemoteError.message(
                 "Tool tidak dikenal: \(name)")
+        }
+    }
+
+    // Satu pintu run_script semua target: chunk masuk
+    // kartu live (liveToolOutput), hasil akhir MacRunResult
+    // dengan exit code asli. Stop membatalkan task ini;
+    // tiap runner membersihkan sisinya sendiri (tutup
+    // SSH / terminate proses lokal / kill job Agent).
+    func runScriptStreaming(script: String,
+                            profile: HostProfile?,
+                            target: MacAITarget,
+                            agentShell: String?)
+        async throws -> MacRunResult {
+        let onChunk: @MainActor (String) -> Void = {
+            [weak self] chunk in
+            guard let self else { return }
+            MacOutputCap.append(
+                chunk, to: &self.liveToolOutput,
+                truncated: &self.liveOutputTruncated)
+        }
+        switch target {
+        case .none:
+            throw RemoteError.message(
+                "Chat ini Tanpa Target (Chat Saja): "
+                + "run_script tidak jalan dan tidak "
+                + "dialihkan ke server/Local Mac/Agent. "
+                + "Pilih target dari picker header dulu.")
+        case .localMac:
+            return try await MacLocalRunner.run(
+                script: script, onChunk: onChunk)
+        case .agent(let deviceId):
+            return try await MacAgentRunner.run(
+                deviceId: deviceId,
+                shell: MacAgentRunner.effectiveShell(
+                    deviceId: deviceId, chosen: agentShell),
+                script: script, onChunk: onChunk)
+        case .server:
+            guard let profile else {
+                throw RemoteError.message(
+                    "Belum ada server target untuk "
+                    + "run_script. Pilih server, Local Mac, "
+                    + "atau Agent Desktop dari picker target.")
+            }
+            return try await MacSSHStreamRunner.run(
+                profile: profile, script: script,
+                onChunk: onChunk)
         }
     }
 
@@ -655,8 +1058,9 @@ final class MacAIChatModel: ObservableObject {
         }
     }
 
-    private static func systemPrompt(profile: HostProfile?,
-                                     withoutTarget: Bool,
+    private func systemPrompt(profile: HostProfile?,
+                                     target: MacAITarget,
+                                     agentShell: String?,
                                      planMode: Bool) -> String {
         var text = "Kamu asisten MJR Files di Mac user. "
             + "Jawab dalam bahasa user. Setiap tool wajib "
@@ -665,23 +1069,73 @@ final class MacAIChatModel: ObservableObject {
             + "user; jangan masukkan kredensial, dan field "
             + "password/kartu/OTP ditolak browser_type. "
             + "Script hasil HAR memuat header/cookie asli "
-            + "rekaman, jangan dibagikan."
+            + "rekaman, jangan dibagikan. Lampiran user "
+            + "tetap di Mac user dan TIDAK diupload ke "
+            + "server/agent target: gambar terkirim sebagai "
+            + "gambar pada pesan, isi teks/PDF disisipkan "
+            + "inline (bisa terpotong, ditandai catatan); "
+            + "jangan mengklaim file lampiran ada di target."
         if planMode {
             text += " Mode Plan aktif: kamu TIDAK punya "
                 + "tool dan tidak mengeksekusi apa pun; "
                 + "susun rencana langkah saja."
             return text
         }
-        if withoutTarget || profile == nil {
+        switch target {
+        case .none:
             text += " Mode Tanpa Target (Chat Saja): "
-                + "tidak ada server target, run_script dan "
-                + "tool panel tidak tersedia. Tool yang ada: "
+                + "tidak ada shell target, run_script dan "
+                + "tool panel tidak tersedia dan tidak "
+                + "dialihkan ke target lain. Tool yang ada: "
                 + "web_search, web_fetch, browser_* "
                 + "(termasuk HAR dan buat script Python/PHP), "
                 + "save_file, save_script."
-            return text
-        }
-        if let profile {
+        case .localMac:
+            text += " Target run_script: Local Mac, "
+                + "komputer Mac user ini sendiri, "
+                + "/bin/zsh -lc non-interaktif, cwd folder "
+                + "home user, stdin tertutup, batas 300 "
+                + "detik, tiap run_script one-shot (cd/env "
+                + "tidak persisten antar perintah). Jalan "
+                + "sebagai user Mac itu dengan akses penuh "
+                + "level user; TANPA sudo/elevasi (sudo "
+                + "ditolak), jangan perintah yang menunggu "
+                + "input/password/editor/pager/GUI. Output "
+                + "streaming live ke kartu tool. Tool panel "
+                + "server tidak jalan di target ini; "
+                + "save_file menulis ke Documents/MJR "
+                + "Files/AI di Mac ini."
+        case .agent(let deviceId):
+            let label = MacAgentRunner.environmentLabel(
+                deviceId: deviceId,
+                shell: MacAgentRunner.effectiveShell(
+                    deviceId: deviceId, chosen: agentShell))
+            text += " Target run_script: MJR Agent "
+                + "Desktop \(label). Agent di desktop itu "
+                + "terhubung via relay VPS atau langsung "
+                + "LAN/Tailscale sesuai mode device "
+                + "(Relay/Langsung/Otomatis); perintah "
+                + "jalan sebagai user desktop itu dengan "
+                + "akses penuh level user, tanpa elevasi "
+                + "root/admin otomatis (jangan sudo/UAC "
+                + "interaktif), non-interaktif, stdin "
+                + "tertutup, batas 300 detik, one-shot "
+                + "(cd/env tidak persisten). Pakai sintaks "
+                + "shell device itu yang benar untuk OS-nya; "
+                + "jangan perintah yang menunggu "
+                + "input/password/editor/pager/GUI. Bila "
+                + "device offline run_script error apa "
+                + "adanya dan tidak dialihkan ke target "
+                + "lain. Tool panel server tidak jalan di "
+                + "target ini; save_file menulis ke Mac ini, "
+                + "BUKAN ke desktop agent."
+        case .server:
+            guard let profile else {
+                text += " Belum ada server terpilih; "
+                    + "run_script akan error sampai user "
+                    + "memilih target dari picker header."
+                return text
+            }
             text += " Server target: \(profile.name) "
                 + "(\(profile.detail)), tipe "
                 + "\(profile.type.rawValue)."
@@ -690,10 +1144,15 @@ final class MacAIChatModel: ObservableObject {
                 text += " Pakai tool panel yang cocok "
                     + "untuk hosting ini; run_script tidak "
                     + "tersedia di profil panel."
-            case .sftp, .vps, .api:
+            case .sftp, .vps:
                 text += " run_script menjalankan perintah "
                     + "shell non-interaktif di server itu; "
-                    + "output tampil setelah perintah selesai."
+                    + "output streaming live ke kartu tool, "
+                    + "exit code asli di akhir."
+            case .api:
+                text += " run_script lewat API backend; "
+                    + "output tampil sekali setelah perintah "
+                    + "selesai (jalur API tidak streaming)."
             case .ftp, .webdav, .s3:
                 text += " Profil ini tidak punya tool "
                     + "server; hanya web/browser/save."
@@ -704,7 +1163,7 @@ final class MacAIChatModel: ObservableObject {
 
     // MARK: Persistensi
 
-    private func persist() {
+    func persist() {
         let historyJSON: [String] = history.compactMap { item in
             guard let data = try? JSONSerialization
                 .data(withJSONObject: item) else { return nil }
@@ -713,7 +1172,13 @@ final class MacAIChatModel: ObservableObject {
         let persisted = Persisted(
             messages: messages, historyJSON: historyJSON,
             withoutTarget: withoutTarget,
-            checkpoint: checkpoint)
+            checkpoint: checkpoint,
+            targetRaw: target.storageValue,
+            agentShell: agentShell,
+            multiConfig: multiConfig,
+            multiCheckpoint: multiCheckpoint,
+            usageTotal: usageTotal,
+            usageByRole: usageByRole)
         guard let url = MacSupportDir.file("ai-history.json"),
               let data = try? JSONEncoder().encode(persisted)
         else { return }
@@ -727,8 +1192,30 @@ final class MacAIChatModel: ObservableObject {
                   .decode(Persisted.self, from: data)
         else { return }
         messages = decoded.messages
-        withoutTarget = decoded.withoutTarget
+        // Target chat ini: riwayat menang atas pilihan
+        // terakhir; riwayat lama hanya punya
+        // withoutTarget. Nilai tidak dikenal (mis.
+        // "native" iOS) jatuh ke pilihan tersimpan/
+        // server dan user memilih lagi dari picker —
+        // perintah tidak dialihkan diam-diam karena
+        // run_script server tanpa profil error jujur.
+        if let raw = decoded.targetRaw,
+           let restored = MacAITarget(storageValue: raw) {
+            target = restored
+        } else if decoded.withoutTarget {
+            target = .none
+        }
+        if let shell = decoded.agentShell {
+            agentShell = shell
+        }
         checkpoint = decoded.checkpoint
+        // Chat lama tanpa multiConfig = OFF (satu model
+        // persis seperti dulu), bukan ikut template.
+        multiConfig = decoded.multiConfig
+            ?? MacAIMultiConfig()
+        multiCheckpoint = decoded.multiCheckpoint
+        usageTotal = decoded.usageTotal ?? 0
+        usageByRole = decoded.usageByRole ?? []
         history = decoded.historyJSON.compactMap { raw in
             (try? JSONSerialization.jsonObject(
                 with: Data(raw.utf8))) as? [String: Any]
@@ -743,6 +1230,14 @@ final class MacAIChatModel: ObservableObject {
             interruptedTool = pending
         } else {
             checkpoint = nil
+            // Checkpoint Multi tanpa tool terputus =
+            // peran terputus di tengah (app mati/Stop/
+            // error): banner Lanjutkan peran itu saja.
+            // Bila tool terputus, banner tool didahulukan
+            // dan resume-nya lanjut ke Multi Agent.
+            if let multi = multiCheckpoint {
+                interruptedMulti = multi
+            }
         }
     }
 }
@@ -754,12 +1249,19 @@ struct MacAIChatView: View {
     var profile: HostProfile?
 
     @State private var draft: String = ""
+    @State private var attachments: [MacAIAttachment] = []
+    @State private var attachError: String = ""
+    @State private var dropTargeted: Bool = false
+    @State private var loadingAttachments: Bool = false
 
     var body: some View {
         VStack(spacing: 0) {
             header
             if let interrupted = model.interruptedTool {
                 interruptedBanner(interrupted)
+            } else if let multi = model.interruptedMulti,
+                      !model.busy {
+                multiBanner(multi)
             }
             Divider()
             transcript
@@ -770,6 +1272,11 @@ struct MacAIChatView: View {
         .sheet(item: $model.pendingTool) { pending in
             approvalSheet(pending)
         }
+        .alert("Lampiran", isPresented: Binding(
+            get: { !attachError.isEmpty },
+            set: { if !$0 { attachError = "" } })) {
+            Button("OK", role: .cancel) { attachError = "" }
+        } message: { Text(attachError) }
     }
 
     private var header: some View {
@@ -782,17 +1289,36 @@ struct MacAIChatView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
+            Toggle("Multi", isOn: Binding(
+                get: { model.multiConfig.enabled },
+                set: { model.setMultiEnabled($0) }))
+                .toggleStyle(.switch)
+                .disabled(model.busy)
+                .help("Multi Agent per chat: Perencana "
+                      + "(tanpa tool) → Eksekutor (tool, "
+                      + "persetujuan tetap) → Reviewer "
+                      + "(tanpa tool), berputar sampai "
+                      + "LOLOS/batas putaran di Settings")
             Toggle("Plan", isOn: $model.planMode)
                 .toggleStyle(.switch)
                 .disabled(model.busy)
                 .help("Mode Plan: AI menyusun rencana, "
                       + "tidak mengeksekusi tool apa pun")
-            Toggle("Tanpa Target", isOn: $model.withoutTarget)
-                .toggleStyle(.switch)
-                .disabled(model.busy)
-                .help("Chat saja tanpa server; web/browser/"
-                      + "save tool tetap jalan, run_script "
-                      + "tidak tersedia")
+            MacAITargetPicker(
+                target: model.target,
+                agentShell: model.agentShell,
+                profiles: store.profiles,
+                selectedProfile: profile,
+                disabled: model.busy,
+                onSelect: { model.setTarget($0) },
+                onSelectShell: { model.setAgentShell($0) },
+                onSelectServer: { chosen in
+                    appState.selectedProfileId = chosen.id
+                    model.setTarget(.server)
+                },
+                onOpenAgentSettings: {
+                    appState.section = .settings
+                })
             Button("Pengaturan AI") {
                 appState.section = .settings
             }
@@ -807,13 +1333,29 @@ struct MacAIChatView: View {
         if model.planMode {
             return "Mode Plan — tanpa eksekusi tool"
         }
-        if model.withoutTarget {
-            return "Tanpa Target — web/browser/save saja"
+        let targetText: String
+        switch model.target {
+        case .none:
+            targetText =
+                "Tanpa Target — web/browser/save saja"
+        case .localMac:
+            targetText = "Target: Local Mac · /bin/zsh -lc · ~"
+        case .agent:
+            targetText = "Target: "
+                + model.environmentLabel(profile: profile)
+        case .server:
+            if let profile {
+                targetText = "Target: \(profile.name) "
+                    + "(\(profile.detail))"
+            } else {
+                targetText = "Belum ada server terpilih"
+            }
         }
-        if let profile {
-            return "Target: \(profile.name) (\(profile.detail))"
+        if model.multiConfig.enabled {
+            return "Multi Agent — Perencana → Eksekutor "
+                + "→ Reviewer · " + targetText
         }
-        return "Belum ada server terpilih"
+        return targetText
     }
 
     private func interruptedBanner(
@@ -849,6 +1391,42 @@ struct MacAIChatView: View {
         .background(Color.orange.opacity(0.12))
     }
 
+    private func multiBanner(
+        _ cp: MacMultiCheckpoint) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "person.3.fill")
+                .foregroundStyle(.purple)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Multi Agent terputus: "
+                     + macAIRoleDisplayName(cp.role)
+                     + (cp.reviewRound > 0
+                        ? " · putaran review "
+                            + "\(cp.reviewRound)"
+                        : ""))
+                    .font(.callout.weight(.semibold))
+                Text(cp.lastError.isEmpty
+                     ? "Checkpoint tersimpan; Lanjutkan "
+                        + "melanjutkan peran ini, bukan "
+                        + "dari awal."
+                     : cp.lastError)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+            Spacer()
+            Button("Buang") { model.discardMulti() }
+            Button("Lanjutkan") {
+                let target = store.profiles.first {
+                    $0.id == cp.profileId
+                } ?? profile
+                model.resumeMulti(profile: target)
+            }
+            .disabled(model.busy)
+        }
+        .padding(12)
+        .background(Color.purple.opacity(0.12))
+    }
+
     private var transcript: some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -866,8 +1444,11 @@ struct MacAIChatView: View {
                                 : "Tanya apa saja, minta AI "
                                     + "mencari web, membuka "
                                     + "browser, menyimpan file/"
-                                    + "script, atau memeriksa "
-                                    + "server terpilih — setiap "
+                                    + "script, atau menjalankan "
+                                    + "perintah di target terpilih "
+                                    + "(server, Local Mac, atau "
+                                    + "Agent Desktop; Tanpa Target "
+                                    + "untuk chat saja) — setiap "
                                     + "tool selalu minta "
                                     + "persetujuanmu dulu.")
                             .frame(minHeight: 240)
@@ -879,23 +1460,47 @@ struct MacAIChatView: View {
                     if !model.streamingText.isEmpty {
                         bubble(MacChatMessage(
                             role: "assistant",
-                            text: model.streamingText))
+                            text: model.streamingText,
+                            roleLabel:
+                                model.activeRoleLabel.isEmpty
+                                ? nil
+                                : model.activeRoleLabel))
                             .id("streaming")
                     }
                     if !model.liveToolText.isEmpty {
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
-                            Text(model.liveToolText)
-                                .font(.caption.monospaced())
-                                .lineLimit(2)
-                                .foregroundStyle(.secondary)
+                        VStack(alignment: .leading,
+                               spacing: 6) {
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                    .controlSize(.small)
+                                Text(model.liveToolText)
+                                    .font(.caption.monospaced())
+                                    .lineLimit(2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            if !model.liveToolOutput.isEmpty {
+                                Text(model.liveToolOutput)
+                                    .font(.caption.monospaced())
+                                    .textSelection(.enabled)
+                                    .frame(
+                                        maxWidth: .infinity,
+                                        alignment: .leading)
+                            }
                         }
+                        .padding(10)
+                        .background(
+                            Color.secondary.opacity(0.10),
+                            in: RoundedRectangle(
+                                cornerRadius: 10))
                         .id("live-tool")
                     } else if model.busy
                                 && model.streamingText.isEmpty {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small)
-                            Text("Menunggu jawaban…")
+                            Text(model.activeRoleLabel.isEmpty
+                                 ? "Menunggu jawaban…"
+                                 : model.activeRoleLabel
+                                     + " bekerja…")
                                 .foregroundStyle(.secondary)
                         }
                         .id("busy")
@@ -918,6 +1523,9 @@ struct MacAIChatView: View {
             .onChange(of: model.liveToolText) { _, _ in
                 proxy.scrollTo("live-tool", anchor: .bottom)
             }
+            .onChange(of: model.liveToolOutput) { _, _ in
+                proxy.scrollTo("live-tool", anchor: .bottom)
+            }
         }
     }
 
@@ -925,9 +1533,26 @@ struct MacAIChatView: View {
         HStack {
             if message.role == "user" { Spacer(minLength: 80) }
             VStack(alignment: .leading, spacing: 4) {
-                Text(roleLabel(message))
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    if let badge = message.roleLabel,
+                       !badge.isEmpty {
+                        MacRoleBadge(label: badge)
+                    } else {
+                        Text(roleLabel(message))
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    if let environment = message.environment,
+                       !environment.isEmpty {
+                        Text("· " + environment)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if let metas = message.attachments,
+                   !metas.isEmpty {
+                    MacAIAttachmentTranscriptView(metas: metas)
+                }
                 Text(message.text)
                     .font(message.role == "tool"
                           ? .caption.monospaced() : .body)
@@ -965,28 +1590,86 @@ struct MacAIChatView: View {
         }
     }
 
+    private var canSend: Bool {
+        !loadingAttachments
+            && (!draft.trimmingCharacters(
+                in: .whitespacesAndNewlines).isEmpty
+                || !attachments.isEmpty)
+    }
+
     private var composer: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if !attachments.isEmpty {
+                MacAIAttachmentChipsView(
+                    attachments: attachments) { attachment in
+                    attachments.removeAll {
+                        $0.id == attachment.id
+                    }
+                }
+                // Berlaku semua target (server, Local Mac,
+                // Agent Desktop, Tanpa Target): tidak ada
+                // upload lampiran ke target dari chat ini.
+                Text("Lampiran tetap di Mac ini dan tidak "
+                     + "diupload ke server/agent target; "
+                     + "gambar dan isi teks/PDF dikirim ke "
+                     + "provider model.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             HStack(alignment: .bottom, spacing: 10) {
+                Button {
+                    let urls = MacAIAttachmentPicker.pick()
+                    if !urls.isEmpty {
+                        loadAttachments(urls: urls, images: [])
+                    }
+                } label: {
+                    Image(systemName: "paperclip")
+                }
+                .disabled(model.busy || loadingAttachments)
+                .help("Lampirkan gambar, file teks/kode, "
+                      + "atau PDF (maks 100 MB per file)")
+                .accessibilityLabel("Lampirkan file")
                 TextEditor(text: $draft)
                     .font(.body)
                     .frame(height: 64)
-                    .border(Color.secondary.opacity(0.3))
+                    .border(dropTargeted
+                            ? Color.accentColor
+                            : Color.secondary.opacity(0.3),
+                            width: dropTargeted ? 2 : 1)
+                    .overlay {
+                        if dropTargeted {
+                            Text("Lepas untuk melampirkan")
+                                .font(.callout.weight(.semibold))
+                                .padding(6)
+                                .background(
+                                    Color.accentColor
+                                        .opacity(0.15),
+                                    in: RoundedRectangle(
+                                        cornerRadius: 6))
+                                .allowsHitTesting(false)
+                        }
+                    }
                 if model.busy {
                     Button("Stop") { model.stop() }
                 } else {
                     Button("Kirim") {
                         let text = draft
+                        let pending = attachments
                         draft = ""
-                        model.send(text, profile: profile)
+                        attachments = []
+                        model.send(text,
+                                   attachments: pending,
+                                   profile: profile)
                     }
                     .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(draft.trimmingCharacters(
-                        in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(!canSend)
                 }
             }
             HStack {
-                Text("⌘Return untuk kirim")
+                Text(loadingAttachments
+                     ? "Membaca lampiran…"
+                     : "⌘Return untuk kirim · seret file "
+                         + "ke kotak pesan untuk melampirkan")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -998,6 +1681,62 @@ struct MacAIChatView: View {
             }
         }
         .padding(12)
+        .macAIAttachmentDrop(isTargeted: $dropTargeted) {
+            urls, images in
+            loadAttachments(urls: urls, images: images)
+        }
+    }
+
+    private func loadAttachments(urls: [URL],
+                                 images: [(Data, String)]) {
+        guard !model.busy, !loadingAttachments else { return }
+        loadingAttachments = true
+        Task { @MainActor in
+            var loaded: [MacAIAttachment] = []
+            var errors: [String] = []
+            if !urls.isEmpty {
+                let result = await MacAIAttachmentLoader
+                    .load(urls: urls)
+                loaded += result.loaded
+                errors += result.errors
+            }
+            for (data, name) in images {
+                let result = await MacAIAttachmentLoader
+                    .loadImageData(data, name: name)
+                loaded += result.loaded
+                errors += result.errors
+            }
+            loadingAttachments = false
+            for attachment in loaded {
+                if attachments.count
+                    >= MacAIAttachmentLimits.maxCount {
+                    errors.append(
+                        "\(attachment.name) tidak ditambahkan: "
+                            + "maks "
+                            + "\(MacAIAttachmentLimits.maxCount) "
+                            + "lampiran per pesan di Mac.")
+                    continue
+                }
+                let inlineTotal = attachments.reduce(0) {
+                    $0 + $1.inlineCharCount
+                }
+                if inlineTotal + attachment.inlineCharCount
+                    > MacAIAttachmentLimits
+                        .maxInlineCharsTotal {
+                    errors.append(
+                        "\(attachment.name) tidak ditambahkan: "
+                            + "total isi teks/PDF inline maks "
+                            + "\(MacAIAttachmentLimits.maxInlineCharsTotal) "
+                            + "karakter per pesan. Hapus "
+                            + "lampiran lain dulu.")
+                    continue
+                }
+                attachments.append(attachment)
+            }
+            if !errors.isEmpty {
+                attachError = errors.joined(separator: "\n")
+            }
+        }
     }
 
     private func approvalSheet(_ pending: MacPendingTool)
@@ -1006,6 +1745,10 @@ struct MacAIChatView: View {
             Label(approvalTitle(pending),
                   systemImage: "checkmark.shield")
                 .font(.headline)
+            if let badge = pending.roleLabel,
+               !badge.isEmpty {
+                MacRoleBadge(label: badge)
+            }
             Text(pending.targetLabel)
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -1074,6 +1817,22 @@ struct MacAIChatView: View {
         -> String {
         var text = "Belum dijalankan. Hasilnya dikirim "
             + "kembali ke model setelah selesai."
+        if pending.tool == "run_script" {
+            text += " Output streaming live ke kartu "
+                + "tool; Stop menghentikan perintah "
+                + "(tutup SSH / terminate proses lokal / "
+                + "kill job Agent)."
+            if pending.targetLabel.hasPrefix("Local Mac") {
+                text += " Ini jalan di Mac ini sendiri "
+                    + "sebagai user kamu, cwd home, tanpa "
+                    + "sudo/elevasi."
+            } else if pending.targetLabel
+                        .contains(" · Agent") {
+                text += " Ini jalan di desktop Agent "
+                    + "itu sebagai user desktop, tanpa "
+                    + "elevasi root/admin otomatis."
+            }
+        }
         if pending.tool.hasPrefix("browser_")
             || pending.tool.hasPrefix("web_") {
             text += " Browser lokal di Mac ini atau Remote "
