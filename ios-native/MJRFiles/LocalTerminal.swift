@@ -92,7 +92,7 @@ enum LocalTerminalPaths {
     // ini home container app; bila tidak, home asli user —
     // apa adanya dari sistem, tidak ditebak.
     static var home: URL {
-        FileManager.default.homeDirectoryForCurrentUser
+        URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
     }
 }
 
