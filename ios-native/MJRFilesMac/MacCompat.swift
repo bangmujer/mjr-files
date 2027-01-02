@@ -391,3 +391,72 @@ struct MacErrorBox: View {
                     in: RoundedRectangle(cornerRadius: 10))
     }
 }
+
+// Salinan persis AIChatViews iOS: dibutuhkan AIProviders bersama,
+// file iOS-nya tidak ikut target Mac.
+func aiMessageContentText(_ message: [String: Any]) -> String {
+    var text = ""
+    if let s = message["content"] as? String {
+        text = s
+    } else if let parts = message["content"] as? [[String: Any]] {
+        for part in parts {
+            let partType = (part["type"] as? String) ?? ""
+            if partType == "thinking" || partType == "reasoning"
+                || (part["thought"] as? Bool) == true {
+                continue  // reasoning dipisah, bukan jawaban
+            }
+            if let t = part["text"] as? String {
+                text += t
+            } else if let img = part["image_url"] as? [String: Any],
+                      let url = img["url"] as? String {
+                text += "\n\n![gambar](\(url))"
+            } else if let src = part["source"] as? [String: Any],
+                      let data = src["data"] as? String {
+                let mime = (src["media_type"] as? String) ?? "image/png"
+                text += "\n\n![gambar](data:\(mime);base64,\(data))"
+            }
+        }
+    }
+    if let images = message["images"] as? [[String: Any]] {
+        for img in images {
+            if let inner = img["image_url"] as? [String: Any],
+               let url = inner["url"] as? String {
+                text += "\n\n![gambar hasil generate](\(url))"
+            } else if let url = img["url"] as? String {
+                text += "\n\n![gambar hasil generate](\(url))"
+            }
+        }
+    }
+    return text.trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+// Reasoning terpisah dari jawaban: field reasoning_content/
+// reasoning/thinking, atau content part thought/thinking (Gemini/
+// Claude). Provider yang mencampur reasoning ke content tanpa
+// field terpisah tidak ditebak-tebak pemotongannya.
+func aiMessageReasoningText(_ message: [String: Any]) -> String {
+    for key in ["reasoning_content", "reasoning", "thinking"] {
+        if let v = message[key] as? String,
+           !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return v.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+    var out = ""
+    if let parts = message["content"] as? [[String: Any]] {
+        for part in parts {
+            let partType = (part["type"] as? String) ?? ""
+            if partType == "thinking" || partType == "reasoning"
+                || (part["thought"] as? Bool) == true {
+                out += (part["thinking"] as? String)
+                    ?? (part["text"] as? String) ?? ""
+            }
+        }
+    }
+    return out.trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+func aiUsageInt(_ u: [String: Any], _ key: String) -> Int? {
+    if let v = u[key] as? Int { return v }
+    if let v = u[key] as? Double { return Int(v) }
+    return nil
+}
