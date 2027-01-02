@@ -1,6 +1,19 @@
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 import WebKit
+
+// Screenshot remote: UIImage di iOS/Catalyst,
+// NSImage di macOS native. Konsumen view Mac memakai
+// Image(nsImage:), iOS Image(uiImage:) seperti semula.
+#if os(macOS)
+typealias MJRImage = NSImage
+#else
+typealias MJRImage = UIImage
+#endif
 
 // MARK: - Browser gabungan MJR Files (v0.3.72)
 //
@@ -188,7 +201,7 @@ final class BrowserStore: NSObject, ObservableObject,
     @Published var remoteConnected: Bool? = nil
     @Published var remoteTabs: [BrowserTabInfo] = []
     @Published var remoteActiveTabId: String = ""
-    @Published var remoteScreenshot: UIImage? = nil
+    @Published var remoteScreenshot: MJRImage? = nil
     @Published var remoteViewportSize: CGSize =
         CGSize(width: 1280, height: 800)
 
@@ -1126,10 +1139,21 @@ final class BrowserStore: NSObject, ObservableObject,
         }
         let image = try await webView(for: id)
             .takeSnapshot(configuration: nil)
+        #if os(macOS)
+        // NSImage tidak punya pngData(): lewat TIFF rep.
+        guard let tiff = image.tiffRepresentation,
+              let rep = NSBitmapImageRep(data: tiff),
+              let data = rep.representation(
+                  using: .png, properties: [:]) else {
+            throw RemoteError.message(
+                "Screenshot gagal dibuat (PNG kosong).")
+        }
+        #else
         guard let data = image.pngData() else {
             throw RemoteError.message(
                 "Screenshot gagal dibuat (PNG kosong).")
         }
+        #endif
         return data
     }
 
@@ -2015,7 +2039,7 @@ final class BrowserStore: NSObject, ObservableObject,
            data.prefix(4) == Data([0x89, 0x50, 0x4E, 0x47]) {
             png = data
         }
-        guard let png, let image = UIImage(data: png) else {
+        guard let png, let image = MJRImage(data: png) else {
             throw RemoteError.message(
                 "Screenshot remote tidak berisi PNG yang valid.")
         }

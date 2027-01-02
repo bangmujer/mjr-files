@@ -1,5 +1,16 @@
 import SwiftUI
 
+// Latar badge ekstensi: systemBackground (UIKit) di
+// iOS/Catalyst, windowBackgroundColor (AppKit) di
+// macOS native. Nilai iOS tidak berubah.
+private var mjrBadgeBackground: Color {
+    #if os(macOS)
+    Color(nsColor: .windowBackgroundColor)
+    #else
+    Color(.systemBackground)
+    #endif
+}
+
 // MARK: - Sistem ikon MJR Files (gaya NeoServer, v0.3.58)
 //
 // Satu bahasa ikon untuk semua permukaan, mencontoh screenshot
@@ -382,7 +393,7 @@ struct MJRFileIconView: View {
                                   design: .monospaced))
                     .padding(.horizontal, 3)
                     .padding(.vertical, 1)
-                    .background(Color(.systemBackground).opacity(0.92),
+                    .background(mjrBadgeBackground.opacity(0.92),
                                 in: Capsule())
                     .overlay(Capsule().stroke(
                         Color.primary.opacity(0.18), lineWidth: 0.5))

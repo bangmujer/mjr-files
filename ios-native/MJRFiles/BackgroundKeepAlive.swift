@@ -1,5 +1,5 @@
 import SwiftUI
-#if !targetEnvironment(macCatalyst)
+#if !targetEnvironment(macCatalyst) && !os(macOS)
 import AVFoundation
 #endif
 
@@ -20,7 +20,8 @@ import AVFoundation
 // keep-alive gagal. Checkpoint AI tetap ditulis seperti
 // sebelumnya sebagai pengaman bila app tetap dibunuh sistem.
 //
-// macOS (Catalyst): tidak ada AVAudioSession/suspend seperti
+// macOS (Catalyst + native): tidak ada AVAudioSession/
+// suspend seperti
 // iOS — proses Mac tetap jalan saat app tidak fokus, jadi
 // seluruh audio senyap jadi no-op. Pemegang tetap dicatat
 // (acquire/release/settingChanged aman dipanggil), tapi
@@ -41,7 +42,7 @@ final class BackgroundKeepAlive: ObservableObject {
     // dan toggle ON.
     private var holders: Set<String> = []
 
-    #if !targetEnvironment(macCatalyst)
+    #if !targetEnvironment(macCatalyst) && !os(macOS)
     private var engine: AVAudioEngine?
     private var player: AVAudioPlayerNode?
     private var observers: [NSObjectProtocol] = []
@@ -66,7 +67,7 @@ final class BackgroundKeepAlive: ObservableObject {
     // Observer interruption/route-change didaftarkan sekali
     // saat kerja pertama masuk, bukan di init.
     private func ensureObservers() {
-        #if targetEnvironment(macCatalyst)
+        #if targetEnvironment(macCatalyst) || os(macOS)
         // Mac: tidak ada interruption/route-change session.
         return
         #else
@@ -145,7 +146,7 @@ final class BackgroundKeepAlive: ObservableObject {
     }
 
     private func startAudioIfNeeded() {
-        #if targetEnvironment(macCatalyst)
+        #if targetEnvironment(macCatalyst) || os(macOS)
         // No-op di Mac: isActive tetap false, failed tetap
         // false; kerja jalan terus karena macOS tidak
         // men-suspend app seperti iOS.
@@ -205,7 +206,7 @@ final class BackgroundKeepAlive: ObservableObject {
     }
 
     private func teardownAudio() {
-        #if !targetEnvironment(macCatalyst)
+        #if !targetEnvironment(macCatalyst) && !os(macOS)
         player?.stop()
         engine?.stop()
         player = nil
@@ -226,7 +227,7 @@ struct BackgroundKeepAliveToggleView: View {
     @State private var enabled = BackgroundKeepAlive.enabled
 
     var body: some View {
-        #if targetEnvironment(macCatalyst)
+        #if targetEnvironment(macCatalyst) || os(macOS)
         Label("Jaga Background", systemImage: "speaker.slash")
         Text("Tidak diperlukan di macOS: app tidak di-suspend "
             + "seperti di iOS, jadi AI, tunnel Forward, dan "

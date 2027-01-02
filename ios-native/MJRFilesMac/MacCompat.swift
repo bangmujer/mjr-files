@@ -1,0 +1,280 @@
+import SwiftUI
+import Foundation
+
+// MARK: - Shim AIStore untuk target macOS native
+//
+// Di iOS, AIStore + AIProviderPreset tinggal di AIChatViews.swift
+// (UI iOS, tidak ikut target Mac), sedangkan AIProviders.swift
+// (engine bersama) membaca AIStore.provider / .preset.name /
+// .baseURL / .model / .apiKey. Shim ini menyediakan persis
+// anggota itu + setter untuk Settings UI Mac, dengan kunci
+// UserDefaults/Keychain dan default preset yang SAMA seperti
+// iOS (AIChatViews.swift baris 436-560 + apiKey), supaya
+// pengaturan yang sudah tersimpan terbawa apa adanya:
+// - ai_provider
+// - ai_base_url / ai_base_url_<id>   (arxpays = kunci legacy)
+// - ai_model / ai_model_<id>         (arxpays = kunci legacy)
+// - Keychain ai_api_key / ai_api_key_<id>
+
+struct AIProviderPreset: Identifiable {
+    let id: String
+    let name: String
+    let defaultBase: String
+    let defaultModel: String
+    let defaultModels: [String]
+    let note: String
+}
+
+enum AIStore {
+    private static let defaults = UserDefaults.standard
+
+    static let providers: [AIProviderPreset] = [
+        AIProviderPreset(
+            id: "arxpays", name: "ArxPays",
+            defaultBase: "https://arxpay.my.id/v1",
+            defaultModel: "deepseek-v4.1-flash-1214-uncensored",
+            defaultModels: ["deepseek-v4.1-flash-1214-uncensored",
+                            "qwen4-35b-abliterated"],
+            note: "OpenAI-compatible, auth Bearer. Default lama, "
+                + "key/model tersimpanmu tetap di sini."),
+        AIProviderPreset(
+            id: "openai", name: "ChatGPT (OpenAI)",
+            defaultBase: "https://api.openai.com/v1",
+            defaultModel: "gpt-4o",
+            defaultModels: ["gpt-4o", "gpt-4o-mini", "o4-mini"],
+            note: "API OpenAI resmi, auth Bearer. Key dari "
+                + "platform.openai.com (bukan langganan ChatGPT)."),
+        AIProviderPreset(
+            id: "gemini", name: "Gemini (Google)",
+            defaultBase: "https://generativelanguage.googleapis.com"
+                + "/v1beta/openai",
+            defaultModel: "gemini-2.5-flash",
+            defaultModels: ["gemini-2.5-flash", "gemini-2.5-pro",
+                            "gemini-2.0-flash"],
+            note: "Endpoint OpenAI-compatible Google, auth Bearer "
+                + "dengan API key AI Studio."),
+        AIProviderPreset(
+            id: "claude", name: "Claude (Anthropic)",
+            defaultBase: "https://api.anthropic.com",
+            defaultModel: "claude-sonnet-4-5",
+            defaultModels: ["claude-sonnet-4-5", "claude-opus-4-5",
+                            "claude-haiku-4-5"],
+            note: "Messages API Anthropic, auth x-api-key + "
+                + "anthropic-version. Tool use diterjemahkan "
+                + "otomatis; gambar lampiran dikirim sebagai "
+                + "image block."),
+        AIProviderPreset(
+            id: "custom", name: "Custom (OpenAI-compatible)",
+            defaultBase: "https://api.example.com/v1",
+            defaultModel: "",
+            defaultModels: [],
+            note: "Provider OpenAI-compatible apa pun: isi Base URL "
+                + "sendiri, auth Bearer."),
+    ]
+
+    static var provider: String {
+        get { defaults.string(forKey: "ai_provider") ?? "arxpays" }
+        set { defaults.set(newValue, forKey: "ai_provider") }
+    }
+    static var preset: AIProviderPreset { preset(for: provider) }
+    static func preset(for id: String) -> AIProviderPreset {
+        providers.first { $0.id == id } ?? providers[0]
+    }
+    static var isClaude: Bool { provider == "claude" }
+
+    private static func scoped(_ field: String) -> String {
+        scoped(field, for: provider)
+    }
+    private static func scoped(_ field: String,
+                               for id: String) -> String {
+        // ArxPays memakai kunci legacy supaya pengaturan lama utuh.
+        id == "arxpays" ? "ai_\(field)" : "ai_\(field)_\(id)"
+    }
+
+    static func baseURL(for id: String) -> String {
+        defaults.string(forKey: scoped("base_url", for: id))
+            ?? preset(for: id).defaultBase
+    }
+    static func model(for id: String) -> String {
+        defaults.string(forKey: scoped("model", for: id))
+            ?? preset(for: id).defaultModel
+    }
+    static func apiKey(for id: String) -> String {
+        let key = id == "arxpays" ? "ai_api_key" : "ai_api_key_\(id)"
+        guard let data = Keychain.read(key) else { return "" }
+        return String(data: data, encoding: .utf8) ?? ""
+    }
+
+    static var baseURL: String {
+        get { baseURL(for: provider) }
+        set { defaults.set(newValue, forKey: scoped("base_url")) }
+    }
+    static var model: String {
+        get { model(for: provider) }
+        set { defaults.set(newValue, forKey: scoped("model")) }
+    }
+    static var apiKey: String {
+        get { apiKey(for: provider) }
+        set {
+            let key = provider == "arxpays"
+                ? "ai_api_key" : "ai_api_key_\(provider)"
+            Keychain.write(key, Data(newValue.utf8))
+        }
+    }
+}
+
+// MARK: - Navigasi bersama
+
+enum MacSection: String, CaseIterable, Identifiable {
+    case metrics, terminal, sftp, container, aiChat, browser,
+         script, forward, settings
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .metrics: return "Metrics"
+        case .terminal: return "Terminal"
+        case .sftp: return "SFTP"
+        case .container: return "Container"
+        case .aiChat: return "AI Chat"
+        case .browser: return "Browser"
+        case .script: return "Script"
+        case .forward: return "Forward"
+        case .settings: return "Settings"
+        }
+    }
+    var systemImage: String {
+        switch self {
+        case .metrics: return "gauge.with.dots.needle.33percent"
+        case .terminal: return "terminal"
+        case .sftp: return "folder"
+        case .container: return "shippingbox"
+        case .aiChat: return "sparkles"
+        case .browser: return "globe"
+        case .script: return "scroll"
+        case .forward: return "arrow.left.arrow.right"
+        case .settings: return "gearshape"
+        }
+    }
+}
+
+// State jendela yang dibagi App (menu/keyboard shortcut),
+// sidebar, kolom server, dan detail.
+@MainActor
+final class MacAppState: ObservableObject {
+    @Published var section: MacSection = .metrics
+    @Published var selectedProfileId: String?
+    @Published var searchText: String = ""
+    // Naik tiap Cmd-R / tombol Refresh; view detail yang peduli
+    // mengamati perubahan ini lewat onChange.
+    @Published var refreshToken: Int = 0
+    @Published var showNewServer: Bool = false
+    @Published var editingProfile: HostProfile?
+
+    func refresh() { refreshToken += 1 }
+}
+
+// MARK: - Helper kecil
+
+enum MacFormat {
+    static func bytes(_ value: Double) -> String {
+        let units = ["B", "KB", "MB", "GB", "TB"]
+        var v = value
+        var i = 0
+        while v >= 1024 && i < units.count - 1 {
+            v /= 1024
+            i += 1
+        }
+        return i == 0
+            ? String(format: "%.0f %@", v, units[i])
+            : String(format: "%.1f %@", v, units[i])
+    }
+    static func bytes(_ value: Int64) -> String {
+        bytes(Double(value))
+    }
+    static func rate(_ bytesPerSecond: Double) -> String {
+        bytes(bytesPerSecond) + "/s"
+    }
+    static func uptime(_ seconds: Double) -> String {
+        let s = Int(seconds)
+        let d = s / 86400
+        let h = (s % 86400) / 3600
+        let m = (s % 3600) / 60
+        if d > 0 { return "\(d)h \(h)j \(m)m" }
+        if h > 0 { return "\(h)j \(m)m" }
+        return "\(m)m"
+    }
+}
+
+// Folder Application Support khusus UI Mac (script tersimpan,
+// riwayat AI chat). Dibuat saat pertama dibutuhkan.
+enum MacSupportDir {
+    static func url() throws -> URL {
+        let base = try FileManager.default.url(
+            for: .applicationSupportDirectory, in: .userDomainMask,
+            appropriateFor: nil, create: true)
+        let folder = base.appendingPathComponent(
+            "MJRFilesMac", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+    static func file(_ name: String) -> URL? {
+        try? url().appendingPathComponent(name)
+    }
+}
+
+struct MacStatusDot: View {
+    var color: Color
+    var body: some View {
+        Circle()
+            .fill(color)
+            .frame(width: 8, height: 8)
+    }
+}
+
+struct MacEmptyState: View {
+    var systemImage: String
+    var title: String
+    var message: String
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: systemImage)
+                .font(.system(size: 36, weight: .light))
+                .foregroundStyle(.secondary)
+            Text(title)
+                .font(.title3.weight(.semibold))
+            Text(message)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 420)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(24)
+    }
+}
+
+// Kotak error jujur: pesan asli, bukan angka/keadaan palsu.
+struct MacErrorBox: View {
+    var message: String
+    var retry: (() -> Void)?
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(message)
+                    .font(.callout)
+                    .textSelection(.enabled)
+                if let retry {
+                    Button("Coba Lagi", action: retry)
+                }
+            }
+            Spacer()
+        }
+        .padding(12)
+        .background(Color.orange.opacity(0.12),
+                    in: RoundedRectangle(cornerRadius: 10))
+    }
+}

@@ -6,7 +6,7 @@
 | --- | --- | --- | --- |
 | iOS / iPadOS | iOS 17.0 | IPA unsigned (TrollStore/sideload) | Root Shell persona + audio senyap khusus di sini |
 | Android | Android 8.0 (API 26) | APK release | Local Terminal Normal/Tertanam/F-Droid |
-| macOS (Mac Catalyst) | macOS 14.0 | `MJR-Files-macOS.dmg` unsigned/ad-hoc, drag ke Applications | Sejak v0.3.74; Local Terminal zsh native, lihat `docs/macos.md` |
+| macOS (native) | macOS 14.0 | `MJR-Files-macOS.dmg` unsigned/ad-hoc, drag ke Applications | Native sejak v0.3.75 (Catalyst di v0.3.74); sidebar konsep A, Local Terminal zsh native, lihat `docs/macos.md` |
 
 ## Jalur koneksi (dipilih saat masuk)
 
@@ -120,10 +120,11 @@ port-forward 8794 ke internet publik tanpa TLS. Panduan:
 `docs/agent-desktop.md`.
 
 
-## macOS (Mac Catalyst, v0.3.74)
+## macOS (native, v0.3.75)
 
-- Target Mac Catalyst dari codebase SwiftUI iOS yang sama (bukan
-  port terpisah): profil SFTP/SSH + Backend API, file manager,
+- Target macOS native terpisah (`MJRFilesMac`, menggantikan Mac
+  Catalyst v0.3.74) dengan navigasi sidebar khusus Mac (konsep A),
+  berbagi inti Swift yang sama dengan iOS: profil SFTP/SSH + Backend API, file manager,
   panel hosting cPanel/DirectAdmin/Plesk/FTP/WebDAV/S3/Cloudflare,
   Script/Group/Timpa, terminal SSH, Metrics/Container, Forward,
   Private Key, AI Chat, Browser Lokal (WKWebView) + Remote VPS,
@@ -135,7 +136,8 @@ port-forward 8794 ke internet publik tanpa TLS. Panduan:
   hapus quarantine dengan
   `xattr -dr com.apple.quarantine "/Applications/MJRFiles.app"`
   bila Gatekeeper tetap memblokir. macOS 14.0+, universal Intel +
-  Apple Silicon mengikuti default Catalyst. Panduan:
+  Apple Silicon. Bundle ID sama dengan build Catalyst lama, jadi
+  profil/Keychain/pengaturan tersimpan terbawa. Panduan:
   `docs/macos.md`.
 - **Local Terminal zsh native** sebagai user Mac (shell login
   bawaan macOS, PATH profil berlaku), bukan shell sandbox dan
@@ -146,7 +148,7 @@ port-forward 8794 ke internet publik tanpa TLS. Panduan:
   (itu khusus iOS TrollStore/jailbreak) dan **tidak ada Jaga
   Background audio senyap** (khusus iOS; di Mac tidak dibutuhkan
   karena macOS tidak men-suspend app, kerja latar jalan selama
-  app terbuka). Picker kamera/foto Catalyst terbatas dibanding
+  app terbuka). Picker kamera/foto macOS terbatas dibanding
   iOS — lampiran file dari Finder adalah jalur aman. App Mac ini
   bukan MJR Agent Desktop; mengendalikan Mac ini dari HP tetap
   lewat agent `desktop/`.

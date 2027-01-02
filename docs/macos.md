@@ -1,8 +1,10 @@
-# MJR Files di macOS (Mac Catalyst)
+# MJR Files di macOS (native)
 
-Sejak v0.3.74 MJR Files juga jalan sebagai app Mac native, hasil
-target **Mac Catalyst** dari codebase SwiftUI iOS yang sama — bukan
-port terpisah dan bukan app Electron/web. Fitur intinya paritas
+Sejak v0.3.75 MJR Files jalan sebagai app **macOS native** —
+target macOS terpisah (`MJRFilesMac`) dengan navigasi sidebar
+khusus Mac (konsep A), menggantikan build Mac Catalyst v0.3.74.
+Bukan app Electron/web, dan bukan app iPad yang dijalankan di Mac.
+Fitur intinya paritas
 dengan iOS: profil SFTP/SSH dan Backend API, file manager, panel
 hosting, Script/Timpa, terminal SSH, Metrics/Container, Forward,
 AI Chat, dan menu Agent. Yang beda disebut jujur di
@@ -18,8 +20,8 @@ AI Chat, dan menu Agent. Yang beda disebut jujur di
 ## Syarat
 
 - macOS **14.0** atau lebih baru.
-- Universal **Intel + Apple Silicon**, mengikuti default Mac
-  Catalyst — satu DMG yang sama untuk keduanya.
+- Universal **Intel + Apple Silicon** — satu DMG yang sama untuk
+  keduanya.
 - Tanpa akun MJR dan tanpa akun developer Apple: app-nya
   **unsigned/ad-hoc, belum dinotarisasi**, sama seperti IPA iOS
   yang unsigned. Konsekuensinya Gatekeeper, dijelaskan di bawah.
@@ -31,7 +33,7 @@ AI Chat, dan menu Agent. Yang beda disebut jujur di
    (atau `curl`):
 
    ```bash
-   curl -L -o MJR-Files-macOS.dmg https://github.com/bangmujer/mjr-files/releases/download/v0.3.74/MJR-Files-macOS.dmg
+   curl -L -o MJR-Files-macOS.dmg https://github.com/bangmujer/mjr-files/releases/download/v0.3.75/MJR-Files-macOS.dmg
    ```
 
 2. Buka file DMG-nya (dobel-klik di Finder).
@@ -40,6 +42,11 @@ AI Chat, dan menu Agent. Yang beda disebut jujur di
 4. Keluarkan (eject) DMG, lalu hapus file `.dmg`-nya bila mau —
    app yang jalan adalah salinan di Applications, bukan yang di
    dalam DMG. Jangan menjalankan app langsung dari dalam DMG.
+
+Sudah pernah pasang build Catalyst v0.3.74? Seret app native ini
+menimpa yang lama di Applications seperti update biasa: bundle ID
+sama persis (`com.bangmujer.mjrFiles`), jadi profil, Keychain, dan
+pengaturan yang tersimpan terbawa.
 
 ## Peluncuran pertama (Gatekeeper)
 
@@ -144,15 +151,16 @@ login.
   tunnel Forward, dan transfer berjalan selama app terbuka. Mac
   yang tidur (sleep) tetap memutus jaringan dan menghentikan
   kerja itu sampai dibangunkan — itu batas mesinnya, bukan app.
-- **Picker kamera/foto Catalyst terbatas** dibanding iOS: lampiran
-  kamera di AI Chat mengikuti kemampuan picker macOS/Catalyst dan
+- **Picker kamera/foto macOS terbatas** dibanding iOS: lampiran
+  kamera di AI Chat mengikuti kemampuan picker macOS dan
   izin kamera Mac kamu, dan bisa saja tidak selengkap di HP.
   Memilih file/foto dari Finder selalu tersedia dan jadi jalur
   aman untuk lampiran.
-- Tampilan mengikuti pola iPad (Catalyst): jendela bisa di-resize
-  dan dipakai mouse/trackpad + keyboard, tapi sebagian gestur
-  sentuh iOS diterjemahkan apa adanya oleh Catalyst, bukan UI
-  AppKit yang ditulis ulang khusus Mac.
+- Tampilan native Mac (sidebar konsep A): jendela bisa di-resize
+  dan dipakai mouse/trackpad + keyboard. Ini UI khusus Mac, bukan
+  pola iPad/Catalyst — tapi sebagian layar fitur masih berbagi
+  komponen dengan iOS, jadi belum semua detailnya sekelas app
+  AppKit yang ditulis ulang penuh.
 - Green build bukan bukti: app Mac terbukti sesudah tes di Mac
   asli, Intel maupun Apple Silicon.
 

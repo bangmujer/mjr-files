@@ -3,6 +3,9 @@ options:
   bundleIdPrefix: com.bangmujer
   deploymentTarget:
     iOS: "17.0"
+    # macOS TIDAK ditulis di options: deployment target Mac
+    # dipasang per-target (MJRFilesMac.deploymentTarget +
+    # MACOSX_DEPLOYMENT_TARGET) supaya tidak bocor ke target iOS.
 # Versi package masih float (from: = minor/patch terbaru yang cocok).
 # xcodeproj + Package.resolved hasil xcodegen tidak ter-commit, jadi
 # resolusi tiap run CI bisa berubah sendiri; build-ipa.yml mencetak
@@ -53,8 +56,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.bangmujer.mjrFiles
-        MARKETING_VERSION: "0.3.74"
-        CURRENT_PROJECT_VERSION: "109"
+        MARKETING_VERSION: "0.3.75"
+        CURRENT_PROJECT_VERSION: "110"
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "1,2"
         GENERATE_INFOPLIST_FILE: YES
@@ -70,25 +73,87 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
         CODE_SIGNING_ALLOWED: NO
         CLANG_ENABLE_MODULES: YES
-        # Mac Catalyst (v0.3.74): target iOS yang sama dibuild
-        # untuk macOS, bukan app "Designed for iPad" di Apple
-        # Silicon. TARGETED_DEVICE_FAMILY tetap 1,2 di atas.
-        # Deployment macOS 14 pasangan iOS 17; ditulis sebagai
-        # build setting (bukan options.deploymentTarget) supaya
-        # tidak bergantung dukungan kunci macOS di XcodeGen.
-        # LSMinimumSystemVersion diturunkan Xcode dari setting ini.
-        SUPPORTS_MACCATALYST: YES
+        # v0.3.75: Mac Catalyst DIMATIKAN. App Mac sekarang
+        # target macOS native terpisah (MJRFilesMac di bawah),
+        # bukan lagi target iOS ini yang dibuild untuk Mac dan
+        # bukan app "Designed for iPad" di Apple Silicon.
+        SUPPORTS_MACCATALYST: NO
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+  # App macOS NATIVE (konsep A, v0.3.75): target AppKit/SwiftUI
+  # macOS sungguhan, bukan Mac Catalyst. UI khusus Mac (sidebar)
+  # tinggal di folder MJRFilesMac/; file bersama dari folder
+  # MJRFiles/ didaftarkan EKSPLISIT satu per satu di sources
+  # bawah — jangan ganti jadi path folder MJRFiles, karena itu
+  # ikut menarik view iOS-only ke build Mac.
+  MJRFilesMac:
+    type: application
+    platform: macOS
+    # Deployment target per-target XcodeGen; MACOSX_DEPLOYMENT_TARGET
+    # di settings bawah dipasang juga sebagai sabuk pengaman.
+    # LSMinimumSystemVersion diturunkan Xcode dari setting ini,
+    # jadi tidak ditulis manual.
+    deploymentTarget: "14.0"
+    sources:
+      - path: MJRFilesMac
+      - path: MJRFiles/MJRFilesApp.swift
+      - path: MJRFiles/AIProviders.swift
+      - path: MJRFiles/AgentDesktop.swift
+      - path: MJRFiles/ForwardEngine.swift
+      - path: MJRFiles/BackgroundKeepAlive.swift
+      - path: MJRFiles/BrowserEngine.swift
+      - path: MJRFiles/MJRIcons.swift
+      - path: MJRFiles/Assets.xcassets
+    # Path plist SENGAJA beda dari target iOS (Info.plist):
+    # XcodeGen menulis file ini saat generate, dan dua target
+    # tidak boleh saling menimpa plist yang sama. Properti ATS
+    # sama seperti iOS (akses jaringan lokal/LAN diizinkan);
+    # INFOPLIST_KEY_* di settings digabung Xcode ke plist ini.
+    info:
+      path: Info-Mac.plist
+      properties:
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+    dependencies:
+      - package: Citadel
+      - package: Crypto
+        product: Crypto
+      - package: Crypto
+        product: _CryptoExtras
+      - package: NIO
+        product: NIOCore
+      - package: NIO
+        product: NIOPosix
+      - package: SwiftTerm
+    settings:
+      base:
+        # Bundle ID SAMA PERSIS dengan iOS dan dengan build
+        # Catalyst v0.3.74: profil/Keychain/pengaturan yang
+        # sudah tersimpan di Mac terbawa ke app native ini.
+        PRODUCT_BUNDLE_IDENTIFIER: com.bangmujer.mjrFiles
+        # Nama produk tetap MJRFiles (MJRFiles.app) walau nama
+        # target/scheme MJRFilesMac.
+        PRODUCT_NAME: MJRFiles
+        MARKETING_VERSION: "0.3.75"
+        CURRENT_PROJECT_VERSION: "110"
+        SWIFT_VERSION: "5.9"
         MACOSX_DEPLOYMENT_TARGET: "14.0"
-        # Bundle ID Catalyst sama persis dengan iOS (tanpa
-        # prefix maccatalyst. bawaan Xcode).
-        DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER: NO
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_NSPrincipalClass: NSApplication
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_KEY_NSCameraUsageDescription: "Ambil foto/video untuk dilampirkan ke AI Chat dan diupload ke AI workdir server target."
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "Rekam suara untuk dilampirkan ke AI Chat."
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Hubungkan ke server, agent desktop, dan perangkat lain di jaringan lokal kamu."
+        CODE_SIGNING_ALLOWED: NO
+        CLANG_ENABLE_MODULES: YES
         # TANPA App Sandbox dan tanpa Hardened Runtime: build
         # ad-hoc unsigned (codesign -s - di CI) yang harus bisa
-        # spawn /bin/zsh dan akses file bebas seperti di iOS
-        # TrollStore. Jangan tambah entitlements sandbox;
-        # konsekuensinya app tidak bisa masuk Mac App Store dan
-        # user membuka pertama kali lewat klik kanan > Open
-        # (Gatekeeper) karena tidak dinotarisasi.
+        # spawn /bin/zsh dan akses file bebas. Jangan tambah
+        # entitlements sandbox; konsekuensinya app tidak bisa
+        # masuk Mac App Store dan user membuka pertama kali
+        # lewat klik kanan > Open (Gatekeeper) karena tidak
+        # dinotarisasi.
         ENABLE_APP_SANDBOX: NO
         ENABLE_HARDENED_RUNTIME: NO
+# Scheme: tidak didefinisikan manual — XcodeGen membuat scheme
+# otomatis per target (MJRFiles dan MJRFilesMac). CI build Mac
+# memakai -scheme MJRFilesMac.
