@@ -118,7 +118,7 @@ struct MacRootView: View {
                         MacStatusDot(
                             color: metrics.statusColor(
                                 for: profile.id))
-                        VStack(alignment: .leading, spacing: 1) {
+                        VStack(alignment: .leading, spacing: 3) {
                             Text(profile.name)
                                 .lineLimit(1)
                             Text(profile.detail)
@@ -127,6 +127,8 @@ struct MacRootView: View {
                                 .lineLimit(1)
                         }
                     }
+                    .padding(.vertical, 3)
+                    .frame(minHeight: 38)
                     .tag(SidebarItem.server(profile.id))
                     .contextMenu {
                         Button("Edit Server") {
@@ -250,7 +252,7 @@ struct MacRootView: View {
     private func serverRow(_ profile: HostProfile) -> some View {
         HStack(spacing: 10) {
             MacStatusDot(color: metrics.statusColor(for: profile.id))
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(profile.name)
                     .font(.body.weight(.medium))
                     .lineLimit(1)
@@ -278,7 +280,9 @@ struct MacRootView: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 6)
+        .frame(minHeight: 56)
+        .fixedSize(horizontal: false, vertical: true)
         .tag(profile.id)
         .contextMenu {
             Button("Edit Server") {

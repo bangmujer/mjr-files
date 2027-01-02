@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.3.77 (build 112)
+- Mac: tinggi baris daftar server diperbaiki, teks detail di bawah nama server tidak lagi kepotong (sidebar + kolom tengah).
+
 ## v0.3.76 (build 111)
 
 - macOS native: streaming output run_script (SSH/Local Mac/Agent), target AI Local Mac + Agent Desktop, Multi Agent Planner/Executor/Reviewer, lampiran AI Chat (gambar/teks/PDF, picker + drag-drop).
