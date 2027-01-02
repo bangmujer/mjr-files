@@ -1635,8 +1635,8 @@ struct MacAIChatView: View {
                     .fixedSize()
                     .disabled(model.busy)
                     .help("Multi Agent per chat: Perencana "
-                          + "(tanpa tool) \u2192 Eksekutor (tool, "
-                          + "persetujuan tetap) \u2192 Reviewer "
+                          + "(tanpa tool) → Eksekutor (tool, "
+                          + "persetujuan tetap) → Reviewer "
                           + "(tanpa tool), berputar sampai "
                           + "LOLOS/batas putaran di Settings")
                 Toggle("Plan", isOn: $model.planMode)
