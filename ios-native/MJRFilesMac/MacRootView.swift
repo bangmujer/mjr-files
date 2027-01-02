@@ -350,7 +350,9 @@ struct MacRootView: View {
                     Text(error)
                         .font(.caption2)
                         .foregroundStyle(.red)
-                        .lineLimit(2)
+                        .lineLimit(4)
+                        .fixedSize(horizontal: false,
+                                   vertical: true)
                 }
             }
             Spacer()
@@ -360,8 +362,9 @@ struct MacRootView: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .padding(.vertical, 6)
-        .frame(minHeight: 56)
+        .padding(.vertical, 8)
+        .frame(minHeight: 88)
+        .listRowInsets(EdgeInsets(top: 2, leading: 8, bottom: 2, trailing: 8))
         .fixedSize(horizontal: false, vertical: true)
         .tag(profile.id)
         .contextMenu {

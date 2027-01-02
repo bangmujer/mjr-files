@@ -56,8 +56,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.bangmujer.mjrFiles
-        MARKETING_VERSION: "0.3.78"
-        CURRENT_PROJECT_VERSION: "113"
+        MARKETING_VERSION: "0.3.79"
+        CURRENT_PROJECT_VERSION: "114"
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "1,2"
         GENERATE_INFOPLIST_FILE: YES
@@ -133,8 +133,8 @@ targets:
         # Nama produk tetap MJRFiles (MJRFiles.app) walau nama
         # target/scheme MJRFilesMac.
         PRODUCT_NAME: MJRFiles
-        MARKETING_VERSION: "0.3.78"
-        CURRENT_PROJECT_VERSION: "113"
+        MARKETING_VERSION: "0.3.79"
+        CURRENT_PROJECT_VERSION: "114"
         SWIFT_VERSION: "5.9"
         MACOSX_DEPLOYMENT_TARGET: "14.0"
         GENERATE_INFOPLIST_FILE: YES

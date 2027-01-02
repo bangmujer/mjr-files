@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.3.79 (build 114)
+- Mac: tinggi baris server diperbesar, teks error merah tidak kepotong.
+
 ## v0.3.78 (build 113)
 - Mac: semua fitur yang kurang ditambahkan — editor server semua tipe (FTP/R2/cPanel/API dll), failover/proxy, generate+impor private key, opening shell, Wake-on-LAN, tema, pairing Agent Desktop, cek update, favorit server, multi-sesi AI Chat + pin, SFTP compress/decompress/backup/cari, Metrics proses+kill+interval, Script preflight/parameter/import/export.
 
