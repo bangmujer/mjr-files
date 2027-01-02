@@ -196,7 +196,7 @@ final class MacAIChatModel: ObservableObject {
         var usageByRole: [MacRoleUsage]?
     }
 
-    struct StoredSession: Codable {
+    private struct StoredSession: Codable {
         var id: String
         var title: String
         var pinned: Bool

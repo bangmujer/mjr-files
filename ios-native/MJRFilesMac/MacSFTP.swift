@@ -217,12 +217,13 @@ struct MacSFTPView: View {
             }
         } message: {
             if let prompt = tofuPrompt {
-                Text(prompt.reason
-                     + "\n\nSubjek: " + prompt.subject
-                     + "\nSHA-256:\n" + prompt.fingerprint
-                     + "\n\nPercaya sertifikat ini dan "
-                     + "simpan pin-nya di profile "
-                     + "\(profile.name)?")
+                let msg: String = prompt.reason
+                    + "\n\nSubjek: " + prompt.subject
+                    + "\nSHA-256:\n" + prompt.fingerprint
+                    + "\n\nPercaya sertifikat ini dan "
+                    + "simpan pin-nya di profile "
+                    + "\(profile.name)?"
+                Text(msg)
             }
         }
         .fileImporter(
