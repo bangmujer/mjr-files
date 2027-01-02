@@ -1596,50 +1596,76 @@ struct MacAIChatView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(AIProviderConfig.current.label)
-                    .font(.headline)
-                Text(headerSubtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            Toggle("Multi", isOn: Binding(
-                get: { model.multiConfig.enabled },
-                set: { model.setMultiEnabled($0) }))
-                .toggleStyle(.switch)
-                .disabled(model.busy)
-                .help("Multi Agent per chat: Perencana "
-                      + "(tanpa tool) → Eksekutor (tool, "
-                      + "persetujuan tetap) → Reviewer "
-                      + "(tanpa tool), berputar sampai "
-                      + "LOLOS/batas putaran di Settings")
-            Toggle("Plan", isOn: $model.planMode)
-                .toggleStyle(.switch)
-                .disabled(model.busy)
-                .help("Mode Plan: AI menyusun rencana, "
-                      + "tidak mengeksekusi tool apa pun")
-            MacAITargetPicker(
-                target: model.target,
-                agentShell: model.agentShell,
-                profiles: store.profiles,
-                selectedProfile: profile,
-                disabled: model.busy,
-                onSelect: { model.setTarget($0) },
-                onSelectShell: { model.setAgentShell($0) },
-                onSelectServer: { chosen in
-                    appState.selectedProfileId = chosen.id
-                    model.setTarget(.server)
-                },
-                onOpenAgentSettings: {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(AIProviderConfig.current.label)
+                        .font(.headline)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text(headerSubtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .frame(maxWidth: .infinity,
+                       alignment: .leading)
+                Button {
                     appState.section = .settings
-                })
-            Button("Pengaturan AI") {
-                appState.section = .settings
-            }
-            Button("Chat Baru") { model.newSession() }
+                } label: {
+                    Label("Pengaturan",
+                          systemImage: "gearshape")
+                }
+                .fixedSize()
+                Button {
+                    model.newSession()
+                } label: {
+                    Label("Chat Baru",
+                          systemImage: "square.and.pencil")
+                }
+                .fixedSize()
                 .disabled(model.busy)
+            }
+            HStack(spacing: 14) {
+                Toggle("Multi Agent", isOn: Binding(
+                    get: { model.multiConfig.enabled },
+                    set: { model.setMultiEnabled($0) }))
+                    .toggleStyle(.switch)
+                    .fixedSize()
+                    .disabled(model.busy)
+                    .help("Multi Agent per chat: Perencana "
+                          + "(tanpa tool) \u2192 Eksekutor (tool, "
+                          + "persetujuan tetap) \u2192 Reviewer "
+                          + "(tanpa tool), berputar sampai "
+                          + "LOLOS/batas putaran di Settings")
+                Toggle("Plan", isOn: $model.planMode)
+                    .toggleStyle(.switch)
+                    .fixedSize()
+                    .disabled(model.busy)
+                    .help("Mode Plan: AI menyusun rencana, "
+                          + "tidak mengeksekusi tool apa pun")
+                Spacer()
+                MacAITargetPicker(
+                    target: model.target,
+                    agentShell: model.agentShell,
+                    profiles: store.profiles,
+                    selectedProfile: profile,
+                    disabled: model.busy,
+                    onSelect: { model.setTarget($0) },
+                    onSelectShell: {
+                        model.setAgentShell($0)
+                    },
+                    onSelectServer: { chosen in
+                        appState.selectedProfileId =
+                            chosen.id
+                        model.setTarget(.server)
+                    },
+                    onOpenAgentSettings: {
+                        appState.section = .settings
+                    })
+                    .fixedSize()
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
