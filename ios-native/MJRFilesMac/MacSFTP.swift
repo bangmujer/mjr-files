@@ -11,6 +11,7 @@ import UniformTypeIdentifiers
 
 struct MacSFTPView: View {
     @EnvironmentObject var appState: MacAppState
+    @EnvironmentObject var store: Store
     var profile: HostProfile?
 
     @State private var path: String = "/"
@@ -100,6 +101,12 @@ struct MacSFTPView: View {
                                              ? .blue : .secondary)
                         Text(entry.name)
                             .lineLimit(1)
+                        if isBookmarked(entry) {
+                            Image(systemName: "bookmark.fill")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                                .help("Sudah di-bookmark")
+                        }
                     }
                 }
                 TableColumn("Ukuran") { entry in
@@ -218,6 +225,33 @@ struct MacSFTPView: View {
             .help("Refresh")
             Divider()
                 .frame(height: 20)
+            Menu {
+                if store.bookmarks.isEmpty {
+                    Text("Belum ada bookmark")
+                }
+                ForEach(store.bookmarks) { bookmark in
+                    Menu {
+                        Button(bookmark.isDir
+                               ? "Buka Folder" : "Edit File") {
+                            openBookmark(bookmark, profile: profile)
+                        }
+                        Button("Hapus dari Bookmark",
+                               role: .destructive) {
+                            store.bookmarks.removeAll {
+                                $0.id == bookmark.id
+                            }
+                            store.saveBookmarks()
+                        }
+                    } label: {
+                        Label(bookmark.path,
+                              systemImage: bookmark.isDir
+                                  ? "folder" : "doc")
+                    }
+                }
+            } label: {
+                Label("Bookmark", systemImage: "bookmark")
+            }
+            .help("Bookmark file/folder (klik kanan item untuk menambah)")
             Button {
                 newFolderName = ""
                 showMkdir = true
@@ -258,6 +292,10 @@ struct MacSFTPView: View {
             }
         }
         Divider()
+        Button(isBookmarked(entry)
+               ? "Hapus dari Bookmark" : "Tambah ke Bookmark") {
+            toggleBookmark(entry)
+        }
         Button("Ganti Nama") {
             renamingEntry = entry
             renameText = entry.name
@@ -271,6 +309,33 @@ struct MacSFTPView: View {
         Button("Hapus", role: .destructive) {
             deletingEntry = entry
         }
+    }
+
+    private func isBookmarked(_ entry: FileEntry) -> Bool {
+        store.bookmarks.contains { $0.path == entry.path }
+    }
+
+    private func toggleBookmark(_ entry: FileEntry) {
+        if let i = store.bookmarks.firstIndex(where: {
+            $0.path == entry.path
+        }) {
+            store.bookmarks.remove(at: i)
+            status = "Bookmark dihapus: \(entry.path)"
+        } else {
+            store.bookmarks.append(Bookmark(
+                scope: "global", name: entry.name,
+                path: entry.path, isDir: entry.isDir))
+            status = "Ditambah ke bookmark: \(entry.path)"
+        }
+        store.saveBookmarks()
+    }
+
+    private func openBookmark(_ bookmark: Bookmark,
+                              profile: HostProfile) {
+        let entry = FileEntry(name: bookmark.name,
+                              path: bookmark.path,
+                              isDir: bookmark.isDir, size: 0)
+        open(entry, profile: profile)
     }
 
     private var statusBar: some View {
