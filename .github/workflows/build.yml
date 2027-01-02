@@ -294,6 +294,7 @@ jobs:
             -derivedDataPath build -skipPackagePluginValidation \
             COMPILER_INDEX_STORE_ENABLE=NO \
             CODE_SIGNING_ALLOWED=NO \
+            ARCHS='arm64 x86_64' ONLY_ACTIVE_ARCH=NO \
             OTHER_LDFLAGS='$(inherited) -lsqlite3' \
             build
       - name: Package DMG
