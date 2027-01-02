@@ -22,12 +22,19 @@ struct MacSettingsView: View {
     @State private var aiStatus: String?
     @State private var newGroupName: String = ""
     @State private var agentRefreshing = false
+    @State private var approvalMode: String =
+        AIStore.approvalMode
+    @State private var alwaysAllowed: [String] =
+        AIStore.alwaysAllowedTools
+    @State private var toolStepLimit: Int =
+        AIStore.toolStepLimit
 
     var body: some View {
         Form {
             serverSection
             groupSection
             aiSection
+            aiApprovalSection
             agentSection
             aboutSection
         }
@@ -149,6 +156,66 @@ struct MacSettingsView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+        }
+    }
+
+    // Persetujuan tool AI: kunci sama dengan iOS
+    // (ai_approval_mode / ai_always_allowed_tools /
+    // ai_tool_step_limit).
+    private var aiApprovalSection: some View {
+        Section("Persetujuan Tool AI") {
+            Picker("Mode", selection: $approvalMode) {
+                Text("Tanya setiap tool").tag("ask")
+                Text("Otomatis (tanpa tanya)").tag("auto")
+            }
+            .onChange(of: approvalMode) { _, newValue in
+                AIStore.approvalMode = newValue
+            }
+            Text(approvalMode == "auto"
+                 ? "Semua tool AI jalan tanpa persetujuan, "
+                    + "termasuk run_script dan aksi panel."
+                 : "Setiap tool minta persetujuan; pilihan "
+                    + "\u201cSelalu izinkan\u201d hanya untuk "
+                    + "tool itu.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Picker("Batas langkah tool",
+                   selection: $toolStepLimit) {
+                Text("Tanpa batas").tag(0)
+                Text("25").tag(25)
+                Text("50").tag(50)
+                Text("100").tag(100)
+            }
+            .onChange(of: toolStepLimit) { _, newValue in
+                AIStore.toolStepLimit = newValue
+            }
+            if alwaysAllowed.isEmpty {
+                Text("Belum ada tool yang selalu diizinkan.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(alwaysAllowed, id: \.self) { tool in
+                    HStack {
+                        Text(tool)
+                            .font(.body.monospaced())
+                        Spacer()
+                        Button("Cabut") {
+                            alwaysAllowed.removeAll { $0 == tool }
+                            AIStore.alwaysAllowedTools =
+                                alwaysAllowed
+                        }
+                    }
+                }
+                Button("Cabut Semua", role: .destructive) {
+                    alwaysAllowed = []
+                    AIStore.alwaysAllowedTools = []
+                }
+            }
+        }
+        .onAppear {
+            approvalMode = AIStore.approvalMode
+            alwaysAllowed = AIStore.alwaysAllowedTools
+            toolStepLimit = AIStore.toolStepLimit
         }
     }
 

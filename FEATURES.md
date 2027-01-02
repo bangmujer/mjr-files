@@ -142,8 +142,16 @@ port-forward 8794 ke internet publik tanpa TLS. Panduan:
 - **Local Terminal zsh native** sebagai user Mac (shell login
   bawaan macOS, PATH profil berlaku), bukan shell sandbox dan
   bukan emulasi. `sudo` diketik manual oleh user bila perlu,
-  password tidak disimpan. AI Chat bisa menjalankan perintah di
-  terminal lokal Mac ini dengan approval per alat yang sama.
+  password tidak disimpan.
+- **Tool AI Chat paritas iOS**: `run_script`, `web_search`,
+  `web_fetch`, `browser_*` lengkap termasuk HAR ke script
+  Python/PHP, `save_file`, `save_script`, dan tool panel
+  cPanel/DirectAdmin/Plesk/Cloudflare sesuai profil target,
+  dengan persetujuan sekali/selalu/batal, mode Plan tanpa
+  eksekusi, Tanpa Target tetap web/browser/save, dan
+  checkpoint tool terputus. Output `run_script` tampil
+  setelah selesai (tidak streaming); target Agent/lokal,
+  Multi Agent, dan lampiran AI belum diport ke Mac.
 - Batas jujur khusus Mac: **tidak ada Root Shell persona uid 0**
   (itu khusus iOS TrollStore/jailbreak) dan **tidak ada Jaga
   Background audio senyap** (khusus iOS; di Mac tidak dibutuhkan

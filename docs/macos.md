@@ -109,11 +109,11 @@ login.
 
 - `sudo` boleh kamu ketik sendiri bila memang perlu; password
   diketik manual di terminal dan tidak pernah disimpan app.
-- AI Chat bisa menjalankan perintah di terminal lokal Mac ini
-  dengan approval per alat yang sama seperti target server/agent
-  (perintah tampil sebelum jalan, Stop membatalkan). AI tidak
-  pernah menaikkan hak sendiri dan tidak menjalankan `sudo` atas
-  inisiatifnya.
+- AI Chat menjalankan perintah lewat `run_script` di server
+  target terpilih dengan approval per alat (perintah tampil
+  sebelum jalan, Stop membatalkan); target terminal lokal Mac
+  untuk AI belum diport. AI tidak pernah menaikkan hak sendiri
+  dan tidak menjalankan `sudo` atas inisiatifnya.
 - **Tidak ada Root Shell persona uid 0 di Mac.** Fitur itu khusus
   iOS (TrollStore Unsandboxed/Full Jailbreak, persona private
   API); di macOS jalur root yang jujur ya `sudo` manual di atas.
@@ -127,9 +127,28 @@ login.
   kolom password/kartu/OTP, dan rekaman HAR menjadi script.
   Captcha/OTP/login tetap urusanmu, tidak ada login otomatis.
 - **AI Chat** provider/model/API key sama seperti iOS (ArxPays,
-  OpenAI, Gemini, Claude, Custom), key di Keychain. Target
-  `run_script` bisa server SFTP/Backend, device Agent, terminal
-  lokal Mac ini, atau Tanpa Target (Chat Saja).
+  OpenAI, Gemini, Claude, Custom), key di Keychain. Semua tool
+  AI iOS tersedia di Mac dengan persetujuan per tool (sekali /
+  selalu izinkan tool ini / batal, mode otomatis dan cabut
+  izin di Settings > Persetujuan Tool AI): `run_script` di
+  server SSH/Backend terpilih, `web_search`/`web_fetch`,
+  `browser_*` lengkap (tab, klik, isi field non-password,
+  scroll, extract, screenshot, rekam/ekspor HAR, buat script
+  Python/PHP dari HAR), `save_file` ke
+  `Documents/MJR Files/AI`, `save_script` ke menu Script, dan
+  tool panel `cpanel_action`/`directadmin_action`/
+  `plesk_action`/`cloudflare_action` bila profil panel yang
+  cocok jadi target. Mode **Plan** tidak mengeksekusi apa pun;
+  **Tanpa Target** tetap bisa web/browser/save, `run_script`
+  dan tool panel ditolak jujur. Tool yang terputus di tengah
+  (app mati/Stop) bisa dilanjutkan dari banner checkpoint,
+  tool mutasi yang hasilnya tidak diketahui minta
+  persetujuan lagi. Batas jujur: output `run_script` tampil
+  setelah perintah selesai (tidak streaming per baris),
+  target device Agent/terminal lokal untuk AI, Multi Agent,
+  dan lampiran AI belum diport ke chat Mac; script Timpa dari
+  AI masuk menu Script Mac sebagai shell berisi markdown
+  (menu Mac tidak punya konsep Timpa).
 - **SFTP/SSH, Backend API, panel hosting, Script/Timpa, Metrics,
   Container, Forward** berjalan seperti di iOS, termasuk bastion/
   ProxyJump, proxy SOCKS5/HTTP CONNECT, dan pin host key TOFU.

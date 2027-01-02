@@ -19,6 +19,10 @@ struct MacBrowserView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if browser.aiActing {
+                aiBanner
+                Divider()
+            }
             tabBar
             Divider()
             addressBar
@@ -57,6 +61,36 @@ struct MacBrowserView: View {
         .sheet(isPresented: $showHAREntries) {
             harSheet
         }
+    }
+
+    // Banner AI mengendalikan browser (tool browser_* dari
+    // AI Chat): status langkah + Hentikan / Ambil Alih,
+    // sama seperti iOS. Keduanya menandai stop di engine;
+    // executor memeriksa di antara langkah + sebelum klik.
+    private var aiBanner: some View {
+        HStack(spacing: 10) {
+            ProgressView().controlSize(.small)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("AI mengendalikan browser")
+                    .font(.callout.weight(.semibold))
+                if !browser.aiStatus.isEmpty {
+                    Text(browser.aiStatus)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+            }
+            Spacer()
+            Button("Hentikan", role: .destructive) {
+                browser.requestAIStop()
+            }
+            Button("Ambil Alih") {
+                browser.requestAIStop()
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color.accentColor.opacity(0.12))
     }
 
     private var tabBar: some View {

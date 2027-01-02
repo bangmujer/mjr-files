@@ -113,6 +113,39 @@ enum AIStore {
         get { model(for: provider) }
         set { defaults.set(newValue, forKey: scoped("model")) }
     }
+    // Persetujuan tool AI: kunci + default sama persis iOS
+    // (AIChatViews AIStore). approvalMode "ask" (default,
+    // tanya tiap tool) | "auto" (semua tool jalan tanpa
+    // tanya). alwaysAllowedTools = tool yang dipilih
+    // "Selalu izinkan tool ini"; dicabut di Settings.
+    static var approvalMode: String {
+        get { defaults.string(forKey: "ai_approval_mode") ?? "ask" }
+        set { defaults.set(newValue, forKey: "ai_approval_mode") }
+    }
+    static var alwaysAllowedTools: [String] {
+        get {
+            defaults.stringArray(
+                forKey: "ai_always_allowed_tools") ?? []
+        }
+        set {
+            defaults.set(newValue,
+                         forKey: "ai_always_allowed_tools")
+        }
+    }
+    // Batas langkah tool per loop: 0 = tanpa batas
+    // (default iOS), atau 25/50/100.
+    static var toolStepLimit: Int {
+        get {
+            guard defaults.object(
+                forKey: "ai_tool_step_limit") != nil
+            else { return 0 }
+            let v = defaults.integer(
+                forKey: "ai_tool_step_limit")
+            return [0, 25, 50, 100].contains(v) ? v : 0
+        }
+        set { defaults.set(newValue, forKey: "ai_tool_step_limit") }
+    }
+
     static var apiKey: String {
         get { apiKey(for: provider) }
         set {
