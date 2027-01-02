@@ -5,7 +5,12 @@ import UniformTypeIdentifiers
 // MARK: - SFTP / file browser
 //
 // Tabel file dari Remote.list (SFTP untuk server SSH, API
-// untuk profile API). Unduh menulis ke ~/Downloads, unggah
+// untuk profile API) atau panelBackend MacPanelsBackend
+// (FTP/FTPS, WebDAV, S3: list/edit/unduh/unggah/mkdir/
+// rename/hapus; compress/backup/cari tidak tersedia untuk
+// tipe panel dan ditolak jujur). Path panel relatif tanpa
+// slash awal (S3: bucket/prefix), path kosong = root.
+// Unduh menulis ke ~/Downloads, unggah
 // lewat fileImporter, edit teks di sheet (readText/writeText),
 // mkdir/rename/delete dengan konfirmasi untuk delete.
 
@@ -38,6 +43,7 @@ struct MacSFTPView: View {
     @State private var archiveListEntry: FileEntry?
     @State private var archiveListText: String = ""
     @State private var archiveListLoading = false
+    @State private var tofuPrompt: FtpCertTofuError?
 
     var selectedEntry: FileEntry? {
         entries.first { $0.id == selection }
@@ -46,16 +52,17 @@ struct MacSFTPView: View {
     var body: some View {
         Group {
             if let profile {
-                if profile.isSSH || profile.isApi {
+                if profile.isSSH || profile.isApi
+                    || isPanelProfile(profile) {
                     browser(profile)
                 } else {
                     MacEmptyState(
                         systemImage: "folder.badge.questionmark",
-                        title: "SFTP tidak tersedia",
+                        title: "File tidak tersedia",
                         message: "\(profile.name) bertipe "
                             + "\(profile.type.rawValue). Pilih "
-                            + "server SSH/SFTP atau API di kolom "
-                            + "server.")
+                            + "server SSH/SFTP, API, FTP, "
+                            + "WebDAV, atau S3 di kolom server.")
                 }
             } else {
                 MacEmptyState(
@@ -79,11 +86,43 @@ struct MacSFTPView: View {
         }
     }
 
+    private func isPanelProfile(_ profile: HostProfile) -> Bool {
+        profile.type == .ftp || profile.type == .webdav
+            || profile.type == .s3
+    }
+
+    // Path awal panel sama iOS: S3 trim slash (bucket/prefix),
+    // FTP/WebDAV "/" = root kosong, selain itu apa adanya
+    // tanpa slash awal.
+    private func panelStartPath(_ profile: HostProfile) -> String {
+        if profile.type == .s3 {
+            return profile.path.trimmingCharacters(
+                in: CharacterSet(charactersIn: "/"))
+        }
+        let start = profile.path
+            .trimmingCharacters(in: .whitespaces)
+        if start == "/" { return "" }
+        return start.hasPrefix("/")
+            ? String(start.dropFirst()) : start
+    }
+
+    private func panelUnsupported(_ profile: HostProfile,
+                                  _ what: String) {
+        error = "\(what) tidak tersedia untuk profile "
+            + "\(profile.type.rawValue) di Mac. Operasi "
+            + "file dasar (browse, edit, unduh, unggah, "
+            + "folder baru, ganti nama, hapus) tetap jalan."
+    }
+
     private func resetForProfile() {
         loadedProfileId = profile?.id
-        let start = profile?.path
-            .trimmingCharacters(in: .whitespaces) ?? "/"
-        path = start.isEmpty ? "/" : start
+        if let profile, isPanelProfile(profile) {
+            path = panelStartPath(profile)
+        } else {
+            let start = profile?.path
+                .trimmingCharacters(in: .whitespaces) ?? "/"
+            path = start.isEmpty ? "/" : start
+        }
         entries = []
         selection = nil
         error = nil
@@ -157,6 +196,34 @@ struct MacSFTPView: View {
             }
             Divider()
             statusBar
+        }
+        .alert(
+            tofuPrompt?.pinMismatch == true
+                ? "Sertifikat FTPS berubah"
+                : "Sertifikat FTPS tidak terpercaya",
+            isPresented: Binding(
+                get: { tofuPrompt != nil },
+                set: { if !$0 { tofuPrompt = nil } })
+        ) {
+            Button("Batal", role: .cancel) { tofuPrompt = nil }
+            Button("Percaya & simpan pin") {
+                if let prompt = tofuPrompt {
+                    var updated = profile
+                    updated.ftpCertPin = prompt.fingerprint
+                    store.upsert(updated)
+                }
+                tofuPrompt = nil
+                load()
+            }
+        } message: {
+            if let prompt = tofuPrompt {
+                Text(prompt.reason
+                     + "\n\nSubjek: " + prompt.subject
+                     + "\nSHA-256:\n" + prompt.fingerprint
+                     + "\n\nPercaya sertifikat ini dan "
+                     + "simpan pin-nya di profile "
+                     + "\(profile.name)?")
+            }
         }
         .fileImporter(
             isPresented: $showImporter,
@@ -270,7 +337,7 @@ struct MacSFTPView: View {
             } label: {
                 Image(systemName: "chevron.up")
             }
-            .disabled(path == "/")
+            .disabled(path == "/" || path.isEmpty)
             .help("Folder di atasnya")
             TextField("Path", text: $path)
                 .textFieldStyle(.roundedBorder)
@@ -374,6 +441,7 @@ struct MacSFTPView: View {
             }
         }
         Divider()
+        if !isPanelProfile(profile) {
         Menu("Compress") {
             Button("tar.gz") {
                 compress(entry, format: "tar.gz", profile: profile)
@@ -398,6 +466,7 @@ struct MacSFTPView: View {
                       success: "Duplikat dibuat: \(entry.path) copy") { remote in
                 try await remote.duplicate(entry.path)
             }
+        }
         }
         Divider()
         Button(isBookmarked(entry)
@@ -510,20 +579,45 @@ struct MacSFTPView: View {
 
     private func load() {
         guard let profile, profile.isSSH || profile.isApi
+            || isPanelProfile(profile)
         else { return }
         let target = path.trimmingCharacters(in: .whitespaces)
         loading = true
         error = nil
         Task {
             do {
-                let remote = Remote(profile: profile)
-                let listed = try await remote.list(
-                    target.isEmpty ? "/" : target)
-                await remote.close()
+                let listed: [FileEntry]
+                if isPanelProfile(profile) {
+                    let panelPath = target == "/" ? "" : target
+                    let panelEntries = try await panelBackend(profile)
+                        .list(panelPath)
+                    listed = panelEntries.map { entry in
+                        FileEntry(
+                            name: entry.name,
+                            path: joinPanelPath(panelPath, entry.name),
+                            isDir: entry.isDir, size: entry.size)
+                    }.sorted {
+                        if $0.isDir != $1.isDir { return $0.isDir }
+                        return $0.name.lowercased()
+                            < $1.name.lowercased()
+                    }
+                } else {
+                    let remote = Remote(profile: profile)
+                    listed = try await remote.list(
+                        target.isEmpty ? "/" : target)
+                    await remote.close()
+                }
                 await MainActor.run {
                     entries = listed
                     selection = nil
                     loading = false
+                }
+            } catch let tofu as FtpCertTofuError {
+                await MainActor.run {
+                    self.error = tofu.localizedDescription
+                    entries = []
+                    loading = false
+                    tofuPrompt = tofu
                 }
             } catch {
                 await MainActor.run {
@@ -535,7 +629,13 @@ struct MacSFTPView: View {
     }
 
     private func goUp() {
-        path = parentDirPath(of: path)
+        if let profile, isPanelProfile(profile) {
+            path = parentDirPath(of: "/" + path)
+                .trimmingCharacters(
+                    in: CharacterSet(charactersIn: "/"))
+        } else {
+            path = parentDirPath(of: path)
+        }
         load()
     }
 
@@ -562,9 +662,22 @@ struct MacSFTPView: View {
         error = nil
         Task {
             do {
-                let remote = Remote(profile: profile)
-                let text = try await remote.readText(entry)
-                await remote.close()
+                let text: String
+                if isPanelProfile(profile) {
+                    let data = try await panelBackend(profile)
+                        .download(entry.path)
+                    guard let decoded = String(
+                        data: data, encoding: .utf8) else {
+                        throw RemoteError.message(
+                            "\(entry.name) bukan teks UTF-8; "
+                            + "pakai Unduh ke Downloads.")
+                    }
+                    text = decoded
+                } else {
+                    let remote = Remote(profile: profile)
+                    text = try await remote.readText(entry)
+                    await remote.close()
+                }
                 await MainActor.run {
                     editText = text
                     editLoading = false
@@ -583,9 +696,14 @@ struct MacSFTPView: View {
         let text = editText
         Task {
             do {
-                let remote = Remote(profile: profile)
-                try await remote.writeText(entry.path, text)
-                await remote.close()
+                if isPanelProfile(profile) {
+                    try await panelBackend(profile)
+                        .upload(entry.path, Data(text.utf8))
+                } else {
+                    let remote = Remote(profile: profile)
+                    try await remote.writeText(entry.path, text)
+                    await remote.close()
+                }
                 await MainActor.run {
                     editingEntry = nil
                     status = "Tersimpan: \(entry.path)"
@@ -604,9 +722,15 @@ struct MacSFTPView: View {
         status = "Mengunduh \(entry.name)…"
         Task {
             do {
-                let remote = Remote(profile: profile)
-                let data = try await remote.downloadData(entry.path)
-                await remote.close()
+                let data: Data
+                if isPanelProfile(profile) {
+                    data = try await panelBackend(profile)
+                        .download(entry.path)
+                } else {
+                    let remote = Remote(profile: profile)
+                    data = try await remote.downloadData(entry.path)
+                    await remote.close()
+                }
                 let downloads = FileManager.default.urls(
                     for: .downloadsDirectory,
                     in: .userDomainMask).first
@@ -638,20 +762,36 @@ struct MacSFTPView: View {
         status = "Mengunggah \(urls.count) file…"
         Task {
             do {
-                let remote = Remote(profile: profile)
-                for url in urls {
-                    let scoped = url
-                        .startAccessingSecurityScopedResource()
-                    let data = try Data(contentsOf: url)
-                    if scoped {
-                        url.stopAccessingSecurityScopedResource()
+                if isPanelProfile(profile) {
+                    let backend = panelBackend(profile)
+                    for url in urls {
+                        let scoped = url
+                            .startAccessingSecurityScopedResource()
+                        let data = try Data(contentsOf: url)
+                        if scoped {
+                            url.stopAccessingSecurityScopedResource()
+                        }
+                        try await backend.upload(
+                            joinPanelPath(
+                                folder == "/" ? "" : folder,
+                                url.lastPathComponent), data)
                     }
-                    let target = folder.hasSuffix("/")
-                        ? folder + url.lastPathComponent
-                        : folder + "/" + url.lastPathComponent
-                    try await remote.upload(data, to: target)
+                } else {
+                    let remote = Remote(profile: profile)
+                    for url in urls {
+                        let scoped = url
+                            .startAccessingSecurityScopedResource()
+                        let data = try Data(contentsOf: url)
+                        if scoped {
+                            url.stopAccessingSecurityScopedResource()
+                        }
+                        let target = folder.hasSuffix("/")
+                            ? folder + url.lastPathComponent
+                            : folder + "/" + url.lastPathComponent
+                        try await remote.upload(data, to: target)
+                    }
+                    await remote.close()
                 }
-                await remote.close()
                 await MainActor.run {
                     status = "Terunggah \(urls.count) file ke \(folder)"
                     load()
@@ -669,6 +809,15 @@ struct MacSFTPView: View {
         let name = newFolderName
             .trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty else { return }
+        if isPanelProfile(profile) {
+            let target = joinPanelPath(
+                path == "/" ? "" : path, name)
+            runPanel(profile: profile,
+                     success: "Folder dibuat: \(target)") { backend in
+                try await backend.mkdir(target)
+            }
+            return
+        }
         let target = path.hasSuffix("/")
             ? path + name : path + "/" + name
         runRemote(profile: profile,
@@ -682,6 +831,17 @@ struct MacSFTPView: View {
         let name = renameText.trimmingCharacters(in: .whitespaces)
         renamingEntry = nil
         guard !name.isEmpty, name != entry.name else { return }
+        if isPanelProfile(profile) {
+            let parent = parentDirPath(of: "/" + entry.path)
+                .trimmingCharacters(
+                    in: CharacterSet(charactersIn: "/"))
+            let target = joinPanelPath(parent, name)
+            runPanel(profile: profile,
+                     success: "Diganti nama: \(target)") { backend in
+                try await backend.rename(entry.path, target)
+            }
+            return
+        }
         let parent = parentDirPath(of: entry.path)
         let target = parent == "/" ? "/" + name : parent + "/" + name
         runRemote(profile: profile,
@@ -691,14 +851,49 @@ struct MacSFTPView: View {
     }
 
     private func delete(_ entry: FileEntry, profile: HostProfile) {
+        if isPanelProfile(profile) {
+            runPanel(profile: profile,
+                     success: "Terhapus: \(entry.path)") { backend in
+                try await backend.delete(entry.path, entry.isDir)
+            }
+            return
+        }
         runRemote(profile: profile,
                   success: "Terhapus: \(entry.path)") { remote in
             try await remote.delete(entry.path)
         }
     }
 
+    private func runPanel(
+        profile: HostProfile, success: String,
+        action: @escaping (RemoteBackend) async throws -> Void
+    ) {
+        Task {
+            do {
+                try await action(panelBackend(profile))
+                await MainActor.run {
+                    status = success
+                    error = nil
+                    load()
+                }
+            } catch let tofu as FtpCertTofuError {
+                await MainActor.run {
+                    self.error = tofu.localizedDescription
+                    tofuPrompt = tofu
+                }
+            } catch {
+                await MainActor.run {
+                    self.error = error.localizedDescription
+                }
+            }
+        }
+    }
+
     private func compress(_ entry: FileEntry, format: String,
                           profile: HostProfile) {
+        if isPanelProfile(profile) {
+            panelUnsupported(profile, "Compress"); return
+        }
         busyAction = "Compress \(entry.name)…"
         status = busyAction
         Task {
@@ -723,6 +918,9 @@ struct MacSFTPView: View {
 
     private func extract(_ entry: FileEntry,
                          profile: HostProfile) {
+        if isPanelProfile(profile) {
+            panelUnsupported(profile, "Decompress"); return
+        }
         busyAction = "Decompress \(entry.name)…"
         status = busyAction
         Task {
@@ -746,6 +944,9 @@ struct MacSFTPView: View {
 
     private func listArchive(_ entry: FileEntry,
                              profile: HostProfile) {
+        if isPanelProfile(profile) {
+            panelUnsupported(profile, "Lihat isi arsip"); return
+        }
         archiveListEntry = entry
         archiveListText = ""
         archiveListLoading = true
@@ -770,6 +971,9 @@ struct MacSFTPView: View {
 
     private func backup(_ entry: FileEntry,
                         profile: HostProfile) {
+        if isPanelProfile(profile) {
+            panelUnsupported(profile, "Backup"); return
+        }
         let stamp = DateFormatter()
         stamp.dateFormat = "yyyyMMdd-HHmmss"
         let dest = entry.path + ".bak-"
@@ -822,6 +1026,10 @@ struct MacSFTPView: View {
     }
 
     private func search(profile: HostProfile) {
+        if isPanelProfile(profile) {
+            panelUnsupported(profile, "Cari se-filesystem")
+            return
+        }
         let query = searchQuery
             .trimmingCharacters(in: .whitespaces)
         guard !query.isEmpty else { return }
@@ -852,6 +1060,10 @@ struct MacSFTPView: View {
     }
 
     private func searchMarkdown(profile: HostProfile) {
+        if isPanelProfile(profile) {
+            panelUnsupported(profile, "Cari .md se-filesystem")
+            return
+        }
         searching = true
         error = nil
         Task {

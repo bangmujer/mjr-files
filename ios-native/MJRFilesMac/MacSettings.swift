@@ -1001,6 +1001,7 @@ struct MacServerEditorView: View {
     @State private var showKeyImporter = false
     @State private var wakeMessage: String?
     @State private var wakeFailed = false
+    @State private var tofuPrompt: FtpCertTofuError?
 
     init(profile: HostProfile?) {
         self.profile = profile
@@ -1115,6 +1116,39 @@ struct MacServerEditorView: View {
             allowsMultipleSelection: false
         ) { result in
             importKeyFile(result)
+        }
+        .alert(
+            tofuPrompt?.pinMismatch == true
+                ? "Sertifikat FTPS berubah"
+                : "Sertifikat FTPS tidak terpercaya",
+            isPresented: Binding(
+                get: { tofuPrompt != nil },
+                set: { if !$0 { tofuPrompt = nil } })
+        ) {
+            Button("Batal", role: .cancel) { tofuPrompt = nil }
+            Button("Percaya & simpan pin") {
+                if let prompt = tofuPrompt {
+                    draft.ftpCertPin = prompt.fingerprint
+                    // Profile lama: pin langsung disimpan
+                    // supaya browse SFTP ikut memakainya;
+                    // profile baru ikut tersimpan saat
+                    // Simpan.
+                    if isExistingProfile {
+                        store.upsert(draft)
+                    }
+                }
+                tofuPrompt = nil
+                testConnection()
+            }
+        } message: {
+            if let prompt = tofuPrompt {
+                Text(prompt.reason
+                     + "\n\nSubjek: " + prompt.subject
+                     + "\nSHA-256:\n" + prompt.fingerprint
+                     + "\n\nPercaya sertifikat ini dan "
+                     + "simpan pin-nya di profile "
+                     + "\(draft.name)?")
+            }
         }
     }
 
@@ -1262,27 +1296,25 @@ struct MacServerEditorView: View {
                 + "FTPS eksplisit: AUTH TLS port 21. "
                 + "FTPS implisit: TLS sejak connect, "
                 + "port 990. Mode eksplisit tidak pernah "
-                + "turun diam-diam ke plain. Catatan "
-                + "jujur: backend FTP/WebDAV/S3 belum "
-                + "ikut target Mac, jadi Tes Koneksi "
-                + "tipe ini belum bisa dari Mac; profile "
-                + "tetap tersimpan dan bisa dipakai "
-                + "app iOS."
+                + "turun diam-diam ke plain. Tes "
+                + "Koneksi dan browse file jalan dari "
+                + "Mac (bagian SFTP); sertifikat "
+                + "self-signed diminta konfirmasi pin "
+                + "TOFU dulu."
         case .webdav:
             return "URL WebDAV penuh, mis. "
                 + "https://contoh.com/remote.php/dav/"
                 + "files/user. Password di Keychain. "
-                + "Backend WebDAV belum ikut target "
-                + "Mac (tes dari iOS); profile tetap "
-                + "tersimpan."
+                + "Tes Koneksi dan browse file jalan "
+                + "dari Mac (bagian SFTP)."
         case .s3:
             return "Endpoint mis. https://<account>"
                 + ".r2.cloudflarestorage.com (R2), "
                 + "https://s3.<region>.amazonaws.com "
                 + "(AWS), atau MinIO/B2. Region R2 = "
-                + "auto. Secret di Keychain. Backend "
-                + "S3 belum ikut target Mac (tes dari "
-                + "iOS); profile tetap tersimpan."
+                + "auto. Secret di Keychain. Tes "
+                + "Koneksi dan browse bucket/file jalan "
+                + "dari Mac (bagian SFTP)."
         case .cloudflare:
             return "API Token dari Cloudflare → My "
                 + "Profile → API Tokens. Beri izin "
@@ -2226,15 +2258,18 @@ struct MacServerEditorView: View {
                     testResult = try await CloudflareClient(
                         profile: probe).testConnection()
                 case .ftp, .webdav, .s3:
-                    testResult = "Backend "
-                        + "\(panelSectionTitle) belum ikut "
-                        + "target Mac, jadi tes koneksi "
-                        + "tipe ini belum bisa dari Mac. "
-                        + "Profile tetap bisa disimpan dan "
-                        + "dipakai app iOS."
+                    // Backend MacPanelsBackend: FTP/FTPS
+                    // socket+TLS, WebDAV PROPFIND, S3
+                    // SigV4 list bucket/prefix.
+                    testResult = try await panelTestConnection(probe)
                 default:
                     testResult = "OK"
                 }
+            } catch let tofu as FtpCertTofuError {
+                // Sertifikat FTPS belum dipercaya: minta
+                // konfirmasi pin TOFU, jangan diam-diam
+                // menerima.
+                tofuPrompt = tofu
             } catch {
                 self.error = error.localizedDescription
             }
