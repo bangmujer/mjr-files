@@ -31,6 +31,13 @@ struct MacSFTPView: View {
     @State private var renamingEntry: FileEntry?
     @State private var renameText: String = ""
     @State private var deletingEntry: FileEntry?
+    @State private var searchQuery: String = ""
+    @State private var searching = false
+    @State private var busyAction: String?
+    @State private var largeEditEntry: FileEntry?
+    @State private var archiveListEntry: FileEntry?
+    @State private var archiveListText: String = ""
+    @State private var archiveListLoading = false
 
     var selectedEntry: FileEntry? {
         entries.first { $0.id == selection }
@@ -201,7 +208,60 @@ struct MacSFTPView: View {
                  + (entry.isDir
                     ? " beserta seluruh isinya." : "."))
         }
+        .confirmationDialog(
+            "File besar",
+            isPresented: Binding(
+                get: { largeEditEntry != nil },
+                set: { if !$0 { largeEditEntry = nil } }),
+            presenting: largeEditEntry
+        ) { entry in
+            Button("Tetap Edit") {
+                largeEditEntry = nil
+                startEdit(entry, profile: profile, force: true)
+            }
+            Button("Unduh Saja") {
+                largeEditEntry = nil
+                download(entry, profile: profile)
+            }
+            Button("Batal", role: .cancel) { largeEditEntry = nil }
+        } message: { entry in
+            Text("\(entry.name) berukuran "
+                 + "\(MacFormat.bytes(entry.size)). Edit teks "
+                 + "memuat seluruh isi ke memori dan menyimpan "
+                 + "ulang utuh; file sangat besar bisa lambat "
+                 + "atau gagal. Lanjutkan?")
+        }
+        .sheet(item: $archiveListEntry) { entry in
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Isi \(entry.name)")
+                    .font(.headline)
+                    .lineLimit(1)
+                if archiveListLoading {
+                    ProgressView("Membaca daftar isi arsip…")
+                        .frame(maxWidth: .infinity,
+                               maxHeight: .infinity)
+                } else {
+                    ScrollView {
+                        Text(archiveListText.isEmpty
+                             ? "(kosong)" : archiveListText)
+                            .font(.caption.monospaced())
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity,
+                                   alignment: .leading)
+                    }
+                }
+                HStack {
+                    Spacer()
+                    Button("Tutup") { archiveListEntry = nil }
+                        .keyboardShortcut(.defaultAction)
+                }
+            }
+            .padding(16)
+            .frame(width: 720, height: 520)
+        }
     }
+
+    // (dialog tambahan ditempel di browser lewat modifier di bawah)
 
     private func pathBar(_ profile: HostProfile) -> some View {
         HStack(spacing: 8) {
@@ -264,6 +324,28 @@ struct MacSFTPView: View {
                 Label("Unggah", systemImage: "arrow.up.doc")
             }
             .help("Unggah file dari Mac ke folder ini")
+            Divider()
+                .frame(height: 20)
+            TextField("Cari nama file…", text: $searchQuery)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 150)
+                .onSubmit { search(profile: profile) }
+            Button {
+                search(profile: profile)
+            } label: {
+                Label("Cari", systemImage: "magnifyingglass")
+            }
+            .help("Cari nama file di seluruh filesystem server")
+            Button {
+                searchQuery = ".md"
+                searchMarkdown(profile: profile)
+            } label: {
+                Label("Cari .md", systemImage: "doc.text.magnifyingglass")
+            }
+            .help("Cari semua file .md di seluruh filesystem server (maks 200 hasil)")
+            if searching {
+                ProgressView().controlSize(.small)
+            }
             if let entry = selectedEntry {
                 Menu {
                     entryMenu(entry, profile: profile)
@@ -289,6 +371,32 @@ struct MacSFTPView: View {
             Button("Edit Teks") { startEdit(entry, profile: profile) }
             Button("Unduh ke Downloads") {
                 download(entry, profile: profile)
+            }
+        }
+        Divider()
+        Menu("Compress") {
+            Button("tar.gz") {
+                compress(entry, format: "tar.gz", profile: profile)
+            }
+            Button("zip") {
+                compress(entry, format: "zip", profile: profile)
+            }
+        }
+        if !entry.isDir && Remote.isArchive(entry.name) {
+            Button("Decompress di Sini") {
+                extract(entry, profile: profile)
+            }
+            Button("Lihat Isi Arsip") {
+                listArchive(entry, profile: profile)
+            }
+        }
+        Button("Backup (salinan bertimestamp)") {
+            backup(entry, profile: profile)
+        }
+        Button("Duplikat") {
+            runRemote(profile: profile,
+                      success: "Duplikat dibuat: \(entry.path) copy") { remote in
+                try await remote.duplicate(entry.path)
             }
         }
         Divider()
@@ -340,6 +448,11 @@ struct MacSFTPView: View {
 
     private var statusBar: some View {
         HStack(spacing: 10) {
+            if let busyAction {
+                ProgressView().controlSize(.small)
+                Text(busyAction)
+                    .foregroundStyle(.secondary)
+            }
             Text("\(entries.count) item")
                 .foregroundStyle(.secondary)
             if let status {
@@ -436,7 +549,13 @@ struct MacSFTPView: View {
     }
 
     private func startEdit(_ entry: FileEntry,
-                           profile: HostProfile) {
+                           profile: HostProfile,
+                           force: Bool = false) {
+        // Guard file besar: readText memuat utuh ke memori.
+        if !force && entry.size > 2_000_000 {
+            largeEditEntry = entry
+            return
+        }
         editingEntry = entry
         editText = ""
         editLoading = true
@@ -575,6 +694,205 @@ struct MacSFTPView: View {
         runRemote(profile: profile,
                   success: "Terhapus: \(entry.path)") { remote in
             try await remote.delete(entry.path)
+        }
+    }
+
+    private func compress(_ entry: FileEntry, format: String,
+                          profile: HostProfile) {
+        busyAction = "Compress \(entry.name)…"
+        status = busyAction
+        Task {
+            do {
+                let remote = Remote(profile: profile)
+                let dest = try await remote.compress(
+                    entry.path, format: format)
+                await remote.close()
+                await MainActor.run {
+                    busyAction = nil
+                    status = "Compress selesai: \(dest)"
+                    load()
+                }
+            } catch {
+                await MainActor.run {
+                    busyAction = nil
+                    self.error = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func extract(_ entry: FileEntry,
+                         profile: HostProfile) {
+        busyAction = "Decompress \(entry.name)…"
+        status = busyAction
+        Task {
+            do {
+                let remote = Remote(profile: profile)
+                let dest = try await remote.extract(entry.path)
+                await remote.close()
+                await MainActor.run {
+                    busyAction = nil
+                    status = "Decompress selesai: \(dest)"
+                    load()
+                }
+            } catch {
+                await MainActor.run {
+                    busyAction = nil
+                    self.error = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func listArchive(_ entry: FileEntry,
+                             profile: HostProfile) {
+        archiveListEntry = entry
+        archiveListText = ""
+        archiveListLoading = true
+        Task {
+            do {
+                let remote = Remote(profile: profile)
+                let text = try await remote.listArchive(entry.path)
+                await remote.close()
+                await MainActor.run {
+                    archiveListText = text
+                    archiveListLoading = false
+                }
+            } catch {
+                await MainActor.run {
+                    archiveListText = "Gagal: "
+                        + error.localizedDescription
+                    archiveListLoading = false
+                }
+            }
+        }
+    }
+
+    private func backup(_ entry: FileEntry,
+                        profile: HostProfile) {
+        let stamp = DateFormatter()
+        stamp.dateFormat = "yyyyMMdd-HHmmss"
+        let dest = entry.path + ".bak-"
+            + stamp.string(from: Date())
+        busyAction = "Backup \(entry.name)…"
+        status = busyAction
+        Task {
+            do {
+                let remote = Remote(profile: profile)
+                if profile.isApi {
+                    // API tidak punya copy bertimestamp; backup
+                    // jujur berupa arsip tar.gz dari endpoint
+                    // compress backend.
+                    let archive = try await remote.compress(
+                        entry.path, format: "tar.gz")
+                    await remote.close()
+                    await MainActor.run {
+                        busyAction = nil
+                        status = "Backup (arsip API) selesai: "
+                            + archive
+                        load()
+                    }
+                    return
+                }
+                let captured = try await remote
+                    .execRemoteCaptured(
+                        "cp -a " + remote.shellQuote(entry.path)
+                        + " " + remote.shellQuote(dest)
+                        + " && ls -ld " + remote.shellQuote(dest),
+                        timeout: 300)
+                await remote.close()
+                guard captured.exitCode == 0 else {
+                    throw RemoteError.message(
+                        "Backup gagal (exit "
+                        + "\(captured.exitCode.map(String.init) ?? "?")): "
+                        + captured.output)
+                }
+                await MainActor.run {
+                    busyAction = nil
+                    status = "Backup selesai: \(dest)"
+                    load()
+                }
+            } catch {
+                await MainActor.run {
+                    busyAction = nil
+                    self.error = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func search(profile: HostProfile) {
+        let query = searchQuery
+            .trimmingCharacters(in: .whitespaces)
+        guard !query.isEmpty else { return }
+        searching = true
+        error = nil
+        Task {
+            do {
+                let remote = Remote(profile: profile)
+                let found = try await remote.searchFiles(
+                    root: "/", query: query)
+                await remote.close()
+                await MainActor.run {
+                    entries = found
+                    selection = nil
+                    searching = false
+                    status = "Hasil cari '\(query)' di seluruh "
+                        + "filesystem: \(found.count) item"
+                        + (found.count >= 200
+                           ? " (dibatasi 200 pertama)" : "")
+                }
+            } catch {
+                await MainActor.run {
+                    searching = false
+                    self.error = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func searchMarkdown(profile: HostProfile) {
+        searching = true
+        error = nil
+        Task {
+            do {
+                let remote = Remote(profile: profile)
+                let found: [FileEntry]
+                if profile.isApi {
+                    found = try await remote.searchFiles(
+                        root: "/", query: ".md")
+                        .filter {
+                            $0.name.lowercased().hasSuffix(".md")
+                        }
+                } else {
+                    // find se-filesystem, prune pseudo-fs supaya
+                    // tidak nyangkut di /proc /sys /dev /run.
+                    let captured = try await remote
+                        .execRemoteCaptured(
+                            "find / \( -path /proc -o -path /sys "
+                            + "-o -path /dev -o -path /run \) "
+                            + "-prune -o -type f -iname '*.md' "
+                            + "-printf '%y %s %p\\n' 2>/dev/null "
+                            + "| head -200",
+                            timeout: 300)
+                    found = remote.parseFind(captured.output)
+                }
+                await remote.close()
+                await MainActor.run {
+                    entries = found
+                    selection = nil
+                    searching = false
+                    status = "Hasil cari .md di seluruh "
+                        + "filesystem: \(found.count) file"
+                        + (found.count >= 200
+                           ? " (dibatasi 200 pertama)" : "")
+                }
+            } catch {
+                await MainActor.run {
+                    searching = false
+                    self.error = error.localizedDescription
+                }
+            }
         }
     }
 

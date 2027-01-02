@@ -109,6 +109,14 @@ struct MacToolCheckpoint: Codable, Equatable {
     var reviewRound: Int? = nil
 }
 
+struct MacAISessionMeta: Identifiable, Equatable {
+    var id: String
+    var title: String
+    var pinned: Bool
+    var updatedAt: Double
+    var messageCount: Int
+}
+
 @MainActor
 final class MacAIChatModel: ObservableObject {
     @Published var messages: [MacChatMessage] = []
@@ -156,6 +164,11 @@ final class MacAIChatModel: ObservableObject {
         AIStore.multiAgentTemplate ?? MacAIMultiConfig()
     @Published var activeRoleLabel: String = ""
     @Published var interruptedMulti: MacMultiCheckpoint?
+    // Multi-session (paritas sidebar iOS): meta untuk
+    // daftar, isi lengkap di storedSessions.
+    @Published var sessions: [MacAISessionMeta] = []
+    @Published var activeSessionId: String = ""
+    private var storedSessions: [StoredSession] = []
 
     // Internal (bukan private) supaya ekstensi Multi
     // Agent di MacAIMulti.swift bisa memakai loop,
@@ -181,6 +194,19 @@ final class MacAIChatModel: ObservableObject {
         var multiCheckpoint: MacMultiCheckpoint?
         var usageTotal: Int?
         var usageByRole: [MacRoleUsage]?
+    }
+
+    struct StoredSession: Codable {
+        var id: String
+        var title: String
+        var pinned: Bool
+        var created: Double
+        var updatedAt: Double
+        var data: Persisted
+    }
+    private struct SessionsFile: Codable {
+        var activeId: String
+        var sessions: [StoredSession]
     }
 
     init() { loadPersisted() }
@@ -223,27 +249,105 @@ final class MacAIChatModel: ObservableObject {
         }
     }
 
-    func clear() {
-        messages = []
-        history = []
-        streamingText = ""
-        liveToolText = ""
-        liveToolOutput = ""
-        error = nil
-        usageText = nil
-        checkpoint = nil
-        interruptedTool = nil
-        // Chat baru: Multi Agent mengikuti default
-        // Settings lagi, checkpoint/usage lama dibuang.
-        multiConfig = AIStore.multiAgentTemplate
-            ?? MacAIMultiConfig()
-        multiCheckpoint = nil
-        interruptedMulti = nil
-        activeRoleLabel = ""
-        activeMultiRole = ""
-        usageTotal = 0
-        usageByRole = []
+    // Chat Baru = sesi baru; sesi lama tetap di daftar
+    // (dulu clear() menghapus riwayat satu-satunya).
+    func clear() { newSession() }
+
+    func newSession() {
+        guard !busy else { return }
+        if messages.isEmpty { return }
         persist()
+        let now = Date().timeIntervalSince1970
+        let session = StoredSession(
+            id: UUID().uuidString, title: "Chat baru",
+            pinned: false, created: now, updatedAt: now,
+            data: emptySnapshot())
+        storedSessions.insert(session, at: 0)
+        activeSessionId = session.id
+        apply(session.data)
+        refreshSessionMeta()
+        persist()
+    }
+
+    func switchSession(id: String) {
+        guard !busy, id != activeSessionId,
+              let session = storedSessions.first(
+                where: { $0.id == id }) else { return }
+        persist()
+        activeSessionId = id
+        apply(session.data)
+        refreshSessionMeta()
+        persist()
+    }
+
+    func renameSession(id: String, title: String) {
+        let name = title.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        guard !name.isEmpty,
+              let i = storedSessions.firstIndex(
+                where: { $0.id == id }) else { return }
+        storedSessions[i].title = name
+        refreshSessionMeta()
+        writeSessionsFile()
+    }
+
+    func setSessionPinned(id: String, pinned: Bool) {
+        guard let i = storedSessions.firstIndex(
+            where: { $0.id == id }) else { return }
+        storedSessions[i].pinned = pinned
+        refreshSessionMeta()
+        writeSessionsFile()
+    }
+
+    func deleteSession(id: String) {
+        if id == activeSessionId { guard !busy else { return } }
+        storedSessions.removeAll { $0.id == id }
+        if id == activeSessionId {
+            if let next = sortedStoredSessions.first {
+                activeSessionId = next.id
+                apply(next.data)
+            } else {
+                let now = Date().timeIntervalSince1970
+                let session = StoredSession(
+                    id: UUID().uuidString, title: "Chat baru",
+                    pinned: false, created: now,
+                    updatedAt: now, data: emptySnapshot())
+                storedSessions = [session]
+                activeSessionId = session.id
+                apply(session.data)
+            }
+        }
+        refreshSessionMeta()
+        persist()
+    }
+
+    private var sortedStoredSessions: [StoredSession] {
+        storedSessions.sorted {
+            if $0.pinned != $1.pinned { return $0.pinned }
+            return $0.updatedAt > $1.updatedAt
+        }
+    }
+
+    private func refreshSessionMeta() {
+        sessions = sortedStoredSessions.map {
+            MacAISessionMeta(
+                id: $0.id, title: $0.title,
+                pinned: $0.pinned, updatedAt: $0.updatedAt,
+                messageCount: $0.data.messages.count)
+        }
+    }
+
+    private func emptySnapshot() -> Persisted {
+        Persisted(
+            messages: [], historyJSON: [],
+            withoutTarget: withoutTarget,
+            checkpoint: nil,
+            targetRaw: target.storageValue,
+            agentShell: agentShell,
+            multiConfig: AIStore.multiAgentTemplate
+                ?? MacAIMultiConfig(),
+            multiCheckpoint: nil,
+            usageTotal: 0, usageByRole: [])
     }
 
     // Penutup bersama send/resume/retry: checkpoint
@@ -1161,15 +1265,24 @@ final class MacAIChatModel: ObservableObject {
         return text
     }
 
-    // MARK: Persistensi
+    // MARK: Persistensi multi-session
+    //
+    // ai-sessions.json: {activeId, sessions:[{id,title,
+    // pinned,created,updatedAt,data}]} — data = snapshot
+    // chat lama persis (messages/historyJSON/target/
+    // agentShell/multi/checkpoint/usage), jadi target +
+    // Multi Agent + checkpoint per sesi. Instalasi lama
+    // hanya punya ai-history.json: dimigrasi jadi sesi
+    // pertama tanpa menghapus file lama; file lama tetap
+    // ditulis sebagai cermin sesi aktif (rollback aman).
 
-    func persist() {
+    private func snapshot() -> Persisted {
         let historyJSON: [String] = history.compactMap { item in
             guard let data = try? JSONSerialization
                 .data(withJSONObject: item) else { return nil }
             return String(data: data, encoding: .utf8)
         }
-        let persisted = Persisted(
+        return Persisted(
             messages: messages, historyJSON: historyJSON,
             withoutTarget: withoutTarget,
             checkpoint: checkpoint,
@@ -1179,26 +1292,126 @@ final class MacAIChatModel: ObservableObject {
             multiCheckpoint: multiCheckpoint,
             usageTotal: usageTotal,
             usageByRole: usageByRole)
-        guard let url = MacSupportDir.file("ai-history.json"),
-              let data = try? JSONEncoder().encode(persisted)
+    }
+
+    func persist() {
+        let snap = snapshot()
+        let now = Date().timeIntervalSince1970
+        if let i = storedSessions.firstIndex(
+            where: { $0.id == activeSessionId }) {
+            storedSessions[i].data = snap
+            storedSessions[i].updatedAt = now
+            if storedSessions[i].title == "Chat baru",
+               let first = messages.first(
+                where: { $0.role == "user" }) {
+                let line = first.text
+                    .trimmingCharacters(
+                        in: .whitespacesAndNewlines)
+                    .split(separator: "\n").first
+                    .map(String.init) ?? ""
+                if !line.isEmpty {
+                    storedSessions[i].title =
+                        String(line.prefix(48))
+                }
+            }
+        } else {
+            let session = StoredSession(
+                id: activeSessionId.isEmpty
+                    ? UUID().uuidString : activeSessionId,
+                title: "Chat baru", pinned: false,
+                created: now, updatedAt: now, data: snap)
+            activeSessionId = session.id
+            storedSessions.insert(session, at: 0)
+        }
+        refreshSessionMeta()
+        writeSessionsFile()
+        // Cermin legacy sesi aktif.
+        if let url = MacSupportDir.file("ai-history.json"),
+           let data = try? JSONEncoder().encode(snap) {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    private func writeSessionsFile() {
+        let file = SessionsFile(
+            activeId: activeSessionId,
+            sessions: storedSessions)
+        guard let url = MacSupportDir.file(
+                "ai-sessions.json"),
+              let data = try? JSONEncoder().encode(file)
         else { return }
         try? data.write(to: url, options: .atomic)
     }
 
     private func loadPersisted() {
-        guard let url = MacSupportDir.file("ai-history.json"),
-              let data = try? Data(contentsOf: url),
-              let decoded = try? JSONDecoder()
-                  .decode(Persisted.self, from: data)
-        else { return }
+        if let url = MacSupportDir.file("ai-sessions.json"),
+           let data = try? Data(contentsOf: url),
+           let decoded = try? JSONDecoder()
+               .decode(SessionsFile.self, from: data),
+           !decoded.sessions.isEmpty {
+            storedSessions = decoded.sessions
+            let active = decoded.sessions.first(
+                where: { $0.id == decoded.activeId })
+                ?? decoded.sessions[0]
+            activeSessionId = active.id
+            apply(active.data)
+            refreshSessionMeta()
+            return
+        }
+        // Migrasi ai-history.json lama -> sesi pertama.
+        if let url = MacSupportDir.file("ai-history.json"),
+           let data = try? Data(contentsOf: url),
+           let decoded = try? JSONDecoder()
+               .decode(Persisted.self, from: data) {
+            let now = Date().timeIntervalSince1970
+            var title = "Chat baru"
+            if let first = decoded.messages.first(
+                where: { $0.role == "user" }) {
+                let line = first.text
+                    .trimmingCharacters(
+                        in: .whitespacesAndNewlines)
+                    .split(separator: "\n").first
+                    .map(String.init) ?? ""
+                if !line.isEmpty {
+                    title = String(line.prefix(48))
+                }
+            }
+            let session = StoredSession(
+                id: UUID().uuidString, title: title,
+                pinned: false, created: now,
+                updatedAt: now, data: decoded)
+            storedSessions = [session]
+            activeSessionId = session.id
+            apply(decoded)
+            refreshSessionMeta()
+            writeSessionsFile()
+            return
+        }
+        let now = Date().timeIntervalSince1970
+        let session = StoredSession(
+            id: UUID().uuidString, title: "Chat baru",
+            pinned: false, created: now, updatedAt: now,
+            data: emptySnapshot())
+        storedSessions = [session]
+        activeSessionId = session.id
+        apply(session.data)
+        refreshSessionMeta()
+    }
+
+    private func apply(_ decoded: Persisted) {
         messages = decoded.messages
-        // Target chat ini: riwayat menang atas pilihan
-        // terakhir; riwayat lama hanya punya
-        // withoutTarget. Nilai tidak dikenal (mis.
-        // "native" iOS) jatuh ke pilihan tersimpan/
-        // server dan user memilih lagi dari picker —
-        // perintah tidak dialihkan diam-diam karena
-        // run_script server tanpa profil error jujur.
+        streamingText = ""
+        liveToolText = ""
+        liveToolOutput = ""
+        error = nil
+        usageText = nil
+        activeRoleLabel = ""
+        activeMultiRole = ""
+        interruptedTool = nil
+        interruptedMulti = nil
+        // Target sesi ini: snapshot menang atas pilihan
+        // terakhir; snapshot lama hanya punya
+        // withoutTarget.
         if let raw = decoded.targetRaw,
            let restored = MacAITarget(storageValue: raw) {
             target = restored
@@ -1209,8 +1422,6 @@ final class MacAIChatModel: ObservableObject {
             agentShell = shell
         }
         checkpoint = decoded.checkpoint
-        // Chat lama tanpa multiConfig = OFF (satu model
-        // persis seperti dulu), bukan ikut template.
         multiConfig = decoded.multiConfig
             ?? MacAIMultiConfig()
         multiCheckpoint = decoded.multiCheckpoint
@@ -1220,7 +1431,6 @@ final class MacAIChatModel: ObservableObject {
             (try? JSONSerialization.jsonObject(
                 with: Data(raw.utf8))) as? [String: Any]
         }
-        // Checkpoint tanpa hasil tool di history = terputus.
         if let pending = checkpoint,
            !history.contains(where: {
                ($0["role"] as? String) == "tool"
@@ -1230,11 +1440,6 @@ final class MacAIChatModel: ObservableObject {
             interruptedTool = pending
         } else {
             checkpoint = nil
-            // Checkpoint Multi tanpa tool terputus =
-            // peran terputus di tengah (app mati/Stop/
-            // error): banner Lanjutkan peran itu saja.
-            // Bila tool terputus, banner tool didahulukan
-            // dan resume-nya lanjut ke Multi Agent.
             if let multi = multiCheckpoint {
                 interruptedMulti = multi
             }
@@ -1253,8 +1458,128 @@ struct MacAIChatView: View {
     @State private var attachError: String = ""
     @State private var dropTargeted: Bool = false
     @State private var loadingAttachments: Bool = false
+    @State private var renamingSession: MacAISessionMeta?
+    @State private var renameText: String = ""
+    @State private var deletingSession: MacAISessionMeta?
 
     var body: some View {
+        HStack(spacing: 0) {
+            sessionColumn
+            Divider()
+            chatColumn
+        }
+        .navigationTitle("AI Chat")
+        .sheet(item: $model.pendingTool) { pending in
+            approvalSheet(pending)
+        }
+        .alert("Lampiran", isPresented: Binding(
+            get: { !attachError.isEmpty },
+            set: { if !$0 { attachError = "" } })) {
+            Button("OK", role: .cancel) { attachError = "" }
+        } message: { Text(attachError) }
+        .alert("Ganti Nama Chat", isPresented: Binding(
+            get: { renamingSession != nil },
+            set: { if !$0 { renamingSession = nil } })) {
+            TextField("Nama chat", text: $renameText)
+            Button("Simpan") {
+                if let session = renamingSession {
+                    model.renameSession(
+                        id: session.id, title: renameText)
+                }
+                renamingSession = nil
+            }
+            Button("Batal", role: .cancel) {
+                renamingSession = nil
+            }
+        }
+        .confirmationDialog(
+            "Hapus chat ini?",
+            isPresented: Binding(
+                get: { deletingSession != nil },
+                set: { if !$0 { deletingSession = nil } }),
+            presenting: deletingSession
+        ) { session in
+            Button("Hapus \(session.title)",
+                   role: .destructive) {
+                model.deleteSession(id: session.id)
+                deletingSession = nil
+            }
+            Button("Batal", role: .cancel) {
+                deletingSession = nil
+            }
+        } message: { session in
+            Text("\(session.title) beserta riwayatnya "
+                 + "dihapus dari Mac ini.")
+        }
+    }
+
+    private var sessionColumn: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Chat")
+                    .font(.headline)
+                Spacer()
+                Button {
+                    model.newSession()
+                } label: {
+                    Image(systemName: "square.and.pencil")
+                }
+                .disabled(model.busy)
+                .help("Chat baru (sesi lama tetap tersimpan)")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            Divider()
+            List(selection: Binding<String?>(
+                get: { model.activeSessionId },
+                set: { id in
+                    if let id { model.switchSession(id: id) }
+                })) {
+                ForEach(model.sessions) { session in
+                    HStack(spacing: 6) {
+                        if session.pinned {
+                            Image(systemName: "pin.fill")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                        }
+                        VStack(alignment: .leading,
+                               spacing: 2) {
+                            Text(session.title)
+                                .lineLimit(1)
+                            Text("\(session.messageCount) pesan")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .tag(session.id)
+                    .contextMenu {
+                        Button(session.pinned
+                               ? "Lepas Sematan" : "Sematkan") {
+                            model.setSessionPinned(
+                                id: session.id,
+                                pinned: !session.pinned)
+                        }
+                        Button("Ganti Nama") {
+                            renamingSession = session
+                            renameText = session.title
+                        }
+                        Divider()
+                        Button("Hapus Chat",
+                               role: .destructive) {
+                            deletingSession = session
+                        }
+                        .disabled(model.busy
+                                  && session.id
+                                      == model.activeSessionId)
+                    }
+                }
+            }
+            .listStyle(.sidebar)
+        }
+        .frame(width: 220)
+    }
+
+    private var chatColumn: some View {
         VStack(spacing: 0) {
             header
             if let interrupted = model.interruptedTool {
@@ -1268,15 +1593,6 @@ struct MacAIChatView: View {
             Divider()
             composer
         }
-        .navigationTitle("AI Chat")
-        .sheet(item: $model.pendingTool) { pending in
-            approvalSheet(pending)
-        }
-        .alert("Lampiran", isPresented: Binding(
-            get: { !attachError.isEmpty },
-            set: { if !$0 { attachError = "" } })) {
-            Button("OK", role: .cancel) { attachError = "" }
-        } message: { Text(attachError) }
     }
 
     private var header: some View {
@@ -1322,8 +1638,8 @@ struct MacAIChatView: View {
             Button("Pengaturan AI") {
                 appState.section = .settings
             }
-            Button("Chat Baru") { model.clear() }
-                .disabled(model.busy || model.messages.isEmpty)
+            Button("Chat Baru") { model.newSession() }
+                .disabled(model.busy)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)

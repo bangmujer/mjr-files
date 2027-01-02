@@ -11,6 +11,30 @@ struct MacRootView: View {
     @State private var columnVisibility =
         NavigationSplitViewVisibility.all
     @State private var confirmDelete: HostProfile?
+    // Favorit server: id profil, persisten UserDefaults.
+    // Urutan tampil mengikuti urutan store.profiles.
+    @State private var favoriteIds: Set<String> = Set(
+        UserDefaults.standard.stringArray(
+            forKey: "favorite_server_ids_v1") ?? [])
+
+    private func isFavorite(_ profile: HostProfile) -> Bool {
+        favoriteIds.contains(profile.id)
+    }
+
+    private func toggleFavorite(_ profile: HostProfile) {
+        if favoriteIds.contains(profile.id) {
+            favoriteIds.remove(profile.id)
+        } else {
+            favoriteIds.insert(profile.id)
+        }
+        UserDefaults.standard.set(
+            Array(favoriteIds),
+            forKey: "favorite_server_ids_v1")
+    }
+
+    private var favoriteProfiles: [HostProfile] {
+        store.profiles.filter { favoriteIds.contains($0.id) }
+    }
 
     var selectedProfile: HostProfile? {
         guard let id = appState.selectedProfileId else { return nil }
@@ -30,6 +54,7 @@ struct MacRootView: View {
             detail
         }
         .navigationTitle("MJR Files")
+        .preferredColorScheme(store.colorScheme)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {
@@ -91,6 +116,13 @@ struct MacRootView: View {
                 profiles: store.profiles, foregroundResume: false)
         }
         .onChange(of: store.profiles) { _, profiles in
+            let alive = Set(profiles.map(\.id))
+            if !favoriteIds.isSubset(of: alive) {
+                favoriteIds.formIntersection(alive)
+                UserDefaults.standard.set(
+                    Array(favoriteIds),
+                    forKey: "favorite_server_ids_v1")
+            }
             metrics.updateProfiles(profiles)
             ForwardManager.shared.configure(
                 profiles: profiles, foregroundResume: false)
@@ -108,36 +140,22 @@ struct MacRootView: View {
 
     private var sidebar: some View {
         List(selection: sidebarSelection) {
+            if !favoriteProfiles.isEmpty {
+                Section("Favorit") {
+                    ForEach(favoriteProfiles) { profile in
+                        sidebarRow(profile)
+                            .id("fav-" + profile.id)
+                    }
+                }
+            }
             Section("Server") {
                 if store.profiles.isEmpty {
                     Text("Belum ada server")
                         .foregroundStyle(.secondary)
                 }
                 ForEach(store.profiles) { profile in
-                    HStack(spacing: 8) {
-                        MacStatusDot(
-                            color: metrics.statusColor(
-                                for: profile.id))
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(profile.name)
-                                .lineLimit(1)
-                            Text(profile.detail)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                    }
-                    .padding(.vertical, 3)
-                    .frame(minHeight: 38)
-                    .tag(SidebarItem.server(profile.id))
-                    .contextMenu {
-                        Button("Edit Server") {
-                            appState.editingProfile = profile
-                        }
-                        Button("Hapus Server", role: .destructive) {
-                            confirmDelete = profile
-                        }
-                    }
+                    sidebarRow(profile)
+                        .id("srv-" + profile.id)
                 }
             }
             Section("Bagian") {
@@ -149,6 +167,49 @@ struct MacRootView: View {
             }
         }
         .listStyle(.sidebar)
+    }
+
+    private func sidebarRow(_ profile: HostProfile) -> some View {
+        HStack(spacing: 8) {
+            MacStatusDot(
+                color: metrics.statusColor(for: profile.id))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(profile.name)
+                    .lineLimit(1)
+                Text(profile.detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer()
+            if isFavorite(profile) {
+                Image(systemName: "star.fill")
+                    .font(.caption)
+                    .foregroundStyle(.yellow)
+                    .help("Server favorit")
+            }
+        }
+        .padding(.vertical, 3)
+        .frame(minHeight: 38)
+        .tag(SidebarItem.server(profile.id))
+        .contextMenu {
+            Button {
+                toggleFavorite(profile)
+            } label: {
+                Label(isFavorite(profile)
+                      ? "Hapus dari Favorit"
+                      : "Tambah ke Favorit",
+                      systemImage: isFavorite(profile)
+                          ? "star.slash" : "star")
+            }
+            Divider()
+            Button("Edit Server") {
+                appState.editingProfile = profile
+            }
+            Button("Hapus Server", role: .destructive) {
+                confirmDelete = profile
+            }
+        }
     }
 
     // Satu selection untuk dua jenis baris sidebar: memilih
@@ -209,6 +270,17 @@ struct MacRootView: View {
                 }
                 .padding(.vertical, 8)
             }
+            let favorites = filteredProfiles.filter {
+                favoriteIds.contains($0.id)
+            }
+            if !favorites.isEmpty {
+                Section("Favorit") {
+                    ForEach(favorites) { profile in
+                        serverRow(profile)
+                            .id("fav-" + profile.id)
+                    }
+                }
+            }
             ForEach(store.groups) { group in
                 let members = filteredProfiles.filter {
                     $0.groupId == group.id
@@ -253,9 +325,17 @@ struct MacRootView: View {
         HStack(spacing: 10) {
             MacStatusDot(color: metrics.statusColor(for: profile.id))
             VStack(alignment: .leading, spacing: 3) {
-                Text(profile.name)
-                    .font(.body.weight(.medium))
-                    .lineLimit(1)
+                HStack(spacing: 5) {
+                    Text(profile.name)
+                        .font(.body.weight(.medium))
+                        .lineLimit(1)
+                    if isFavorite(profile) {
+                        Image(systemName: "star.fill")
+                            .font(.caption)
+                            .foregroundStyle(.yellow)
+                            .help("Server favorit")
+                    }
+                }
                 Text(profile.detail)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -285,6 +365,16 @@ struct MacRootView: View {
         .fixedSize(horizontal: false, vertical: true)
         .tag(profile.id)
         .contextMenu {
+            Button {
+                toggleFavorite(profile)
+            } label: {
+                Label(isFavorite(profile)
+                      ? "Hapus dari Favorit"
+                      : "Tambah ke Favorit",
+                      systemImage: isFavorite(profile)
+                          ? "star.slash" : "star")
+            }
+            Divider()
             Button("Edit Server") {
                 appState.editingProfile = profile
             }

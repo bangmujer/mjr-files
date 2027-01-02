@@ -184,14 +184,38 @@ final class MacMetricsPoller: ObservableObject {
     private var task: Task<Void, Never>?
     private let historyLimit = 60
 
+    // Interval poll persisten (UserDefaults), bisa diubah dari
+    // header Metrics; mengubahnya me-restart loop poll.
+    @Published private(set) var intervalSeconds: Int =
+        MacMetricsPoller.savedInterval()
+
+    static func savedInterval() -> Int {
+        let saved = UserDefaults.standard
+            .integer(forKey: "macMetricsPollInterval")
+        return [5, 10, 15, 30, 60].contains(saved) ? saved : 10
+    }
+
+    func setInterval(_ seconds: Int) {
+        guard [5, 10, 15, 30, 60].contains(seconds),
+              seconds != intervalSeconds else { return }
+        intervalSeconds = seconds
+        UserDefaults.standard.set(
+            seconds, forKey: "macMetricsPollInterval")
+        task?.cancel()
+        task = nil
+        start(profiles: profiles)
+    }
+
     func start(profiles: [HostProfile]) {
         self.profiles = profiles
         guard task == nil else { return }
         task = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.pollOnce()
+                let interval = self?.intervalSeconds ?? 10
                 try? await Task.sleep(
-                    nanoseconds: 10_000_000_000)
+                    nanoseconds: UInt64(interval)
+                        * 1_000_000_000)
             }
         }
     }
@@ -262,10 +286,27 @@ final class MacMetricsPoller: ObservableObject {
 
 // MARK: - Dashboard
 
+struct MacProcessInfo: Identifiable, Equatable {
+    var pid: Int
+    var user: String
+    var cpuPercent: Double
+    var memPercent: Double
+    var command: String
+    var id: String { "\(pid)|\(command)" }
+}
+
 struct MacMetricsView: View {
     @EnvironmentObject var store: Store
     @EnvironmentObject var metrics: MacMetricsPoller
     var profile: HostProfile?
+
+    @State private var processes: [MacProcessInfo] = []
+    @State private var processLoading = false
+    @State private var processError: String?
+    @State private var processSortByRAM = false
+    @State private var killTarget: MacProcessInfo?
+    @State private var processStatus: String?
+    @State private var loadedProcessProfileId: String?
 
     var body: some View {
         ScrollView {
@@ -319,6 +360,18 @@ struct MacMetricsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            Picker("Interval poll", selection: Binding(
+                get: { metrics.intervalSeconds },
+                set: { metrics.setInterval($0) })) {
+                Text("5 dtk").tag(5)
+                Text("10 dtk").tag(10)
+                Text("15 dtk").tag(15)
+                Text("30 dtk").tag(30)
+                Text("60 dtk").tag(60)
+            }
+            .pickerStyle(.menu)
+            .frame(width: 150)
+            .help("Interval poll metrics, tersimpan")
             Button {
                 metrics.refreshNow()
             } label: {
@@ -392,6 +445,7 @@ struct MacMetricsView: View {
                     values: samples.map(\.netRxRate),
                     maxValue: nil, color: .green)
             }
+            processSection(profile)
         } else {
             HStack(spacing: 10) {
                 ProgressView().controlSize(.small)
@@ -399,6 +453,225 @@ struct MacMetricsView: View {
                     .foregroundStyle(.secondary)
             }
             .padding(.vertical, 24)
+        }
+    }
+
+    // MARK: Proses
+
+    @ViewBuilder
+    private func processSection(_ profile: HostProfile)
+        -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Text("Proses Teratas")
+                    .font(.headline)
+                Picker("Urut", selection: $processSortByRAM) {
+                    Text("CPU").tag(false)
+                    Text("RAM").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 140)
+                .onChange(of: processSortByRAM) { _, _ in
+                    loadProcesses(profile)
+                }
+                if processLoading {
+                    ProgressView().controlSize(.small)
+                }
+                Spacer()
+                Button {
+                    loadProcesses(profile)
+                } label: {
+                    Label("Refresh Proses",
+                          systemImage: "arrow.clockwise")
+                }
+                .disabled(processLoading)
+            }
+            if let processError {
+                MacErrorBox(message: processError) {
+                    loadProcesses(profile)
+                }
+            }
+            if let processStatus {
+                Text(processStatus)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+            if processes.isEmpty && !processLoading
+                && processError == nil {
+                Text("Belum ada data proses. Tekan Refresh Proses.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } else {
+                Table(processes) {
+                    TableColumn("PID") { proc in
+                        Text(String(proc.pid))
+                            .monospacedDigit()
+                    }
+                    .width(min: 55, ideal: 70, max: 90)
+                    TableColumn("User") { proc in
+                        Text(proc.user).lineLimit(1)
+                    }
+                    .width(min: 70, ideal: 90, max: 130)
+                    TableColumn("CPU %") { proc in
+                        Text(String(format: "%.1f",
+                                    proc.cpuPercent))
+                            .monospacedDigit()
+                    }
+                    .width(min: 55, ideal: 70, max: 90)
+                    TableColumn("RAM %") { proc in
+                        Text(String(format: "%.1f",
+                                    proc.memPercent))
+                            .monospacedDigit()
+                    }
+                    .width(min: 55, ideal: 70, max: 90)
+                    TableColumn("Perintah") { proc in
+                        Text(proc.command)
+                            .font(.caption.monospaced())
+                            .lineLimit(1)
+                            .help(proc.command)
+                    }
+                    TableColumn("") { proc in
+                        Button("Kill", role: .destructive) {
+                            killTarget = proc
+                        }
+                        .disabled(proc.pid <= 1)
+                        .help(proc.pid <= 1
+                              ? "PID 1 tidak boleh di-kill"
+                              : "Kirim SIGTERM ke PID \(proc.pid)")
+                    }
+                    .width(min: 55, ideal: 65, max: 80)
+                }
+                .frame(height: 320)
+            }
+        }
+        .padding(14)
+        .background(.quaternary.opacity(0.5),
+                    in: RoundedRectangle(cornerRadius: 12))
+        .onAppear {
+            if loadedProcessProfileId != profile.id {
+                loadedProcessProfileId = profile.id
+                loadProcesses(profile)
+            }
+        }
+        .confirmationDialog(
+            "Kill proses?",
+            isPresented: Binding(
+                get: { killTarget != nil },
+                set: { if !$0 { killTarget = nil } }),
+            presenting: killTarget
+        ) { proc in
+            Button("Kill PID \(proc.pid) (SIGTERM)",
+                   role: .destructive) {
+                killTarget = nil
+                killProcess(proc, profile: profile)
+            }
+            Button("Batal", role: .cancel) { killTarget = nil }
+        } message: { proc in
+            Text("SIGTERM dikirim ke PID \(proc.pid) "
+                 + "(\(proc.command)) di \(profile.name). "
+                 + "Proses bisa menolak/abaikan SIGTERM; "
+                 + "hasil aslinya dilaporkan apa adanya.")
+        }
+    }
+
+    private func loadProcesses(_ profile: HostProfile) {
+        guard profile.isSSH || profile.isApi else { return }
+        processLoading = true
+        processError = nil
+        let sortKey = processSortByRAM ? "-%mem" : "-%cpu"
+        Task {
+            do {
+                let remote = Remote(profile: profile)
+                let captured = try await remote
+                    .execRemoteCaptured(
+                        "ps aux --sort=" + sortKey
+                        + " | head -31",
+                        timeout: 60)
+                await remote.close()
+                let parsed = Self.parseProcesses(captured.output)
+                await MainActor.run {
+                    processes = parsed
+                    processLoading = false
+                    if parsed.isEmpty {
+                        processError = "Output ps tidak bisa "
+                            + "dibaca dari \(profile.name). "
+                            + "Output awal: "
+                            + String(captured.output.prefix(200))
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    processLoading = false
+                    processError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    static func parseProcesses(_ output: String)
+        -> [MacProcessInfo] {
+        output.split(separator: "\n").compactMap { raw in
+            let line = String(raw)
+            // ps aux: USER PID %CPU %MEM VSZ RSS TTY STAT
+            // START TIME COMMAND...
+            let fields = line.split(
+                separator: " ", maxSplits: 10,
+                omittingEmptySubsequences: true).map(String.init)
+            guard fields.count == 11,
+                  let pid = Int(fields[1]),
+                  let cpu = Double(fields[2]),
+                  let mem = Double(fields[3]) else {
+                return nil
+            }
+            return MacProcessInfo(
+                pid: pid, user: fields[0],
+                cpuPercent: cpu, memPercent: mem,
+                command: fields[10])
+        }
+    }
+
+    private func killProcess(_ proc: MacProcessInfo,
+                             profile: HostProfile) {
+        processStatus = "Mengirim SIGTERM ke PID \(proc.pid)…"
+        Task {
+            do {
+                let remote = Remote(profile: profile)
+                let captured = try await remote
+                    .execRemoteCaptured(
+                        "kill -TERM \(proc.pid); sleep 1; "
+                        + "if ps -p \(proc.pid) >/dev/null 2>&1; "
+                        + "then echo MJR_ALIVE; "
+                        + "else echo MJR_GONE; fi",
+                        timeout: 60)
+                await remote.close()
+                await MainActor.run {
+                    if captured.output.contains("MJR_GONE") {
+                        processStatus = "PID \(proc.pid) sudah "
+                            + "berhenti setelah SIGTERM."
+                    } else if captured.output
+                        .contains("MJR_ALIVE") {
+                        processStatus = "SIGTERM terkirim tapi "
+                            + "PID \(proc.pid) masih hidup "
+                            + "(mungkin mengabaikan SIGTERM atau "
+                            + "butuh hak lebih). Tidak dipaksa "
+                            + "SIGKILL otomatis."
+                    } else {
+                        processStatus = "Hasil kill PID "
+                            + "\(proc.pid) tidak jelas (exit "
+                            + "\(captured.exitCode.map(String.init) ?? "?")): "
+                            + captured.output
+                    }
+                    loadProcesses(profile)
+                    metrics.refreshNow()
+                }
+            } catch {
+                await MainActor.run {
+                    processStatus = nil
+                    processError = "Kill gagal: "
+                        + error.localizedDescription
+                }
+            }
         }
     }
 
@@ -561,7 +834,7 @@ struct MacLineChart: View {
                         }
                         .stroke(color, lineWidth: 2)
                     } else {
-                        Text("Riwayat terkumpul tiap poll (10 dtk)")
+                        Text("Riwayat terkumpul tiap poll")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity,
