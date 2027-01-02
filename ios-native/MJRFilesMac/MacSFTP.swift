@@ -1081,8 +1081,8 @@ struct MacSFTPView: View {
                     // tidak nyangkut di /proc /sys /dev /run.
                     let captured = try await remote
                         .execRemoteCaptured(
-                            "find / \( -path /proc -o -path /sys "
-                            + "-o -path /dev -o -path /run \) "
+                            "find / \\( -path /proc -o -path /sys "
+                            + "-o -path /dev -o -path /run \\) "
                             + "-prune -o -type f -iname '*.md' "
                             + "-printf '%y %s %p\\n' 2>/dev/null "
                             + "| head -200",
