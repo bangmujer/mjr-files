@@ -179,7 +179,7 @@ struct MacSettingsView: View {
                  ? "Semua tool AI jalan tanpa persetujuan, "
                     + "termasuk run_script dan aksi panel."
                  : "Setiap tool minta persetujuan; pilihan "
-                    + "\u201cSelalu izinkan\u201d hanya untuk "
+                    + "“Selalu izinkan” hanya untuk "
                     + "tool itu.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
